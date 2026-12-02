@@ -202,6 +202,7 @@ SOFTWARE.
 	@tableofcontents
 
 	# v0.9.8:
+	- New: fuiFileBrowserEx, a file browser whose location above the rows is a text field the caller keeps. It can be typed into, copied from and pasted into, and enter in it answers the new fuiFileBrowserResult_Navigate and leaves the dialog open, for the caller to go where the field says. fuiFileBrowser shows the location as a label, as before
 	- New: fuiKey_Plus and fuiKey_Minus for the plus and minus keys of the main block, and fuiKey_NumPad0 to fuiKey_NumPad9, fuiKey_NumPadAdd, fuiKey_NumPadSubtract, fuiKey_NumPadMultiply, fuiKey_NumPadDivide and fuiKey_NumPadDecimal for the number pad. A shortcut on them reads "Ctrl++", "Ctrl+-" and "Ctrl+Num +"
 	- Fixed: Tab out of a numeric field that was typed into kept the keyboard on that field, because the field and the text field it is typed into registered the same id twice in the tab chain. A widget registered twice in a row is one stop now
 	- Fixed: A click from one numeric field straight into another lost what was typed into the first, because the second took the one edit buffer over before the first could read it back. The text is put aside now, and the first field reads it back the next time it is built
@@ -4849,7 +4850,7 @@ typedef enum fuiFileDialogMode {
 	fuiFileDialogMode_Save,
 } fuiFileDialogMode;
 
-//! What a @ref fuiFileBrowser build came to. Only Descend leaves the dialog open in both modes.
+//! What a @ref fuiFileBrowser build came to. Only Descend and Navigate leave the dialog open in both modes.
 typedef enum fuiFileBrowserResult {
 	//! Nothing happened this frame
 	fuiFileBrowserResult_None = 0,
@@ -4859,6 +4860,8 @@ typedef enum fuiFileBrowserResult {
 	fuiFileBrowserResult_Accept,
 	//! Dismissed by the button or by the escape key. The dialog closes
 	fuiFileBrowserResult_Cancel,
+	//! Enter was pressed in the location field of @ref fuiFileBrowserEx. The dialog stays open for the caller to go where the field says
+	fuiFileBrowserResult_Navigate,
 } fuiFileBrowserResult;
 
 /**
@@ -5083,6 +5086,32 @@ fui_api fuiDialogResult fuiFileDialog(fuiContext *context, const char *id, const
 *       to the same call next frame. Reset selectedIndex when it does, or the new folder opens part way down.
 */
 fui_api fuiFileBrowserResult fuiFileBrowser(fuiContext *context, const char *id, const char *title, const char *locationLabel, const char *const *items, const bool *isFolder, const int32_t count, int32_t *selectedIndex, const fuiListIcons *icons, char *nameBuffer, const int32_t nameCapacity, int32_t *outIndex);
+
+/**
+* @brief A dialog browsing one folder at a time, whose location is a text field that can be typed into,
+*        copied from and pasted into.
+* @param[in,out] context Reference to the context @ref fuiContext.
+* @param[in] id Identifies the dialog, the same string @ref fuiOpenDialog was given.
+* @param[in] title What the title bar says.
+* @param[in,out] locationBuffer The location shown above the rows, changed in place while it is typed into.
+* @param[in] locationCapacity How many bytes locationBuffer holds, counting the terminator.
+* @param[in] items The entries of the folder being shown, one per row.
+* @param[in] isFolder One flag per entry, saying which rows may be descended into.
+* @param[in] count How many entries items and isFolder hold.
+* @param[in,out] selectedIndex Which entry is selected, changed in place. Minus one for none.
+* @param[in] icons Reference to the icon sheet @ref fuiListIcons, or null for a list of plain text.
+* @param[in,out] nameBuffer The typed name, which is also what makes this a SAVING browser. Null opens.
+* @param[in] nameCapacity How many bytes nameBuffer holds, counting the terminator.
+* @param[out] outIndex Which row the answer is about, or minus one when a saving browser accepted a typed
+*             name that matched no row, or when the answer is @ref fuiFileBrowserResult_Navigate. May be null.
+* @return Returns what happened this frame @ref fuiFileBrowserResult.
+* @note Enter in the location field answers @ref fuiFileBrowserResult_Navigate rather than opening or saving,
+*       and leaves the dialog OPEN: the caller goes where the field says and lists that folder, or leaves the
+*       field as typed when it leads nowhere. Escape in it cancels the dialog, the same as in the name field.
+* @note Keep the location buffer apart from the path the rows were listed from, and write that path into it
+*       whenever a folder is listed: what is typed is not where the rows are until the caller has listed it.
+*/
+fui_api fuiFileBrowserResult fuiFileBrowserEx(fuiContext *context, const char *id, const char *title, char *locationBuffer, const int32_t locationCapacity, const char *const *items, const bool *isFolder, const int32_t count, int32_t *selectedIndex, const fuiListIcons *icons, char *nameBuffer, const int32_t nameCapacity, int32_t *outIndex);
 
 // ****************************************************************************
 //
@@ -15306,7 +15335,8 @@ fui_api fuiDialogResult fuiFileDialog(fuiContext *context, const char *id, const
 	return(result);
 }
 
-fui_api fuiFileBrowserResult fuiFileBrowser(fuiContext *context, const char *id, const char *title, const char *locationLabel, const char *const *items, const bool *isFolder, const int32_t count, int32_t *selectedIndex, const fuiListIcons *icons, char *nameBuffer, const int32_t nameCapacity, int32_t *outIndex) {
+//! The build behind both file browsers. A location buffer makes the location a field, without one the label is shown
+fui_inline fuiFileBrowserResult fui__FileBrowserBuild(fuiContext *context, const char *id, const char *title, const char *locationLabel, char *locationBuffer, const int32_t locationCapacity, const char *const *items, const bool *isFolder, const int32_t count, int32_t *selectedIndex, const fuiListIcons *icons, char *nameBuffer, const int32_t nameCapacity, int32_t *outIndex) {
 	FUI_ASSERT(context != fui_null && id != fui_null && title != fui_null && selectedIndex != fui_null);
 	if(context == fui_null || id == fui_null || title == fui_null || selectedIndex == fui_null) {
 		return(fuiFileBrowserResult_None);
@@ -15320,18 +15350,33 @@ fui_api fuiFileBrowserResult fuiFileBrowser(fuiContext *context, const char *id,
 
 	// The name field is what makes this a SAVING browser: there is nothing else to type into.
 	bool isSaving = (nameBuffer != fui_null);
+	bool locationIsAField = (locationBuffer != fui_null) && (locationCapacity > 1);
 	const float dialogWidth = 840.0f;
 	const float dialogHeight = 680.0f;
 	fuiFileBrowserResult result = fuiFileBrowserResult_None;
 	int32_t activatedRow = -1;
 	bool acceptedTypedName = false;
+	bool navigateWasAsked = false;
 	if(fuiBeginModalResizable(context, id, title, dialogWidth, dialogHeight)) {
 		const fuiTheme *theme = &context->theme;
 		fuiRect content = fuiLayoutRemaining(context);
 		float gap = theme->widgetSpacing;
 
 		fuiRect locationRect = fuiRectMake(content.x, content.y, content.w, FUI__DIALOG_FIELD_HEIGHT);
-		fuiLabel(context, locationRect, locationLabel);
+		if(locationIsAField) {
+			const char *locationFieldId = "__browserLocation";
+			fuiId locationId = fuiGetId(context, locationFieldId);
+			// A single line field gives the keyboard up inside its own build when enter goes down, so whose
+			// enter it was has to be asked before the field is built.
+			bool locationHadTheKeyboard = (context->focused == locationId);
+			(void)fuiTextInput(context, locationRect, locationFieldId, locationBuffer, locationCapacity);
+			// Taken here, so the button row below does not answer the same press with open or save.
+			if(locationHadTheKeyboard && fuiIsFrontModal(context)) {
+				navigateWasAsked = fuiDialogTakeKey(context, fuiKey_Return);
+			}
+		} else {
+			fuiLabel(context, locationRect, locationLabel);
+		}
 
 		float buttonRowTop = content.y + content.h - FUI__DIALOG_BUTTON_HEIGHT;
 		float nameFieldTop = buttonRowTop - gap - FUI__DIALOG_FIELD_HEIGHT;
@@ -15374,6 +15419,15 @@ fui_api fuiFileBrowserResult fuiFileBrowser(fuiContext *context, const char *id,
 	}
 	fuiEndModal(context);
 
+	// Enter in the location field asks to go where it says, and nothing else answered that press.
+	if(result == fuiFileBrowserResult_None && navigateWasAsked) {
+		if(outIndex != fui_null) {
+			// The answer is about the typed location, not about any row.
+			*outIndex = -1;
+		}
+		result = fuiFileBrowserResult_Navigate;
+	}
+
 	// An activated row is a folder to descend into or a file to accept. Cancel already won above.
 	bool activatedRowIsReal = (activatedRow >= 0) && (activatedRow < count);
 	if(result == fuiFileBrowserResult_None && activatedRowIsReal) {
@@ -15401,13 +15455,31 @@ fui_api fuiFileBrowserResult fuiFileBrowser(fuiContext *context, const char *id,
 		result = fuiFileBrowserResult_Accept;
 	}
 
-	// Descend keeps the dialog OPEN, since the caller lists the folder and comes straight back. Cancel closes
-	// it. An opening accept closes; a saving one stays up, so the caller can run an overwrite prompt first.
+	// Descend and Navigate keep the dialog OPEN, since the caller lists the folder and comes straight back.
+	// Cancel closes it. An opening accept closes; a saving one stays up, so the caller can run an overwrite
+	// prompt first.
 	bool closesNow = (result == fuiFileBrowserResult_Cancel) || (result == fuiFileBrowserResult_Accept && !isSaving);
 	if(closesNow) {
 		context->focused = FUI_ID_NONE;
 		fuiCloseDialog(context, id);
 	}
+	return(result);
+}
+
+fui_api fuiFileBrowserResult fuiFileBrowser(fuiContext *context, const char *id, const char *title, const char *locationLabel, const char *const *items, const bool *isFolder, const int32_t count, int32_t *selectedIndex, const fuiListIcons *icons, char *nameBuffer, const int32_t nameCapacity, int32_t *outIndex) {
+	char *noLocationField = fui_null;
+	const int32_t noLocationCapacity = 0;
+	fuiFileBrowserResult result = fui__FileBrowserBuild(context, id, title, locationLabel, noLocationField, noLocationCapacity, items, isFolder, count, selectedIndex, icons, nameBuffer, nameCapacity, outIndex);
+	return(result);
+}
+
+fui_api fuiFileBrowserResult fuiFileBrowserEx(fuiContext *context, const char *id, const char *title, char *locationBuffer, const int32_t locationCapacity, const char *const *items, const bool *isFolder, const int32_t count, int32_t *selectedIndex, const fuiListIcons *icons, char *nameBuffer, const int32_t nameCapacity, int32_t *outIndex) {
+	FUI_ASSERT(locationBuffer != fui_null && locationCapacity > 1);
+	if(locationBuffer == fui_null || locationCapacity <= 1) {
+		return(fuiFileBrowserResult_None);
+	}
+	const char *noLocationLabel = fui_null;
+	fuiFileBrowserResult result = fui__FileBrowserBuild(context, id, title, noLocationLabel, locationBuffer, locationCapacity, items, isFolder, count, selectedIndex, icons, nameBuffer, nameCapacity, outIndex);
 	return(result);
 }
 
