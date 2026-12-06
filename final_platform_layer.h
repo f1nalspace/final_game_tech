@@ -286,6 +286,7 @@ SOFTWARE.
 	- Fixed: [POSIX] fplDirectoryListBegin()/fplDirectoryListNext() left the time stamps of an entry at zero
 	- Fixed: [POSIX] fplPathNormalize() overflowed the stack for resolved paths of 2048 characters or more
 	- Fixed: [Win32] fplPathNormalize() read past its buffer for long paths, it has no length limit now
+	- Fixed: [POSIX] fplFileCopy() failed for overwrite=false, reported failed or partial copies as success and emptied a file copied onto itself
 
 	#### Audio
 	- Fixed: Releasing audio with an async backend (e.g. PipeWire) logged an argument error, because it waited on and terminated a worker thread that async backends never create
@@ -9582,8 +9583,9 @@ fpl_platform_api bool fplFileExists(const char *filePath);
 * @brief Copies the given source file to the target path and returns true when the copy was successful.
 * @param[in] sourceFilePath The source file path.
 * @param[in] targetFilePath The target file path.
-* @param[in] overwrite The overwrite boolean indicating if the file can be overwritten or not.
+* @param[in] overwrite The overwrite boolean indicating if the file can be overwritten or not. When false, the call fails when the target exists and the target is left untouched.
 * @return Returns true when the file was copied, false otherwise.
+* @note On POSIX a target that the call created is removed again when the copy fails, a new target gets the permission bits of the source minus umask and an overwritten target keeps its own.
 */
 fpl_platform_api bool fplFileCopy(const char *sourceFilePath, const char *targetFilePath, const bool overwrite);
 
@@ -13658,6 +13660,7 @@ typedef struct fpl__Win32WindowState {
 #	include <time.h> // clock_gettime, nanosleep
 #	include <dlfcn.h> // dlopen, dlclose
 #	include <fcntl.h> // open
+#	include <string.h> // strerror
 #	include <unistd.h> // read, write, close, access, rmdir, getpid, sysconf, geteuid
 #	include <ctype.h> // isspace
 #	include <pwd.h> // getpwuid
@@ -29220,51 +29223,127 @@ fpl_platform_api bool fplFileExists(const char *filePath) {
 fpl_platform_api bool fplFileCopy(const char *sourceFilePath, const char *targetFilePath, const bool overwrite) {
 	FPL__CheckArgumentNull(sourceFilePath, false);
 	FPL__CheckArgumentNull(targetFilePath, false);
-	if (access(sourceFilePath, F_OK) == -1) {
-		FPL__ERROR(FPL__MODULE_FILES, "Source file '%s' does not exits", sourceFilePath);
-		return false;
-	}
-	if (!overwrite && access(sourceFilePath, F_OK) != -1) {
-		FPL__ERROR(FPL__MODULE_FILES, "Target file '%s' already exits", targetFilePath);
-		return false;
-	}
-	int inputFileHandle;
+
+	// The reason of the first failure and its errno (0 when there is none), logged once at the end
+	const char *failureReason = fpl_null;
+	int errorCode = 0;
+
+	int sourceFileHandle;
 	do {
-		inputFileHandle = open(sourceFilePath, O_RDONLY);
-	} while (inputFileHandle == -1 && errno == EINTR);
-	if (inputFileHandle == -1) {
-		FPL__ERROR(FPL__MODULE_FILES, "Failed open source file '%s', error code: %d", sourceFilePath, inputFileHandle);
-		return false;
+		sourceFileHandle = open(sourceFilePath, O_RDONLY | O_CLOEXEC);
+	} while (sourceFileHandle == -1 && errno == EINTR);
+	struct stat sourceStat;
+	if (sourceFileHandle == -1) {
+		failureReason = "cannot open the source file";
+		errorCode = errno;
+	} else if (fstat(sourceFileHandle, &sourceStat) == -1) {
+		failureReason = "cannot read the attributes of the source file";
+		errorCode = errno;
+	} else if (S_ISDIR(sourceStat.st_mode)) {
+		failureReason = "the source is a directory";
 	}
-	int outputFileHandle;
-	do {
-		outputFileHandle = open(targetFilePath, O_WRONLY | O_CREAT | O_TRUNC, 0666);
-	} while (outputFileHandle == -1 && errno == EINTR);
-	if (outputFileHandle == -1) {
-		close(inputFileHandle);
-		FPL__ERROR(FPL__MODULE_FILES, "Failed creating target file '%s', error code: %d", targetFilePath, inputFileHandle);
-		return false;
-	}
-	uint8_t buffer[1024 * 10]; // 10 kb buffer
-	for (;;) {
-		ssize_t readbytes;
+
+	// O_EXCL creates the target atomically, so the call knows whether it created the target, an existing target is opened only with overwrite
+	bool isTargetCreated = false;
+	int targetFileHandle = -1;
+	if (failureReason == fpl_null) {
+		// A new target gets the permission bits of the source minus umask, like cp without -p
+		const mode_t permissionBitsMask = 0777;
+		mode_t targetCreateMode = sourceStat.st_mode & permissionBitsMask;
 		do {
-			readbytes = read(inputFileHandle, buffer, fplArrayCount(buffer));
-		} while (readbytes == -1 && errno == EINTR);
-		if (readbytes > 0) {
-			ssize_t writtenBytes;
+			targetFileHandle = open(targetFilePath, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, targetCreateMode);
+		} while (targetFileHandle == -1 && errno == EINTR);
+		isTargetCreated = targetFileHandle != -1;
+		if (!isTargetCreated && errno == EEXIST && overwrite) {
 			do {
-				writtenBytes = write(outputFileHandle, buffer, readbytes);
-			} while (writtenBytes == -1 && errno == EINTR);
-			if (writtenBytes <= 0) {
-				break;
-			}
-		} else {
-			break;
+				targetFileHandle = open(targetFilePath, O_WRONLY | O_CLOEXEC);
+			} while (targetFileHandle == -1 && errno == EINTR);
+		}
+		if (targetFileHandle == -1) {
+			failureReason = "cannot open the target file";
+			errorCode = errno;
 		}
 	}
-	close(outputFileHandle);
-	close(inputFileHandle);
+
+	if (failureReason == fpl_null && !isTargetCreated) {
+		struct stat targetStat;
+		if (fstat(targetFileHandle, &targetStat) == -1) {
+			failureReason = "cannot read the attributes of the target file";
+			errorCode = errno;
+		} else if (targetStat.st_dev == sourceStat.st_dev && targetStat.st_ino == sourceStat.st_ino) {
+			failureReason = "source and target are the same file";
+		} else if (S_ISREG(targetStat.st_mode) && ftruncate(targetFileHandle, 0) == -1) {
+			// Truncated only here and only regular files, so neither the source itself nor a device like /dev/full is touched
+			failureReason = "cannot truncate the target file";
+			errorCode = errno;
+		}
+	}
+
+	if (failureReason == fpl_null) {
+		uint8_t buffer[1024 * 10]; // 10 kb buffer
+		for (;;) {
+			ssize_t readBytes;
+			do {
+				readBytes = read(sourceFileHandle, buffer, fplArrayCount(buffer));
+			} while (readBytes == -1 && errno == EINTR);
+			if (readBytes == -1) {
+				failureReason = "cannot read the source file";
+				errorCode = errno;
+				break;
+			}
+			if (readBytes == 0) {
+				break;
+			}
+			// write may take only a part of the block, the rest is written in the next round
+			ssize_t blockWrittenBytes = 0;
+			while (blockWrittenBytes < readBytes) {
+				size_t remainingBytes = (size_t)(readBytes - blockWrittenBytes);
+				ssize_t writtenBytes = write(targetFileHandle, buffer + blockWrittenBytes, remainingBytes);
+				if (writtenBytes == -1 && errno == EINTR) {
+					continue;
+				}
+				if (writtenBytes == -1) {
+					failureReason = "cannot write the target file";
+					errorCode = errno;
+					break;
+				}
+				if (writtenBytes == 0) {
+					failureReason = "nothing was written to the target file";
+					break;
+				}
+				blockWrittenBytes += writtenBytes;
+			}
+			if (failureReason != fpl_null) {
+				break;
+			}
+		}
+	}
+
+	if (targetFileHandle != -1) {
+		// NFS reports some write errors only on close
+		int closeResult = close(targetFileHandle);
+		if (closeResult == -1 && failureReason == fpl_null) {
+			failureReason = "cannot close the target file";
+			errorCode = errno;
+		}
+	}
+	if (sourceFileHandle != -1) {
+		close(sourceFileHandle);
+	}
+
+	if (failureReason != fpl_null) {
+		// Only a target this call created is removed, a file that existed before or a device like /dev/full stays
+		if (isTargetCreated) {
+			unlink(targetFilePath);
+		}
+		if (errorCode != 0) {
+			const char *errorText = strerror(errorCode);
+			FPL__ERROR(FPL__MODULE_FILES, "Failed copying '%s' to '%s': %s, error code: %d (%s)", sourceFilePath, targetFilePath, failureReason, errorCode, errorText);
+		} else {
+			FPL__ERROR(FPL__MODULE_FILES, "Failed copying '%s' to '%s': %s", sourceFilePath, targetFilePath, failureReason);
+		}
+		return(false);
+	}
 	return(true);
 }
 
