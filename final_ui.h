@@ -203,6 +203,7 @@ SOFTWARE.
 
 	# v0.9.8:
 	- New: fuiFileBrowserEx, a file browser whose location above the rows is a text field the caller keeps. It can be typed into, copied from and pasted into, and enter in it answers the new fuiFileBrowserResult_Navigate and leaves the dialog open, for the caller to go where the field says. fuiFileBrowser shows the location as a label, as before
+	- Fixed: The click that activates the window is no longer lost
 	- New: fuiKey_Plus and fuiKey_Minus for the plus and minus keys of the main block, and fuiKey_NumPad0 to fuiKey_NumPad9, fuiKey_NumPadAdd, fuiKey_NumPadSubtract, fuiKey_NumPadMultiply, fuiKey_NumPadDivide and fuiKey_NumPadDecimal for the number pad. A shortcut on them reads "Ctrl++", "Ctrl+-" and "Ctrl+Num +"
 	- Fixed: Tab out of a numeric field that was typed into kept the keyboard on that field, because the field and the text field it is typed into registered the same id twice in the tab chain. A widget registered twice in a row is one stop now
 	- Fixed: A click from one numeric field straight into another lost what was typed into the first, because the second took the one edit buffer over before the first could read it back. The text is put aside now, and the first field reads it back the next time it is built
@@ -1882,7 +1883,7 @@ typedef struct fuiInput {
 	fuiVec2i windowSize;
 	//! Seconds elapsed since the previous frame
 	float deltaTime;
-	//! False while the window has no focus, which suppresses all hovering and pressing
+	//! False while the window takes no input, e.g. without the focus, which suppresses all hovering and pressing. A press in the first active frame is answered one frame later, after that frame found the widget under the cursor
 	bool isActive;
 } fuiInput;
 
@@ -2460,8 +2461,16 @@ typedef struct fuiContext {
 	//! Latched once a widget took a press, cleared when that button is released again. Stops a click
 	//! whose popup closed under the cursor from leaking through to whatever is behind it.
 	bool mouseDownConsumed[FUI_MOUSE_BUTTON_COUNT];
-	//! Whether the window had focus this frame
+	//! Whether the input is active this frame, see @ref fuiInput.isActive
 	bool inputIsActive;
+	//! Whether the previous interacting build had active input, only such a build finds the widget under the cursor
+	bool previousBuildWasActive;
+	//! A press of the first active build, answered by the next interacting build once this one found the widget under the cursor
+	bool mousePressIsDeferred[FUI_MOUSE_BUTTON_COUNT];
+	//! Whether the deferred press was released again in the build that put it off
+	bool mouseReleaseIsDeferred[FUI_MOUSE_BUTTON_COUNT];
+	//! Whether this frame answers a deferred press, such a frame counts as active because the press was seen with active input
+	bool deferredPressIsAnswered;
 	//! Key states this frame, indexed by @ref fuiKey
 	fuiButtonState keys[fuiKey_Count];
 	//! Codepoints typed this frame
@@ -6983,16 +6992,40 @@ fui_api void fuiBeginFrame(fuiContext *context, const fuiInput *input, const fui
 	context->mousePosition = mousePosition;
 	context->mouseDelta = context->hasSeenAFrame ? fuiV2Subtract(mousePosition, previousMousePosition) : fuiV2(0.0f, 0.0f);
 	context->mouseWheelDelta = isDrawPass ? 0.0f : input->mouseWheelDelta;
-	context->inputIsActive = input->isActive;
 
+	// A press goes to the widget the previous build found under the cursor, and a build without active input finds none.
+	// So a press in the first active build, e.g. the click that activates the window, is put off by one build: this build finds the widget, the next one answers the press.
+	bool hotIsUnknown = !isDrawPass && input->isActive && !context->previousBuildWasActive;
+	if(!isDrawPass) {
+		context->deferredPressIsAnswered = false;
+	}
 	for(uint32_t buttonIndex = 0; buttonIndex < (uint32_t)FUI_MOUSE_BUTTON_COUNT; ++buttonIndex) {
 		fuiButtonState button = input->mouseButtons[buttonIndex];
+		bool wentDown = !isDrawPass && fuiButtonWentDown(button);
+		bool wentUp = !isDrawPass && fuiButtonWentUp(button);
+		if(!isDrawPass && context->mousePressIsDeferred[buttonIndex]) {
+			wentDown = true;
+			wentUp = wentUp || context->mouseReleaseIsDeferred[buttonIndex];
+			context->mousePressIsDeferred[buttonIndex] = false;
+			context->mouseReleaseIsDeferred[buttonIndex] = false;
+			context->deferredPressIsAnswered = true;
+		} else if(hotIsUnknown && wentDown) {
+			context->mousePressIsDeferred[buttonIndex] = true;
+			context->mouseReleaseIsDeferred[buttonIndex] = wentUp;
+			wentDown = false;
+			wentUp = false;
+		}
 		context->mouseIsDown[buttonIndex] = fuiButtonIsDown(button);
-		context->mouseWentDown[buttonIndex] = !isDrawPass && fuiButtonWentDown(button);
-		context->mouseWentUp[buttonIndex] = !isDrawPass && fuiButtonWentUp(button);
+		context->mouseWentDown[buttonIndex] = wentDown;
+		context->mouseWentUp[buttonIndex] = wentUp;
 		if(!context->mouseIsDown[buttonIndex]) {
 			context->mouseDownConsumed[buttonIndex] = false;
 		}
+	}
+	// The deferred press was seen with active input, so the frame that answers it counts as active too, also when the input went inactive meanwhile.
+	context->inputIsActive = input->isActive || context->deferredPressIsAnswered;
+	if(!isDrawPass) {
+		context->previousBuildWasActive = context->inputIsActive;
 	}
 
 	for(uint32_t keyIndex = 0; keyIndex < (uint32_t)fuiKey_Count; ++keyIndex) {

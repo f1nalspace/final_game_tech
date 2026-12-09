@@ -112,6 +112,10 @@ typedef struct TestHost {
 typedef struct TestFrame {
 	fuiVec2 mousePosition;
 	bool leftIsDown;
+	//! The left button pressed and released inside the frame
+	bool leftIsTapped;
+	//! The window takes no input in this frame, e.g. it has no focus
+	bool isInactive;
 	//! A key pressed and released inside the frame, fuiKey_None for none
 	fuiKey tappedKey;
 	//! Whether the left control key is held through the frame
@@ -184,11 +188,14 @@ static fuiInput TestBuildInput(TestHost *host, const TestFrame *frame) {
 	input.windowSize.x = host->windowWidth;
 	input.windowSize.y = host->windowHeight;
 	input.deltaTime = testFrameSeconds;
-	input.isActive = true;
+	input.isActive = !frame->isInactive;
 
 	bool leftChanged = (frame->leftIsDown != host->leftWasDown);
 	input.mouseButtons[FUI_MOUSE_LEFT].endedDown = frame->leftIsDown;
 	input.mouseButtons[FUI_MOUSE_LEFT].halfTransitionCount = leftChanged ? 1 : 0;
+	if(frame->leftIsTapped) {
+		input.mouseButtons[FUI_MOUSE_LEFT].halfTransitionCount = testTapTransitionCount;
+	}
 	host->leftWasDown = frame->leftIsDown;
 
 	input.keys[fuiKey_LeftControl].endedDown = frame->controlIsHeld;
@@ -802,6 +809,113 @@ static void TestBrowserLabelOpensOnEnter(TestResult *result) {
 }
 
 // ----------------------------------------------------------------------------
+// > The click that activates the window
+// ----------------------------------------------------------------------------
+
+static const fuiRect testButtonRect = { 10.0f, 10.0f, 120.0f, 28.0f };
+
+//! One frame with a single button, counting its clicks
+static void TestRunButtonFrame(TestHost *host, const TestFrame *frame, int32_t *clickCount) {
+	fuiInput input = TestBuildInput(host, frame);
+	bool isTwoPasses = (host->passes == TestPasses_Two);
+	fuiPass firstPass = isTwoPasses ? fuiPass_Interact : fuiPass_Both;
+	fuiBeginFrame(&host->ui, &input, firstPass);
+	bool wasClicked = fuiButton(&host->ui, testButtonRect, "OK");
+	fuiEndFrame(&host->ui);
+	if(wasClicked) {
+		*clickCount += 1;
+	}
+	if(isTwoPasses) {
+		fuiBeginFrame(&host->ui, &input, fuiPass_Draw);
+		bool wasClickedInTheDrawPass = fuiButton(&host->ui, testButtonRect, "OK");
+		fuiEndFrame(&host->ui);
+		if(wasClickedInTheDrawPass) {
+			*clickCount += 1;
+		}
+	}
+}
+
+//! The mouse rests over the button of a window without focus, which hovers nothing. The press comes in the frame the window gets the focus, the release in a later one
+static void TestClickThatActivatesPressesTheButton(TestResult *result, const TestPasses passes) {
+	TestHost host;
+	bool hostIsReady = TestHostInit(&host, passes);
+	TestExpect(result, hostIsReady, "expected the context to come up");
+	if(!hostIsReady) {
+		return;
+	}
+	fuiVec2 buttonCenter = fuiRectCenter(testButtonRect);
+	int32_t clickCount = 0;
+	TestFrame frame;
+	memset(&frame, 0, sizeof(frame));
+	frame.mousePosition = buttonCenter;
+	frame.isInactive = true;
+	TestRunButtonFrame(&host, &frame, &clickCount);
+	TestRunButtonFrame(&host, &frame, &clickCount);
+	frame.isInactive = false;
+	frame.leftIsDown = true;
+	TestRunButtonFrame(&host, &frame, &clickCount);
+	TestRunButtonFrame(&host, &frame, &clickCount);
+	frame.leftIsDown = false;
+	TestRunButtonFrame(&host, &frame, &clickCount);
+	TestRunButtonFrame(&host, &frame, &clickCount);
+	TestExpect(result, clickCount == 1, "expected the click that activates the window to click the button once, it clicked %d times", clickCount);
+	TestHostRelease(&host);
+}
+
+//! A click shorter than a frame activates the window, and the input is inactive again in the next frame, as without a window manager that would hand over the focus
+static void TestShortClickThatActivatesPressesTheButton(TestResult *result) {
+	TestHost host;
+	bool hostIsReady = TestHostInit(&host, TestPasses_One);
+	TestExpect(result, hostIsReady, "expected the context to come up");
+	if(!hostIsReady) {
+		return;
+	}
+	fuiVec2 buttonCenter = fuiRectCenter(testButtonRect);
+	int32_t clickCount = 0;
+	TestFrame frame;
+	memset(&frame, 0, sizeof(frame));
+	frame.mousePosition = buttonCenter;
+	frame.isInactive = true;
+	TestRunButtonFrame(&host, &frame, &clickCount);
+	frame.isInactive = false;
+	frame.leftIsTapped = true;
+	TestRunButtonFrame(&host, &frame, &clickCount);
+	frame.isInactive = true;
+	frame.leftIsTapped = false;
+	TestRunButtonFrame(&host, &frame, &clickCount);
+	TestRunButtonFrame(&host, &frame, &clickCount);
+	TestExpect(result, clickCount == 1, "expected the short click that activates the window to click the button once, it clicked %d times", clickCount);
+	TestHostRelease(&host);
+}
+
+//! Without active input a press and its release do nothing
+static void TestClickWithoutActiveInputDoesNothing(TestResult *result) {
+	TestHost host;
+	bool hostIsReady = TestHostInit(&host, TestPasses_One);
+	TestExpect(result, hostIsReady, "expected the context to come up");
+	if(!hostIsReady) {
+		return;
+	}
+	fuiVec2 buttonCenter = fuiRectCenter(testButtonRect);
+	int32_t clickCount = 0;
+	TestFrame frame;
+	memset(&frame, 0, sizeof(frame));
+	frame.mousePosition = buttonCenter;
+	frame.isInactive = true;
+	TestRunButtonFrame(&host, &frame, &clickCount);
+	frame.leftIsDown = true;
+	TestRunButtonFrame(&host, &frame, &clickCount);
+	frame.leftIsDown = false;
+	TestRunButtonFrame(&host, &frame, &clickCount);
+	frame.leftIsTapped = true;
+	TestRunButtonFrame(&host, &frame, &clickCount);
+	frame.leftIsTapped = false;
+	TestRunButtonFrame(&host, &frame, &clickCount);
+	TestExpect(result, clickCount == 0, "expected no click without active input, it clicked %d times", clickCount);
+	TestHostRelease(&host);
+}
+
+// ----------------------------------------------------------------------------
 // > Main
 // ----------------------------------------------------------------------------
 
@@ -819,6 +933,14 @@ static void TestClickIntoALaterFieldTwoPasses(TestResult *result) {
 	TestClickIntoALaterFieldKeepsTheNumber(result, TestPasses_Two);
 }
 
+static void TestClickThatActivatesOnePass(TestResult *result) {
+	TestClickThatActivatesPressesTheButton(result, TestPasses_One);
+}
+
+static void TestClickThatActivatesTwoPasses(TestResult *result) {
+	TestClickThatActivatesPressesTheButton(result, TestPasses_Two);
+}
+
 static const TestEntry testEntries[] = {
 	{ "numeric/tab-moves-on-from-a-typed-number", TestTabMovesOnFromATypedNumber },
 	{ "numeric/click-into-a-later-field-keeps-the-number", TestClickIntoALaterFieldOnePass },
@@ -832,6 +954,10 @@ static const TestEntry testEntries[] = {
 	{ "browser/enter-elsewhere-still-saves", TestBrowserEnterElsewhereStillSaves },
 	{ "browser/escape-in-the-location-cancels", TestBrowserEscapeInTheLocationCancels },
 	{ "browser/label-opens-on-enter", TestBrowserLabelOpensOnEnter },
+	{ "activation/click-that-activates-presses-the-button", TestClickThatActivatesOnePass },
+	{ "activation/click-that-activates-presses-the-button-two-passes", TestClickThatActivatesTwoPasses },
+	{ "activation/short-click-that-activates-presses-the-button", TestShortClickThatActivatesPressesTheButton },
+	{ "activation/click-without-active-input-does-nothing", TestClickWithoutActiveInputDoesNothing },
 };
 
 int main(int argc, char **argv) {
