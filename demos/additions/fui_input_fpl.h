@@ -14,10 +14,13 @@ hard way: a key pressed and released inside one frame latches as stuck-down when
 from events. The cost is that such a tap is not seen at all - two half transitions in one frame is
 something only an event stream can express - and for an interface that is the right trade. What polling
 cannot give at all is drained from the queue instead: typed characters, the wheel, the focus and whether the window is minimized.
+A mouse button is the exception to the tap: a press the queue has and polling missed is reported as pressed and released in that frame, a click is a click however short.
 
 The polled state is the whole desktop's, not the window's (X11 XQueryKeymap and XQueryPointer, Win32 GetAsyncKeyState),
 so without the focus every key and mouse button counts as up: Enter typed into another program must not press the default
 button of a window that merely stands open beside it. A key held when the focus goes comes back as released.
+A mouse button pressed in the window counts without the focus too, the system gave that press to the window: the click that activates it, or any click without a window manager.
+The input is active while such a press lasts. A press that began in another window and is dragged in is no click.
 The bridge starts with the focus only for a window that took it when it was shown at the start (fplWindowSettings.isFocusedOnStart).
 A window that opens without it, or starts hidden or minimized and is shown later, does not count the keys typed into another program until its first focus event.
 A focus the system refused at the start counts until the first focus event, FPL can not be asked for the focus itself.
@@ -81,6 +84,10 @@ typedef struct fuiFplInput {
 	bool keyWasDown[fuiKey_Count];
 	//! Whether each mouse button was down on the previous frame
 	bool mouseWasDown[FUI_MOUSE_BUTTON_COUNT];
+	//! Whether each mouse button was pressed in the window and is not released yet, from the queue. Such a press counts without the focus too
+	bool mousePressedInWindow[FUI_MOUSE_BUTTON_COUNT];
+	//! Whether each mouse button was pressed in the window this frame, from the queue. It is a click even when polling missed it
+	bool mousePressedThisFrame[FUI_MOUSE_BUTTON_COUNT];
 	//! Whether the window had the focus, which only the event queue can answer
 	bool windowHasFocus;
 	//! Whether the window is minimized, from the same queue. A window that lost the focus may still be in plain sight on another monitor, and this is what tells the two apart
@@ -112,7 +119,7 @@ fui_api fuiKey fuiFplMapKey(const fplKey key);
 fui_api void fuiFplInputInit(fuiFplInput *bridge);
 
 /**
-* @brief Drains the event queue for the things polling cannot give: typed characters, the wheel, the focus and whether the window is minimized.
+* @brief Drains the event queue for the things polling cannot give: typed characters, the wheel, the mouse presses of the window, the focus and whether the window is minimized.
 * @param[in,out] bridge Reference to the bridge @ref fuiFplInput.
 * @note Call this once per frame, BEFORE @ref fuiFplInputBuild.
 * @note The events are gone afterwards. A host that needs them itself polls the queue on its own, see @ref fuiFplInputBeginEvents.
@@ -120,24 +127,25 @@ fui_api void fuiFplInputInit(fuiFplInput *bridge);
 fui_api void fuiFplInputPumpEvents(fuiFplInput *bridge);
 
 /**
-* @brief Starts a frame of events for a host that polls the queue itself: forgets the wheel, the typed characters and the right press of the previous frame.
+* @brief Starts a frame of events for a host that polls the queue itself: forgets the wheel, the typed characters and the presses of the previous frame.
 * @param[in,out] bridge Reference to the bridge @ref fuiFplInput.
 * @note Call this once per frame before the first @ref fuiFplInputHandleEvent, and @ref fuiFplInputBuild after the last one.
 */
 fui_api void fuiFplInputBeginEvents(fuiFplInput *bridge);
 
 /**
-* @brief Takes one event the host polled itself, for the things polling cannot give: typed characters, the wheel, the focus and whether the window is minimized.
+* @brief Takes one event the host polled itself, for the things polling cannot give: typed characters, the wheel, the mouse presses of the window, the focus and whether the window is minimized.
 * @param[in,out] bridge Reference to the bridge @ref fuiFplInput.
 * @param[in] event The polled event, the bridge only reads it.
 * @note Every event can be handed over, the ones the bridge has no use for are ignored. The host still gets to handle the same event afterwards.
+* @note Without the mouse button events a mouse button counts only with the focus, and a click shorter than a frame is lost.
 */
 fui_api void fuiFplInputHandleEvent(fuiFplInput *bridge, const fplEvent *event);
 
 /**
 * @brief Fills this frame's fuiInput from the polled device state and the drained events.
 * @param[in,out] bridge Reference to the bridge @ref fuiFplInput.
-* @note Without the focus every key and mouse button is reported as up: the polled state is the whole desktop's.
+* @note Without the focus every key and mouse button is reported as up: the polled state is the whole desktop's. A mouse button pressed in the window counts without the focus too, see About.
 */
 fui_api void fuiFplInputBuild(fuiFplInput *bridge);
 
@@ -224,6 +232,27 @@ fui_api fuiKey fuiFplMapKey(const fplKey key) {
 	}
 }
 
+// FPL orders its buttons left, right, middle; final_ui.h orders them left, middle, right.
+static const fplMouseButtonType fuiFpl__FplButtonForFuiButton[FUI_MOUSE_BUTTON_COUNT] = {
+	fplMouseButtonType_Left, fplMouseButtonType_Middle, fplMouseButtonType_Right,
+};
+
+// An FPL button the interface has no use for, e.g. the side buttons.
+static const int32_t fuiFpl__NoMouseButton = -1;
+
+// A press and its release inside one frame are two half transitions.
+static const int32_t fuiFpl__PressAndReleaseTransitionCount = 2;
+
+// The final_ui.h button of an FPL button, or fuiFpl__NoMouseButton.
+static int32_t fuiFpl__MapMouseButton(const fplMouseButtonType button) {
+	for(int32_t buttonIndex = 0; buttonIndex < FUI_MOUSE_BUTTON_COUNT; ++buttonIndex) {
+		if(fuiFpl__FplButtonForFuiButton[buttonIndex] == button) {
+			return buttonIndex;
+		}
+	}
+	return fuiFpl__NoMouseButton;
+}
+
 fui_api void fuiFplInputInit(fuiFplInput *bridge) {
 	fplClearStruct(bridge);
 	bridge->input = fuiZeroInput();
@@ -244,6 +273,9 @@ fui_api void fuiFplInputBeginEvents(fuiFplInput *bridge) {
 	bridge->wheelThisFrame = 0.0f;
 	bridge->typedCount = 0;
 	bridge->rightPressedThisFrame = false;
+	for(int32_t buttonIndex = 0; buttonIndex < FUI_MOUSE_BUTTON_COUNT; ++buttonIndex) {
+		bridge->mousePressedThisFrame[buttonIndex] = false;
+	}
 }
 
 fui_api void fuiFplInputHandleEvent(fuiFplInput *bridge, const fplEvent *event) {
@@ -253,7 +285,12 @@ fui_api void fuiFplInputHandleEvent(fuiFplInput *bridge, const fplEvent *event) 
 			if(event->window.type == fplWindowEventType_GotFocus) {
 				bridge->windowHasFocus = true;
 			} else if(event->window.type == fplWindowEventType_LostFocus) {
+				// A press held when the focus goes is cancelled, like every key and button without the focus.
 				bridge->windowHasFocus = false;
+				for(int32_t buttonIndex = 0; buttonIndex < FUI_MOUSE_BUTTON_COUNT; ++buttonIndex) {
+					bridge->mousePressedInWindow[buttonIndex] = false;
+					bridge->mousePressedThisFrame[buttonIndex] = false;
+				}
 			} else if(event->window.type == fplWindowEventType_Minimized) {
 				bridge->windowIsMinimized = true;
 			} else if(event->window.type == fplWindowEventType_Restored || event->window.type == fplWindowEventType_Maximized || event->window.type == fplWindowEventType_Shown) {
@@ -280,9 +317,16 @@ fui_api void fuiFplInputHandleEvent(fuiFplInput *bridge, const fplEvent *event) 
 			if(event->mouse.type == fplMouseEventType_Wheel) {
 				bridge->wheelThisFrame += event->mouse.wheelDelta;
 			} else if(event->mouse.type == fplMouseEventType_Button) {
-				bool isRightPress = (event->mouse.mouseButton == fplMouseButtonType_Right) && (event->mouse.buttonState != fplButtonState_Release);
+				bool isPress = event->mouse.buttonState != fplButtonState_Release;
+				bool isRightPress = (event->mouse.mouseButton == fplMouseButtonType_Right) && isPress;
 				if(isRightPress) {
 					bridge->rightPressedThisFrame = true;
+				}
+				// The system gives a press to the window it began in, so it belongs to this window also without the focus.
+				int32_t buttonIndex = fuiFpl__MapMouseButton(event->mouse.mouseButton);
+				if(isPress && buttonIndex != fuiFpl__NoMouseButton) {
+					bridge->mousePressedInWindow[buttonIndex] = true;
+					bridge->mousePressedThisFrame[buttonIndex] = true;
 				}
 			}
 		} break;
@@ -311,27 +355,39 @@ fui_api void fuiFplInputBuild(fuiFplInput *bridge) {
 	fuiInput *input = &bridge->input;
 	input->windowSize = fuiV2i((int32_t)windowSize.width, (int32_t)windowSize.height);
 	input->deltaTime = (float)elapsedSeconds;
-	input->isActive = bridge->windowHasFocus;
 	input->mouseWheelDelta = bridge->wheelThisFrame;
 
 	fplMouseState mouseState = fplZeroInit;
 	fplPollMouseState(&mouseState);
 	input->mousePosition = fuiV2((float)mouseState.x, (float)mouseState.y);
 
-	// FPL orders its buttons left, right, middle; final_ui.h orders them left, middle, right.
-	const fplMouseButtonType fplButtonForFuiButton[FUI_MOUSE_BUTTON_COUNT] = {
-		fplMouseButtonType_Left, fplMouseButtonType_Middle, fplMouseButtonType_Right,
-	};
-	// Without the focus nothing is down, see About.
+	// Without the focus nothing is down but a mouse button pressed in the window, see About.
 	const bool hasFocus = bridge->windowHasFocus;
+	bool mouseIsInUse = false;
 	for(int32_t buttonIndex = 0; buttonIndex < FUI_MOUSE_BUTTON_COUNT; ++buttonIndex) {
-		bool isPolledDown = mouseState.buttonStates[fplButtonForFuiButton[buttonIndex]] != fplButtonState_Release;
-		bool isDown = hasFocus && isPolledDown;
+		fplMouseButtonType fplButton = fuiFpl__FplButtonForFuiButton[buttonIndex];
+		bool isPolledDown = mouseState.buttonStates[fplButton] != fplButtonState_Release;
+		bool countsAsDown = hasFocus || bridge->mousePressedInWindow[buttonIndex];
+		bool isDown = countsAsDown && isPolledDown;
 		bool wasDown = bridge->mouseWasDown[buttonIndex];
+		int32_t halfTransitionCount = (isDown != wasDown) ? 1 : 0;
+		// Pressed and released again since the previous frame: polling missed it, the queue has the press.
+		bool wasClickedWithinTheFrame = bridge->mousePressedThisFrame[buttonIndex] && !isDown && !wasDown;
+		if(wasClickedWithinTheFrame) {
+			halfTransitionCount = fuiFpl__PressAndReleaseTransitionCount;
+		}
 		input->mouseButtons[buttonIndex].endedDown = isDown;
-		input->mouseButtons[buttonIndex].halfTransitionCount = (isDown != wasDown) ? 1 : 0;
+		input->mouseButtons[buttonIndex].halfTransitionCount = halfTransitionCount;
 		bridge->mouseWasDown[buttonIndex] = isDown;
+		if(!isPolledDown) {
+			bridge->mousePressedInWindow[buttonIndex] = false;
+		}
+		if(isDown || halfTransitionCount > 0) {
+			mouseIsInUse = true;
+		}
 	}
+	// A press of the window makes the input active until its release is reported, so that the interface sees the click without the focus.
+	input->isActive = hasFocus || mouseIsInUse;
 
 	fplKeyboardState keyboardState = fplZeroInit;
 	fplPollKeyboardState(&keyboardState);
