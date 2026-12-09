@@ -89,12 +89,23 @@ typedef enum TestPasses {
 	TestPasses_Two,
 } TestPasses;
 
+//! Room for what the fake clipboard holds, a test copies a path at most
+#define TEST_CLIPBOARD_CAPACITY 256
+
 //! A context with its font, and the state of the mouse button carried from one frame to the next
 typedef struct TestHost {
 	fuiContext ui;
 	fuiFont font;
 	TestPasses passes;
 	bool leftWasDown;
+	//! The size of the window every frame is built for
+	int32_t windowWidth;
+	int32_t windowHeight;
+	//! The file browser the frames build instead of the form, null for the form
+	struct TestBrowser *browser;
+	//! What the fake clipboard holds, once a test installed it
+	char clipboard[TEST_CLIPBOARD_CAPACITY];
+	size_t clipboardLength;
 } TestHost;
 
 //! What happens in one frame
@@ -124,6 +135,8 @@ static bool TestHostInit(TestHost *host, const TestPasses passes) {
 	host->font.metrics.lineHeight = testFontLineHeight;
 	host->font.metrics.spaceAdvance = testGlyphAdvance;
 	host->passes = passes;
+	host->windowWidth = testWindowWidth;
+	host->windowHeight = testWindowHeight;
 	const fuiAllocator *defaultAllocator = fui_null;
 	bool result = fuiInit(&host->ui, &host->font, defaultAllocator);
 	return(result);
@@ -133,11 +146,47 @@ static void TestHostRelease(TestHost *host) {
 	fuiRelease(&host->ui);
 }
 
+static size_t TestGetClipboardText(void *userData, char *destination, size_t maxDestinationLength) {
+	const TestHost *host = (const TestHost *)userData;
+	if(destination == fui_null) {
+		return(host->clipboardLength);
+	}
+	if(host->clipboardLength + 1 > maxDestinationLength) {
+		return(0);
+	}
+	memcpy(destination, host->clipboard, host->clipboardLength);
+	destination[host->clipboardLength] = 0;
+	return(host->clipboardLength);
+}
+
+static bool TestSetClipboardText(void *userData, const char *text, size_t textLength) {
+	TestHost *host = (TestHost *)userData;
+	if(textLength + 1 > sizeof(host->clipboard)) {
+		return(false);
+	}
+	memcpy(host->clipboard, text, textLength);
+	host->clipboard[textLength] = 0;
+	host->clipboardLength = textLength;
+	return(true);
+}
+
+//! Puts the text on the fake clipboard and hands the clipboard to the context
+static void TestHostInstallClipboard(TestHost *host, const char *text) {
+	size_t textLength = strlen(text);
+	(void)TestSetClipboardText(host, text, textLength);
+	fuiPlatform platform;
+	memset(&platform, 0, sizeof(platform));
+	platform.getClipboardText = TestGetClipboardText;
+	platform.setClipboardText = TestSetClipboardText;
+	platform.userData = host;
+	fuiSetPlatform(&host->ui, &platform);
+}
+
 static fuiInput TestBuildInput(TestHost *host, const TestFrame *frame) {
 	fuiInput input = fuiZeroInput();
 	input.mousePosition = frame->mousePosition;
-	input.windowSize.x = testWindowWidth;
-	input.windowSize.y = testWindowHeight;
+	input.windowSize.x = host->windowWidth;
+	input.windowSize.y = host->windowHeight;
 	input.deltaTime = testFrameSeconds;
 	input.isActive = !frame->isInactive;
 
@@ -217,13 +266,118 @@ static void TestBuildForm(TestHost *host, TestForm *form, const fuiPass pass, co
 	fuiEndFrame(ui);
 }
 
+// ----------------------------------------------------------------------------
+// > A file browser
+// ----------------------------------------------------------------------------
+
+//! Room for the location and the name of the browser, the paths of a test are short
+#define TEST_BROWSER_TEXT_CAPACITY 256
+
+static const char *testBrowserId = "testBrowser";
+static const char *testBrowserTitle = "Open";
+static const char *testBrowserRows[] = { "..", "pictures", "photo.png" };
+static const bool testBrowserRowIsFolder[] = { true, true, false };
+static const int32_t testBrowserRowCount = 3;
+//! The one file row, selected from the start, so an enter that reached the button row would open it
+static const int32_t testBrowserFileRow = 2;
+static const char *testBrowserStartLocation = "/start";
+static const char *testBrowserStartName = "picture.png";
+
+//! The size the library opens a file browser with, in a window large enough that it is not cut down
+static const float testBrowserDialogWidth = 840.0f;
+static const float testBrowserDialogHeight = 680.0f;
+static const int32_t testBrowserWindowWidth = 1024;
+static const int32_t testBrowserWindowHeight = 768;
+//! How far right of the location field's left edge a click goes, inside the text of the start location
+static const float testBrowserLocationClickInset = 12.0f;
+
+//! A browser of three rows, and what its builds answered
+typedef struct TestBrowser {
+	char location[TEST_BROWSER_TEXT_CAPACITY];
+	char name[TEST_BROWSER_TEXT_CAPACITY];
+	int32_t selectedIndex;
+	//! False builds fuiFileBrowser with the location as a label
+	bool hasLocationField;
+	//! Whether it names a file to write, which is what gives it the name field
+	bool isSaving;
+	//! Whether the first build has opened the dialog yet
+	bool isOpened;
+	//! The last answer other than none, and how many builds gave one
+	fuiFileBrowserResult answer;
+	int32_t answerCount;
+} TestBrowser;
+
+static void TestBrowserInit(TestBrowser *browser, const bool hasLocationField, const bool isSaving) {
+	memset(browser, 0, sizeof(*browser));
+	strcpy(browser->location, testBrowserStartLocation);
+	strcpy(browser->name, testBrowserStartName);
+	browser->selectedIndex = testBrowserFileRow;
+	browser->hasLocationField = hasLocationField;
+	browser->isSaving = isSaving;
+	browser->answer = fuiFileBrowserResult_None;
+}
+
+//! The host builds the browser from now on, in a window it fits into
+static void TestHostUseBrowser(TestHost *host, TestBrowser *browser) {
+	host->browser = browser;
+	host->windowWidth = testBrowserWindowWidth;
+	host->windowHeight = testBrowserWindowHeight;
+}
+
+static void TestBuildBrowser(TestHost *host, TestBrowser *browser, const fuiPass pass, const fuiInput *input) {
+	fuiContext *ui = &host->ui;
+	fuiBeginFrame(ui, input, pass);
+	if(!browser->isOpened) {
+		fuiOpenDialog(ui, testBrowserId);
+		browser->isOpened = true;
+	}
+	char *nameBuffer = browser->isSaving ? browser->name : fui_null;
+	int32_t nameCapacity = browser->isSaving ? (int32_t)sizeof(browser->name) : 0;
+	const fuiListIcons *noIcons = fui_null;
+	int32_t answeredRow = -1;
+	fuiFileBrowserResult browserResult;
+	if(browser->hasLocationField) {
+		browserResult = fuiFileBrowserEx(ui, testBrowserId, testBrowserTitle, browser->location, (int32_t)sizeof(browser->location), testBrowserRows, testBrowserRowIsFolder, testBrowserRowCount, &browser->selectedIndex, noIcons, nameBuffer, nameCapacity, &answeredRow);
+	} else {
+		browserResult = fuiFileBrowser(ui, testBrowserId, testBrowserTitle, browser->location, testBrowserRows, testBrowserRowIsFolder, testBrowserRowCount, &browser->selectedIndex, noIcons, nameBuffer, nameCapacity, &answeredRow);
+	}
+	if(browserResult != fuiFileBrowserResult_None) {
+		browser->answer = browserResult;
+		browser->answerCount += 1;
+	}
+	fuiEndFrame(ui);
+}
+
+//! A point inside the location field, the first row of the dialog's content below its title bar, in a dialog nobody has moved
+static fuiVec2 TestBrowserLocationPoint(const TestHost *host) {
+	const fuiTheme *theme = &host->ui.theme;
+	float dialogX = ((float)host->windowWidth - testBrowserDialogWidth) * 0.5f;
+	float dialogY = ((float)host->windowHeight - testBrowserDialogHeight) * 0.5f;
+	float titleBarHeight = fui__PanelTitleBarHeight(&host->ui);
+	float contentX = dialogX + theme->panelPaddingX;
+	float contentY = dialogY + titleBarHeight + theme->panelPaddingY;
+	float pointX = contentX + testBrowserLocationClickInset;
+	float pointY = contentY + FUI__DIALOG_FIELD_HEIGHT * 0.5f;
+	fuiVec2 result = fuiV2(pointX, pointY);
+	return(result);
+}
+
+//! Whatever the host builds, the browser when it has one and the form otherwise
+static void TestBuildScene(TestHost *host, TestForm *form, const fuiPass pass, const fuiInput *input) {
+	if(host->browser != fui_null) {
+		TestBuildBrowser(host, host->browser, pass, input);
+	} else {
+		TestBuildForm(host, form, pass, input);
+	}
+}
+
 static void TestRunFrame(TestHost *host, TestForm *form, const TestFrame *frame) {
 	fuiInput input = TestBuildInput(host, frame);
 	if(host->passes == TestPasses_Two) {
-		TestBuildForm(host, form, fuiPass_Interact, &input);
-		TestBuildForm(host, form, fuiPass_Draw, &input);
+		TestBuildScene(host, form, fuiPass_Interact, &input);
+		TestBuildScene(host, form, fuiPass_Draw, &input);
 	} else {
-		TestBuildForm(host, form, fuiPass_Both, &input);
+		TestBuildScene(host, form, fuiPass_Both, &input);
 	}
 }
 
@@ -269,6 +423,16 @@ static void TestTapKey(TestHost *host, TestForm *form, const fuiVec2 mousePositi
 	TestFrame frame;
 	memset(&frame, 0, sizeof(frame));
 	frame.mousePosition = mousePosition;
+	frame.tappedKey = key;
+	TestRunFrame(host, form, &frame);
+}
+
+//! A key tapped with Ctrl held, such as Ctrl+C for a copy
+static void TestTapControlKey(TestHost *host, TestForm *form, const fuiVec2 mousePosition, const fuiKey key) {
+	TestFrame frame;
+	memset(&frame, 0, sizeof(frame));
+	frame.mousePosition = mousePosition;
+	frame.controlIsHeld = true;
 	frame.tappedKey = key;
 	TestRunFrame(host, form, &frame);
 }
@@ -487,6 +651,164 @@ static void TestPlusMinusShortcutsDispatch(TestResult *result) {
 }
 
 // ----------------------------------------------------------------------------
+// > File browser
+// ----------------------------------------------------------------------------
+
+//! Enter in the location field answers navigate and keeps the dialog open with the typed location, and the selected file row is not opened by the same press
+static void TestBrowserEnterInTheLocationNavigates(TestResult *result) {
+	const char *typedLocation = "/elsewhere";
+	TestHost host;
+	bool hostIsReady = TestHostInit(&host, TestPasses_One);
+	TestExpect(result, hostIsReady, "expected the context to come up");
+	if(!hostIsReady) {
+		return;
+	}
+	TestBrowser browser;
+	const bool withLocationField = true;
+	const bool forOpening = false;
+	TestBrowserInit(&browser, withLocationField, forOpening);
+	TestHostUseBrowser(&host, &browser);
+	TestForm *noForm = fui_null;
+	fuiVec2 locationPoint = TestBrowserLocationPoint(&host);
+
+	TestClick(&host, noForm, locationPoint);
+	TestSelectAll(&host, noForm, locationPoint);
+	TestType(&host, noForm, locationPoint, typedLocation);
+	TestTapKey(&host, noForm, locationPoint, fuiKey_Return);
+	TestIdle(&host, noForm, locationPoint);
+
+	bool locationIsTyped = (strcmp(browser.location, typedLocation) == 0);
+	TestExpect(result, locationIsTyped, "expected the location to hold \"%s\", it holds \"%s\"", typedLocation, browser.location);
+	bool answeredNavigateOnce = (browser.answer == fuiFileBrowserResult_Navigate) && (browser.answerCount == 1);
+	TestExpect(result, answeredNavigateOnce, "expected one answer, navigate (%d), there were %d and the last was %d", (int)fuiFileBrowserResult_Navigate, browser.answerCount, (int)browser.answer);
+	bool dialogIsOpen = fuiDialogIsOpen(&host.ui, testBrowserId);
+	TestExpect(result, dialogIsOpen, "expected the dialog to stay open after navigate");
+	fuiId focusedId = fuiGetFocusedId(&host.ui);
+	TestExpect(result, focusedId == FUI_ID_NONE, "expected enter to give the keyboard up");
+	TestHostRelease(&host);
+}
+
+//! Ctrl+C with nothing selected copies the whole location, and Ctrl+V over all of it puts the clipboard in its place
+static void TestBrowserLocationCopiesAndPastes(TestResult *result) {
+	const char *pastedLocation = "/from/the/clipboard";
+	TestHost host;
+	bool hostIsReady = TestHostInit(&host, TestPasses_One);
+	TestExpect(result, hostIsReady, "expected the context to come up");
+	if(!hostIsReady) {
+		return;
+	}
+	TestHostInstallClipboard(&host, "");
+	TestBrowser browser;
+	const bool withLocationField = true;
+	const bool forOpening = false;
+	TestBrowserInit(&browser, withLocationField, forOpening);
+	TestHostUseBrowser(&host, &browser);
+	TestForm *noForm = fui_null;
+	fuiVec2 locationPoint = TestBrowserLocationPoint(&host);
+
+	TestClick(&host, noForm, locationPoint);
+	TestTapControlKey(&host, noForm, locationPoint, fuiKey_C);
+	bool locationIsCopied = (strcmp(host.clipboard, testBrowserStartLocation) == 0);
+	TestExpect(result, locationIsCopied, "expected Ctrl+C to copy \"%s\", the clipboard holds \"%s\"", testBrowserStartLocation, host.clipboard);
+
+	size_t pastedLength = strlen(pastedLocation);
+	(void)TestSetClipboardText(&host, pastedLocation, pastedLength);
+	TestSelectAll(&host, noForm, locationPoint);
+	TestTapControlKey(&host, noForm, locationPoint, fuiKey_V);
+	TestIdle(&host, noForm, locationPoint);
+	bool locationIsPasted = (strcmp(browser.location, pastedLocation) == 0);
+	TestExpect(result, locationIsPasted, "expected Ctrl+V to put \"%s\" into the location, it holds \"%s\"", pastedLocation, browser.location);
+	TestExpect(result, browser.answerCount == 0, "expected no answer while copying and pasting, there were %d", browser.answerCount);
+	TestHostRelease(&host);
+}
+
+//! A saving browser still saves on enter while the location field does not have the keyboard, and keeps the name and the location as they were
+static void TestBrowserEnterElsewhereStillSaves(TestResult *result) {
+	TestHost host;
+	bool hostIsReady = TestHostInit(&host, TestPasses_One);
+	TestExpect(result, hostIsReady, "expected the context to come up");
+	if(!hostIsReady) {
+		return;
+	}
+	TestBrowser browser;
+	const bool withLocationField = true;
+	const bool forSaving = true;
+	TestBrowserInit(&browser, withLocationField, forSaving);
+	TestHostUseBrowser(&host, &browser);
+	TestForm *noForm = fui_null;
+	fuiVec2 locationPoint = TestBrowserLocationPoint(&host);
+
+	TestIdle(&host, noForm, locationPoint);
+	TestTapKey(&host, noForm, locationPoint, fuiKey_Return);
+	TestIdle(&host, noForm, locationPoint);
+
+	bool answeredAcceptOnce = (browser.answer == fuiFileBrowserResult_Accept) && (browser.answerCount == 1);
+	TestExpect(result, answeredAcceptOnce, "expected one answer, accept (%d), there were %d and the last was %d", (int)fuiFileBrowserResult_Accept, browser.answerCount, (int)browser.answer);
+	bool nameIsKept = (strcmp(browser.name, testBrowserStartName) == 0);
+	bool locationIsKept = (strcmp(browser.location, testBrowserStartLocation) == 0);
+	TestExpect(result, nameIsKept && locationIsKept, "expected \"%s\" in \"%s\", it is \"%s\" in \"%s\"", testBrowserStartName, testBrowserStartLocation, browser.name, browser.location);
+	TestHostRelease(&host);
+}
+
+//! Escape in the location field cancels the dialog, the same as in the name field
+static void TestBrowserEscapeInTheLocationCancels(TestResult *result) {
+	TestHost host;
+	bool hostIsReady = TestHostInit(&host, TestPasses_One);
+	TestExpect(result, hostIsReady, "expected the context to come up");
+	if(!hostIsReady) {
+		return;
+	}
+	TestBrowser browser;
+	const bool withLocationField = true;
+	const bool forOpening = false;
+	TestBrowserInit(&browser, withLocationField, forOpening);
+	TestHostUseBrowser(&host, &browser);
+	TestForm *noForm = fui_null;
+	fuiVec2 locationPoint = TestBrowserLocationPoint(&host);
+
+	TestClick(&host, noForm, locationPoint);
+	TestType(&host, noForm, locationPoint, "x");
+	TestTapKey(&host, noForm, locationPoint, fuiKey_Escape);
+	TestIdle(&host, noForm, locationPoint);
+
+	bool answeredCancelOnce = (browser.answer == fuiFileBrowserResult_Cancel) && (browser.answerCount == 1);
+	TestExpect(result, answeredCancelOnce, "expected one answer, cancel (%d), there were %d and the last was %d", (int)fuiFileBrowserResult_Cancel, browser.answerCount, (int)browser.answer);
+	bool dialogIsOpen = fuiDialogIsOpen(&host.ui, testBrowserId);
+	TestExpect(result, !dialogIsOpen, "expected escape to close the dialog");
+	TestHostRelease(&host);
+}
+
+//! fuiFileBrowser keeps the location a label that typing does not reach, and enter opens the selected file as before
+static void TestBrowserLabelOpensOnEnter(TestResult *result) {
+	TestHost host;
+	bool hostIsReady = TestHostInit(&host, TestPasses_One);
+	TestExpect(result, hostIsReady, "expected the context to come up");
+	if(!hostIsReady) {
+		return;
+	}
+	TestBrowser browser;
+	const bool withLocationLabel = false;
+	const bool forOpening = false;
+	TestBrowserInit(&browser, withLocationLabel, forOpening);
+	TestHostUseBrowser(&host, &browser);
+	TestForm *noForm = fui_null;
+	fuiVec2 locationPoint = TestBrowserLocationPoint(&host);
+
+	TestClick(&host, noForm, locationPoint);
+	TestType(&host, noForm, locationPoint, "x");
+	TestTapKey(&host, noForm, locationPoint, fuiKey_Return);
+	TestIdle(&host, noForm, locationPoint);
+
+	bool locationIsKept = (strcmp(browser.location, testBrowserStartLocation) == 0);
+	TestExpect(result, locationIsKept, "expected the label to stay \"%s\", it is \"%s\"", testBrowserStartLocation, browser.location);
+	bool answeredAcceptOnce = (browser.answer == fuiFileBrowserResult_Accept) && (browser.answerCount == 1);
+	TestExpect(result, answeredAcceptOnce, "expected one answer, accept (%d), there were %d and the last was %d", (int)fuiFileBrowserResult_Accept, browser.answerCount, (int)browser.answer);
+	bool dialogIsOpen = fuiDialogIsOpen(&host.ui, testBrowserId);
+	TestExpect(result, !dialogIsOpen, "expected the opening accept to close the dialog");
+	TestHostRelease(&host);
+}
+
+// ----------------------------------------------------------------------------
 // > The click that activates the window
 // ----------------------------------------------------------------------------
 
@@ -627,6 +949,11 @@ static const TestEntry testEntries[] = {
 	{ "numeric/put-aside-text-expires", TestPutAsideTextExpires },
 	{ "keys/plus-minus-names", TestPlusMinusKeyNames },
 	{ "keys/plus-minus-shortcuts-dispatch", TestPlusMinusShortcutsDispatch },
+	{ "browser/enter-in-the-location-navigates", TestBrowserEnterInTheLocationNavigates },
+	{ "browser/location-copies-and-pastes", TestBrowserLocationCopiesAndPastes },
+	{ "browser/enter-elsewhere-still-saves", TestBrowserEnterElsewhereStillSaves },
+	{ "browser/escape-in-the-location-cancels", TestBrowserEscapeInTheLocationCancels },
+	{ "browser/label-opens-on-enter", TestBrowserLabelOpensOnEnter },
 	{ "activation/click-that-activates-presses-the-button", TestClickThatActivatesOnePass },
 	{ "activation/click-that-activates-presses-the-button-two-passes", TestClickThatActivatesTwoPasses },
 	{ "activation/short-click-that-activates-presses-the-button", TestShortClickThatActivatesPressesTheButton },

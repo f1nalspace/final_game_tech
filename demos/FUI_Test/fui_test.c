@@ -217,6 +217,8 @@ typedef struct DemoState {
 	int32_t browserFolder;
 	int32_t browserSelection;
 	char browserName[DEMO_NAME_FIELD_MAX];
+	//! What the location field of the file browser holds, which can be typed away from the folder being shown
+	char browserLocation[DEMO_NAME_FIELD_MAX];
 
 	// The table panel: the rows themselves, which the DEMO owns - the library reads the strings and never
 	// copies one - plus what the user has done to the view of them.
@@ -295,6 +297,26 @@ static void DemoSayFormat(DemoState *demo, const char *format, ...) {
 	va_start(arguments, format);
 	fplStringFormatArgs(demo->statusMessage, fplArrayCount(demo->statusMessage), format, arguments);
 	va_end(arguments);
+}
+
+// The two made-up folders of the file browser. The library reads no directory, so the listings, their paths
+// and which one is showing are all the demo's.
+#define DEMO_BROWSER_ROOT 0
+#define DEMO_BROWSER_LEVELS 1
+
+static const char *const g_demoBrowserFolderPaths[] = { "/", "/levels" };
+static const char *const g_demoRootItems[] = { "levels", "readme.txt" };
+static const bool g_demoRootIsFolder[] = { true, false };
+static const char *const g_demoLevelItems[] = { "..", "gardens-of-ash.lvl", "the-drowned-mill.lvl" };
+static const bool g_demoLevelIsFolder[] = { true, false, false };
+
+//! Shows one folder in the file browser: its rows with none selected, and its path in the location field
+static void DemoListBrowserFolder(DemoState *demo, const int32_t folder) {
+	const int32_t noRowSelected = -1;
+	demo->browserFolder = folder;
+	demo->browserSelection = noRowSelected;
+	const char *folderPath = g_demoBrowserFolderPaths[folder];
+	fplCopyString(folderPath, demo->browserLocation, fplArrayCount(demo->browserLocation));
 }
 
 // The vocabulary the two hundred generated rows are built out of. A row's kind decides its icon, so the
@@ -766,7 +788,7 @@ static void DemoInit(DemoState *demo) {
 	demo->tint = fuiColorRGBA(0.35f, 0.62f, 0.95f, 1.0f);
 	demo->selectedRow = 3;
 	demo->dialogColor = fuiColorRGBA(0.92f, 0.55f, 0.20f, 1.0f);
-	demo->browserSelection = -1;
+	DemoListBrowserFolder(demo, DEMO_BROWSER_ROOT);
 	fplCopyString("gardens-of-ash", demo->nameField, fplArrayCount(demo->nameField));
 	fplCopyString("gardens-of-ash", demo->renameField, fplArrayCount(demo->renameField));
 	fplCopyString("untitled.lvl", demo->browserName, fplArrayCount(demo->browserName));
@@ -892,8 +914,7 @@ static void BuildMenuBar(fuiContext *ui, DemoState *demo, const fuiRect barRect)
 		fuiMenuSeparator(ui);
 		if(fuiMenuItem(ui, "Save level as...", fpl_null, true)) {
 			// Reset the listing, or the browser reopens part way into whatever folder it was left in.
-			demo->browserFolder = 0;
-			demo->browserSelection = -1;
+			DemoListBrowserFolder(demo, DEMO_BROWSER_ROOT);
 			fuiOpenDialog(ui, "browse");
 		}
 	}
@@ -1547,17 +1568,9 @@ static void BuildTreeContextMenu(fuiContext *ui, DemoState *demo) {
 // opens one is a single line.
 //
 // The file browser is the one that shows what the library refuses to do: it reads no directory, so the
-// listing below is the caller's and DESCEND is an answer the caller acts on rather than something the
-// dialog does by itself.
+// listing is the caller's and DESCEND is an answer the caller acts on rather than something the
+// dialog does by itself. The same goes for NAVIGATE, the enter in its location field.
 // ----------------------------------------------------------------------------
-
-#define DEMO_BROWSER_ROOT 0
-#define DEMO_BROWSER_LEVELS 1
-
-static const char *const g_demoRootItems[] = { "levels", "readme.txt" };
-static const bool g_demoRootIsFolder[] = { true, false };
-static const char *const g_demoLevelItems[] = { "..", "gardens-of-ash.lvl", "the-drowned-mill.lvl" };
-static const bool g_demoLevelIsFolder[] = { true, false, false };
 
 //! One cell of the generated sheet, described as a PICTURE rather than as a list icon. A title bar icon is
 //! an ordinary fuiImageDesc, so what it wants is the whole sheet plus the slice of it this cell occupies.
@@ -1651,17 +1664,33 @@ static void BuildDialogs(fuiContext *ui, DemoState *demo) {
 	const char *const *browserItems = isInsideLevels ? g_demoLevelItems : g_demoRootItems;
 	const bool *browserIsFolder = isInsideLevels ? g_demoLevelIsFolder : g_demoRootIsFolder;
 	int32_t browserItemCount = isInsideLevels ? (int32_t)fplArrayCount(g_demoLevelItems) : (int32_t)fplArrayCount(g_demoRootItems);
-	const char *locationLabel = isInsideLevels ? "/levels" : "/";
 	int32_t browserOutIndex = -1;
-	fuiFileBrowserResult browserResult = fuiFileBrowser(ui, "browse", "Save level as", locationLabel, browserItems, browserIsFolder, browserItemCount, &demo->browserSelection, fpl_null, demo->browserName, (int32_t)fplArrayCount(demo->browserName), &browserOutIndex);
+	fuiFileBrowserResult browserResult = fuiFileBrowserEx(ui, "browse", "Save level as", demo->browserLocation, (int32_t)fplArrayCount(demo->browserLocation), browserItems, browserIsFolder, browserItemCount, &demo->browserSelection, fpl_null, demo->browserName, (int32_t)fplArrayCount(demo->browserName), &browserOutIndex);
 	if(browserResult == fuiFileBrowserResult_Descend) {
 		// The dialog stays open and the caller lists the folder instead. Which folder is answered from the
 		// ROW that was activated, not from where we happen to be: row zero of the levels listing is the ".."
 		// that goes back up. Resetting the selection matters too, or the new listing opens with whatever row
 		// index the old one was sitting on already highlighted.
 		bool wentUpADirectory = isInsideLevels && (browserOutIndex == 0);
-		demo->browserFolder = wentUpADirectory ? DEMO_BROWSER_ROOT : DEMO_BROWSER_LEVELS;
-		demo->browserSelection = -1;
+		int32_t descendedFolder = wentUpADirectory ? DEMO_BROWSER_ROOT : DEMO_BROWSER_LEVELS;
+		DemoListBrowserFolder(demo, descendedFolder);
+	} else if(browserResult == fuiFileBrowserResult_Navigate) {
+		// Only the demo knows its folders. A location that leads nowhere stays as typed, so a typo can be fixed.
+		const int32_t noFolder = -1;
+		const int32_t folderCount = (int32_t)fplArrayCount(g_demoBrowserFolderPaths);
+		int32_t typedFolder = noFolder;
+		for(int32_t folderIndex = 0; folderIndex < folderCount; ++folderIndex) {
+			bool pathMatches = fplIsStringEqual(g_demoBrowserFolderPaths[folderIndex], demo->browserLocation);
+			if(pathMatches) {
+				typedFolder = folderIndex;
+			}
+		}
+		if(typedFolder != noFolder) {
+			DemoListBrowserFolder(demo, typedFolder);
+			DemoSayFormat(demo, "Went to %s. Enter in the location field navigates and keeps the dialog open.", demo->browserLocation);
+		} else {
+			DemoSayFormat(demo, "There is no folder %s, only / and /levels. The field keeps what was typed.", demo->browserLocation);
+		}
 	} else if(browserResult == fuiFileBrowserResult_Accept) {
 		// A SAVING browser stays open on accept, on purpose: this is where an overwrite prompt goes, and it
 		// opens ON TOP of the browser rather than instead of it. Escape then closes one level per press.
