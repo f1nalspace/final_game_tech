@@ -19,6 +19,8 @@ Description:
 	- Path protection: percent decoding, no "..", no drive or stream names, and
 	  the final path is checked to lie below the root
 	- /fpl-status: FPL version, platform, open connections, uptime
+	- /fpl-status.json: the same as JSON, polled by the small JavaScript app in
+	  www/app/ with XMLHttpRequest
 
 	No HTTPS: TLS does not belong into FPL and is left out of this demo.
 
@@ -68,6 +70,10 @@ License:
 #define HTTP_MAX_LISTING_ENTRIES 4096
 // Status page path
 #define HTTP_STATUS_PATH "/fpl-status"
+// Status path for scripts, the same values as JSON
+#define HTTP_STATUS_JSON_PATH "/fpl-status.json"
+// Header of everything generated from the state of the server, a browser must ask again every time
+#define HTTP_NO_STORE_HEADER "Cache-Control: no-store\r\n"
 
 // Connections served at once without --max-connections
 static const uint32_t httpDefaultMaxConnections = 256;
@@ -237,6 +243,32 @@ static void HttpTextAppendHtml(HttpText *text, const char *source) {
 			default:
 				HttpTextAppend(text, p, 1);
 				break;
+		}
+	}
+}
+
+// Appends text as the content of a JSON string, quotes, backslashes and control characters escaped
+static void HttpTextAppendJson(HttpText *text, const char *source) {
+	const char *hexDigits = "0123456789abcdef";
+	const uint8_t firstPrintable = 0x20;
+	for (const char *p = source; *p != 0; ++p) {
+		uint8_t value = (uint8_t)*p;
+		if (*p == '"' || *p == '\\') {
+			char escaped[2];
+			escaped[0] = '\\';
+			escaped[1] = *p;
+			HttpTextAppend(text, escaped, sizeof(escaped));
+		} else if (value < firstPrintable) {
+			char escaped[6];
+			escaped[0] = '\\';
+			escaped[1] = 'u';
+			escaped[2] = '0';
+			escaped[3] = '0';
+			escaped[4] = hexDigits[value >> 4];
+			escaped[5] = hexDigits[value & 0xF];
+			HttpTextAppend(text, escaped, sizeof(escaped));
+		} else {
+			HttpTextAppend(text, p, 1);
 		}
 	}
 }
@@ -441,7 +473,7 @@ static void HttpSendErrorPage(HttpServer *server, HttpConnection *connection, co
 }
 
 // Sends a generated page that is in the text of the connection
-static void HttpSendGeneratedPage(HttpServer *server, HttpConnection *connection, const HttpRequest *request, const char *contentType) {
+static void HttpSendGeneratedPage(HttpServer *server, HttpConnection *connection, const HttpRequest *request, const char *contentType, const char *extraHeaders) {
 	if (connection->body.isOutOfMemory) {
 		HttpTextFree(&connection->body);
 		connection->closeAfterResponse = true;
@@ -450,7 +482,7 @@ static void HttpSendGeneratedPage(HttpServer *server, HttpConnection *connection
 	}
 	bool isHead = fplIsStringEqual(request->method, "HEAD");
 	uint64_t contentLength = connection->body.length;
-	HttpBeginResponse(server, connection, request, HttpStatus_Ok, contentType, contentLength, fpl_null);
+	HttpBeginResponse(server, connection, request, HttpStatus_Ok, contentType, contentLength, extraHeaders);
 	if (isHead) {
 		HttpTextFree(&connection->body);
 	}
@@ -475,7 +507,25 @@ static void HttpSendStatusPage(HttpServer *server, HttpConnection *connection, c
 	HttpTextAppendString(body, "<tr><th>Root</th><td>");
 	HttpTextAppendHtml(body, server->options.rootPath);
 	HttpTextAppendString(body, "</td></tr>\n</table>\n<p><a href=\"/\">Back to the start page</a></p>\n</body></html>\n");
-	HttpSendGeneratedPage(server, connection, request, "text/html; charset=utf-8");
+	HttpSendGeneratedPage(server, connection, request, "text/html; charset=utf-8", HTTP_NO_STORE_HEADER);
+}
+
+// The values of the status page as JSON, for scripts
+static void HttpSendStatusJson(HttpServer *server, HttpConnection *connection, const HttpRequest *request) {
+	fplPlatformType platformType = fplGetPlatformType();
+	const char *platformName = fplGetPlatformName(platformType);
+	fplTimestamp now = fplTimestampQuery();
+	double uptimeSeconds = fplTimestampElapsed(server->startTime, now);
+	HttpText *body = &connection->body;
+	HttpTextFree(body);
+	HttpTextAppendString(body, "{\"fplVersion\": \"");
+	HttpTextAppendJson(body, FPL_VERSION_STRING);
+	HttpTextAppendString(body, "\", \"platform\": \"");
+	HttpTextAppendJson(body, platformName);
+	HttpTextAppendFormat(body, "\", \"openConnections\": %u, \"requestsServed\": %llu, \"uptimeSeconds\": %.3f, \"root\": \"", (unsigned)server->openConnectionCount, (unsigned long long)server->requestCount, uptimeSeconds);
+	HttpTextAppendJson(body, server->options.rootPath);
+	HttpTextAppendString(body, "\"}\n");
+	HttpSendGeneratedPage(server, connection, request, "application/json", HTTP_NO_STORE_HEADER);
 }
 
 //
@@ -566,7 +616,7 @@ static void HttpSendDirectoryListing(HttpServer *server, HttpConnection *connect
 	}
 	HttpTextAppendFormat(body, "</table>\n<p>%zu entries, FPL_HTTPServer</p>\n</body></html>\n", entryCount);
 	fplMemoryFree(entries);
-	HttpSendGeneratedPage(server, connection, request, "text/html; charset=utf-8");
+	HttpSendGeneratedPage(server, connection, request, "text/html; charset=utf-8", fpl_null);
 }
 
 static void HttpSendFile(HttpServer *server, HttpConnection *connection, const HttpRequest *request, const char *filePath) {
@@ -670,6 +720,10 @@ static void HttpServePath(HttpServer *server, HttpConnection *connection, const 
 	urlPath[urlPathLength] = 0;
 	if (fplIsStringEqual(urlPath, HTTP_STATUS_PATH)) {
 		HttpSendStatusPage(server, connection, request);
+		return;
+	}
+	if (fplIsStringEqual(urlPath, HTTP_STATUS_JSON_PATH)) {
+		HttpSendStatusJson(server, connection, request);
 		return;
 	}
 	char filePath[FPL_MAX_PATH_LENGTH];

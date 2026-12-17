@@ -1,0 +1,32 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>FPL_HTTPServer app</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<h1>Live status</h1>
+<p>This page asks <code>/fpl-status.json</code> once per second with <code>XMLHttpRequest</code>, over the same keep-alive connection whenever the browser can.</p>
+<p>State: <span id="state" class="state-waiting">Waiting for the first answer</span></p>
+<table>
+<tr><th>FPL version</th><td id="fplVersion">-</td></tr>
+<tr><th>Platform</th><td id="platform">-</td></tr>
+<tr><th>Open connections</th><td id="openConnections">-</td></tr>
+<tr><th>Requests served</th><td id="requestsServed">-</td></tr>
+<tr><th>Uptime</th><td id="uptime">-</td></tr>
+<tr><th>Round trip</th><td id="roundTrip">-</td></tr>
+<tr><th>Requests of this page</th><td id="pageRequests">0</td></tr>
+</table>
+
+<h2>Latency</h2>
+<p><button id="measureButton">Measure 20 requests</button> <span id="latency">-</span></p>
+
+<h2>File</h2>
+<p><button id="loadButton">Load files/hello.txt</button> <span id="fileInfo">-</span></p>
+<pre id="fileContent"></pre>
+
+<p><a href="/">Back to the start page</a></p>
+<script src="app.js"></script>
+</body>
+</html>
