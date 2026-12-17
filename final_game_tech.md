@@ -37,12 +37,14 @@ Core library is the Final Platform Layer (FPL) library that contains various dem
 │   ├── FXML_Test/                  # Tests for final_xml.h
 │   ├── Final_AudioTest/            # Audio format conversion testing
 │   ├── FPL_AudioPlayer/            # Full-featured audio playback demo
+│   ├── FPL_Chat/                   # Chat with a window, host or client, binary protocol
 │   ├── FPL_Console/                # Hello-World console application
 │   ├── FPL_Crackout/               # Breakout-style game with Box2D
 │   ├── FPL_DynamicLib_Client/      # Client using FPL as a dynamic library
 │   ├── FPL_DynamicLib_Host/        # FPL compiled as a dynamic shared library
 │   ├── FPL_Emulator/               # Game Boy DMG emulator
 │   ├── FPL_FFMpeg/                 # FFmpeg integration demo
+│   ├── FPL_HTTPServer/             # HTTP/1.1 file server with a small JavaScript app
 │   ├── FPL_GameTemplate/           # Game template demo
 │   ├── FPL_ImageViewer/            # Image viewer with multi-threading
 │   ├── FPL_ImGui/                  # ImGui integration demo
@@ -51,6 +53,8 @@ Core library is the Final Platform Layer (FPL) library that contains various dem
 │   ├── FPL_MiniAudio/              # miniaudio.h integration demo
 │   ├── FPL_MultiWindow/            # Additional windows next to the main window
 │   ├── FPL_NBodySimulation/        # 2D fluid simulation with benchmarking
+│   ├── FPL_NetworkClient/          # Network client: connect, send, resolve, ping, broadcast, QMP
+│   ├── FPL_NetworkHost/            # Network server: TCP, UDP, local sockets, QMP imitation
 │   ├── FPL_NoCRT/                  # FPL without C Runtime Library (MSVC/Windows)
 │   ├── FPL_NoPlatformIncludes/     # FPL without platform headers
 │   ├── FPL_NoRuntimeLinking/       # FPL with static linking
@@ -104,6 +108,7 @@ The main platform abstraction layer that provides:
 - Memory management utilities
 - Threading and synchronization primitives
 - Starting and controlling child processes and scripts
+- Networking: TCP and UDP sockets over IPv4 and IPv6, local sockets, polling, name resolution and ping
 - Hardware info retrieval
 - Logging and debugging utilities
 - Error handling and assertions
@@ -118,7 +123,7 @@ The main platform abstraction layer that provides:
 
 ### Supported Platforms
 
-- Windows
+- Windows (local network sockets from Windows 10 version 1803)
 - Linux
 - Unix/BSD (partially)
 
@@ -272,6 +277,30 @@ Visual demo that displays all held/pressed keys and buttons in keyboard/mouse/ga
 - Uses legacy OpenGL for rendering
 - Allows switching between event or polling mode
 
+### Network
+
+#### FPL_NetworkHost
+Console server on top of the FPL network API:
+- TCP, UDP or a local socket, bound to 127.0.0.1 unless told otherwise
+- Echo, discard, print, or an imitation of the QEMU machine protocol (QMP)
+- One thread with fplNetworkPoll() or one thread per client
+
+#### FPL_NetworkClient
+Console client on top of the FPL network API:
+- Connects with name resolution and retries, blocking or non-blocking, sends text and checks the answers for scripts
+- Resolves names, pings hosts, sends UDP broadcasts
+- Talks QMP to QEMU or to FPL_NetworkHost: greeting, capabilities, one command, the events in between
+
+#### FPL_Chat
+Chat with a window, built with final_ui.h:
+- One instance hosts and chats along, the others connect as clients
+- Binary protocol with a length prefix, the network runs non-blocking in the frame loop without threads
+
+#### FPL_HTTPServer
+HTTP/1.1 file server in one thread:
+- GET and HEAD, keep-alive, directory listings, path protection, a status page as HTML and JSON
+- A small JavaScript app in www/ that shows the status live with XMLHttpRequest
+
 ### Platform & Linking Demos
 
 #### FPL_Console
@@ -328,6 +357,7 @@ Unit tests for FPL functionality:
 - Atomics
 - Threading, synchronization primitives (mutexes, semaphores, condition variables)
 - Processes (start, wait, stop, capture/redirect, standard-input, shell execution)
+- Network (byte order, addresses, endpoints, ping of 127.0.0.1, TCP/UDP/local echo on the loopback interface)
 - Gamepad Poll Merge
 
 #### Final_Testbed
