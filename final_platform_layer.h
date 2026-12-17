@@ -222,6 +222,7 @@ SOFTWARE.
 	- New: [Win32] fplLocaleFormat_ISO639 works on Windows XP
 	- Fixed: [Win32] fplGetSystemLocale(), fplGetUserLocale() and fplGetInputLocale() read an uninitialized buffer on failure
 	- Fixed: [Win32] fplTimestampElapsed() returned the system uptime for timestamps taken before and after fplPlatformInit()
+	- Fixed: fplTimestampElapsed() returned a huge value instead of a negative one when finish was taken before start
 	- Fixed: [MinGW] fpl_force_inline links with -O0, CPUID/XCR0/RDTSC work and the GCC warning pragmas apply
 	- Changed: [MinGW] fplAlignAs and fplMinAlignment take effect, aligned structs can change their layout
 	- Changed: Unused arguments and variables are marked with the internal macro FPL__UNUSED() instead of a (void) cast
