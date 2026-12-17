@@ -14,6 +14,9 @@ Author:
 	Torsten Spaete
 
 Changelog:
+	## 2026-12-17
+	- Added a timestamp test with the finish taken before the start
+
 	## 2026-10-21
 	- Added a timestamp test across fplPlatformInit and fplPlatformRelease
 
@@ -2140,6 +2143,23 @@ static void TestTimes(void) {
 		fplTimestamp afterRelease = fplTimestampQuery();
 		double releaseDelta = fplTimestampElapsed(afterInit, afterRelease);
 		ftAssert(releaseDelta >= minExpectedSeconds && releaseDelta < maxExpectedSeconds);
+	}
+
+	// A finish taken before the start gives the same time negative, it wrapped to a huge positive value before
+	ftMsg("Test fplTimestampElapsed with the finish taken before the start\n");
+	{
+		const uint32_t sleepMilliseconds = 50;
+		const double toleranceSeconds = 0.000001;
+		fplTimestamp earlier = fplTimestampQuery();
+		fplThreadSleep(sleepMilliseconds);
+		fplTimestamp later = fplTimestampQuery();
+		double forwardDelta = fplTimestampElapsed(earlier, later);
+		double backwardDelta = fplTimestampElapsed(later, earlier);
+		double sameDelta = fplTimestampElapsed(earlier, earlier);
+		ftAssert(forwardDelta > 0.0);
+		ftAssert(backwardDelta < 0.0);
+		ftAssertDoubleEquals(-forwardDelta, backwardDelta, toleranceSeconds);
+		ftAssertDoubleEquals(0.0, sameDelta, toleranceSeconds);
 	}
 }
 
