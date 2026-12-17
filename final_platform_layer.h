@@ -21894,6 +21894,71 @@ fpl_internal void fpl__NetworkFillPingPayload(uint8_t *payload, const size_t pay
 	}
 }
 
+// The level and name of an option for the family and type of a socket, false when the option does not apply to it; the names are the same in Winsock and POSIX
+fpl_internal bool fpl__NetworkGetOptionName(const fplNetworkSocket *networkSocket, const fplNetworkSocketOption option, int *outLevel, int *outName) {
+	bool isIPv4 = (networkSocket->family == fplNetworkAddressFamily_IPv4);
+	bool isIPv6 = (networkSocket->family == fplNetworkAddressFamily_IPv6);
+	bool isIPFamily = isIPv4 || isIPv6;
+	bool isStream = (networkSocket->type == fplNetworkSocketType_Stream);
+	bool isDatagram = (networkSocket->type == fplNetworkSocketType_Datagram);
+	*outLevel = SOL_SOCKET;
+	switch (option) {
+		case fplNetworkSocketOption_ReceiveTimeout:
+			*outName = SO_RCVTIMEO;
+			return(true);
+		case fplNetworkSocketOption_SendTimeout:
+			*outName = SO_SNDTIMEO;
+			return(true);
+		case fplNetworkSocketOption_ReceiveBufferSize:
+			*outName = SO_RCVBUF;
+			return(true);
+		case fplNetworkSocketOption_SendBufferSize:
+			*outName = SO_SNDBUF;
+			return(true);
+		case fplNetworkSocketOption_NoDelay:
+			*outLevel = IPPROTO_TCP;
+			*outName = TCP_NODELAY;
+			return(isIPFamily && isStream);
+		case fplNetworkSocketOption_KeepAlive:
+			*outName = SO_KEEPALIVE;
+			return(isIPFamily && isStream);
+		case fplNetworkSocketOption_Broadcast:
+			*outName = SO_BROADCAST;
+			return(isIPv4 && isDatagram);
+		case fplNetworkSocketOption_Linger:
+			*outName = SO_LINGER;
+			return(isIPFamily && isStream);
+		case fplNetworkSocketOption_TimeToLive:
+			*outLevel = isIPv6 ? IPPROTO_IPV6 : IPPROTO_IP;
+			*outName = isIPv6 ? IPV6_UNICAST_HOPS : IP_TTL;
+			return(isIPFamily);
+		default:
+			return(false);
+	}
+}
+
+// Whether a value fits an option, everything else is an argument error
+fpl_internal bool fpl__NetworkIsValidOptionValue(const fplNetworkSocketOption option, const int32_t value) {
+	const int32_t maxTimeToLive = UINT8_MAX;
+	const int32_t defaultLinger = -1;
+	// Winsock stores the linger seconds in an u_short
+	const int32_t maxLinger = UINT16_MAX;
+	switch (option) {
+		case fplNetworkSocketOption_ReceiveTimeout:
+		case fplNetworkSocketOption_SendTimeout:
+			return(value >= 0);
+		case fplNetworkSocketOption_ReceiveBufferSize:
+		case fplNetworkSocketOption_SendBufferSize:
+			return(value > 0);
+		case fplNetworkSocketOption_Linger:
+			return(value >= defaultLinger && value <= maxLinger);
+		case fplNetworkSocketOption_TimeToLive:
+			return(value >= 1 && value <= maxTimeToLive);
+		default:
+			return(true);
+	}
+}
+
 //
 // Address and endpoint helpers
 //
@@ -26197,6 +26262,8 @@ typedef FPL__FUNC_WIN32_KERNEL32_InitializeProcThreadAttributeList(fpl__win32_ke
 typedef FPL__FUNC_WIN32_KERNEL32_UpdateProcThreadAttribute(fpl__win32_kernel_func_UpdateProcThreadAttribute);
 #define FPL__FUNC_WIN32_KERNEL32_DeleteProcThreadAttributeList(name) VOID WINAPI name(void *lpAttributeList)
 typedef FPL__FUNC_WIN32_KERNEL32_DeleteProcThreadAttributeList(fpl__win32_kernel_func_DeleteProcThreadAttributeList);
+#define FPL__FUNC_WIN32_KERNEL32_CancelIoEx(name) BOOL WINAPI name(HANDLE hFile, LPOVERLAPPED lpOverlapped)
+typedef FPL__FUNC_WIN32_KERNEL32_CancelIoEx(fpl__win32_kernel_func_CancelIoEx);
 
 // Functions of Windows Vista or higher are looked up at runtime, so the executable still starts on Windows XP - a missing function stays null
 typedef struct fpl__Win32KernelApi {
@@ -26208,6 +26275,7 @@ typedef struct fpl__Win32KernelApi {
 	fpl__win32_kernel_func_InitializeProcThreadAttributeList *InitializeProcThreadAttributeList;
 	fpl__win32_kernel_func_UpdateProcThreadAttribute *UpdateProcThreadAttribute;
 	fpl__win32_kernel_func_DeleteProcThreadAttributeList *DeleteProcThreadAttributeList;
+	fpl__win32_kernel_func_CancelIoEx *CancelIoEx;
 	fpl_b32 hasConditionVariables;
 	fpl_b32 hasProcThreadAttributes;
 } fpl__Win32KernelApi;
@@ -26239,6 +26307,7 @@ fpl_internal void fpl__Win32ResolveKernelApi(fpl__Win32KernelApi *kernelApi) {
 	FPL__WIN32_GET_KERNEL_FUNCTION_ADDRESS(kernelLibrary, kernelApi, fpl__win32_kernel_func_InitializeProcThreadAttributeList, InitializeProcThreadAttributeList);
 	FPL__WIN32_GET_KERNEL_FUNCTION_ADDRESS(kernelLibrary, kernelApi, fpl__win32_kernel_func_UpdateProcThreadAttribute, UpdateProcThreadAttribute);
 	FPL__WIN32_GET_KERNEL_FUNCTION_ADDRESS(kernelLibrary, kernelApi, fpl__win32_kernel_func_DeleteProcThreadAttributeList, DeleteProcThreadAttributeList);
+	FPL__WIN32_GET_KERNEL_FUNCTION_ADDRESS(kernelLibrary, kernelApi, fpl__win32_kernel_func_CancelIoEx, CancelIoEx);
 	kernelApi->hasConditionVariables = (kernelApi->InitializeConditionVariable != fpl_null) && (kernelApi->SleepConditionVariableCS != fpl_null) && (kernelApi->WakeConditionVariable != fpl_null) && (kernelApi->WakeAllConditionVariable != fpl_null);
 	kernelApi->hasProcThreadAttributes = (kernelApi->InitializeProcThreadAttributeList != fpl_null) && (kernelApi->UpdateProcThreadAttribute != fpl_null) && (kernelApi->DeleteProcThreadAttributeList != fpl_null);
 }
@@ -29993,6 +30062,7 @@ fpl_internal fplNetworkResult fpl__NetworkMapNativeError(const int32_t nativeErr
 		case WSAEPROTOTYPE:
 		case WSA_INVALID_HANDLE:
 		case WSA_INVALID_PARAMETER:
+		case WSATYPE_NOT_FOUND:
 			return(fplNetworkResult_InvalidArguments);
 		case WSANOTINITIALISED:
 			return(fplNetworkResult_NotInitialized);
@@ -30024,6 +30094,8 @@ fpl_internal fplNetworkResult fpl__NetworkMapNativeError(const int32_t nativeErr
 			return(fplNetworkResult_ConnectionReset);
 		case WSAECONNABORTED:
 		case WSAENETRESET:
+		case WSAEINTR:
+		case WSA_OPERATION_ABORTED:
 			return(fplNetworkResult_ConnectionAborted);
 		case WSAENOTCONN:
 		case WSAEDESTADDRREQ:
@@ -30042,7 +30114,10 @@ fpl_internal fplNetworkResult fpl__NetworkMapNativeError(const int32_t nativeErr
 			return(fplNetworkResult_HostUnreachable);
 		case WSAHOST_NOT_FOUND:
 		case WSANO_DATA:
+		case WSANO_RECOVERY:
 			return(fplNetworkResult_HostNotFound);
+		case WSATRY_AGAIN:
+			return(fplNetworkResult_Timeout);
 		case ERROR_FILE_NOT_FOUND:
 		case ERROR_PATH_NOT_FOUND:
 			return(fplNetworkResult_NotFound);
@@ -30098,6 +30173,1385 @@ fpl_internal bool fpl__NetworkInit(fpl__NetworkState *networkState) {
 	FPL_LOG_DEBUG(FPL__MODULE_NETWORK, "Started Winsock %u.%u (%s)", startedMajorVersion, startedMinorVersion, winsockData.szDescription);
 	networkState->isInitialized = true;
 	return(true);
+}
+
+//
+// Win32 socket helpers
+//
+
+// The SOCKET of Winsock is stored in the handle of the public socket structure
+fplStaticAssert(sizeof(SOCKET) == sizeof(fpl__Win32SocketHandle));
+
+// WSA_FLAG_NO_HANDLE_INHERIT of Windows 7 SP1, which older SDKs lack; older systems reject it with WSAEINVAL
+#if defined(WSA_FLAG_NO_HANDLE_INHERIT)
+#	define FPL__WIN32_NETWORK_FLAG_NO_HANDLE_INHERIT WSA_FLAG_NO_HANDLE_INHERIT
+#else
+#	define FPL__WIN32_NETWORK_FLAG_NO_HANDLE_INHERIT 0x80
+#endif
+
+// SIO_UDP_CONNRESET of mswsock.h, which is not included
+#define FPL__WIN32_NETWORK_IOCTL_UDP_CONNRESET _WSAIOW(IOC_VENDOR, 12)
+
+// MSG_WAITALL, which some SDKs declare for newer target versions only
+#if defined(MSG_WAITALL)
+#	define FPL__WIN32_NETWORK_MSG_WAITALL MSG_WAITALL
+#else
+#	define FPL__WIN32_NETWORK_MSG_WAITALL 0x8
+#endif
+
+// AI_ADDRCONFIG of Windows Vista, which some SDKs declare for newer target versions only
+#if defined(AI_ADDRCONFIG)
+#	define FPL__WIN32_NETWORK_AI_ADDRCONFIG AI_ADDRCONFIG
+#else
+#	define FPL__WIN32_NETWORK_AI_ADDRCONFIG 0x00000400
+#endif
+
+// A datagram socket that got an ICMP "port unreachable" reports WSAECONNRESET on a later call unless SIO_UDP_CONNRESET is off, Wine may report WSAECONNREFUSED like Linux; such errors are skipped up to this many times per call
+#define FPL__WIN32_NETWORK_MAX_SKIPPED_PORT_UNREACHABLE 8
+
+// The poll entries whose socket sets live on the stack, more entries use temporary memory
+#define FPL__WIN32_NETWORK_POLL_STACK_ENTRY_COUNT 64
+// The poll waits with three socket sets: read, write and except
+#define FPL__WIN32_NETWORK_POLL_SET_COUNT 3
+
+// The socket array of an fd_set starts at most one SOCKET after the count, so a set for n sockets fits into n + 1 SOCKETs
+fplStaticAssert(offsetof(fd_set, fd_array) <= sizeof(SOCKET));
+
+// The local socket address of afunix.h (Windows 10 version 1803), declared here because older SDKs and MinGW versions lack the header
+typedef struct fpl__Win32NetworkSockAddrLocal {
+	u_short sun_family;
+	char sun_path[FPL_NETWORK_LOCAL_PATH_MAX_LENGTH];
+} fpl__Win32NetworkSockAddrLocal;
+
+// Room for the address of every supported family
+typedef union fpl__Win32NetworkSockAddr {
+	struct sockaddr base;
+	struct sockaddr_in ipv4;
+	struct sockaddr_in6 ipv6;
+	fpl__Win32NetworkSockAddrLocal local;
+	struct sockaddr_storage storage;
+} fpl__Win32NetworkSockAddr;
+
+// Converts an endpoint into the address of the system, false for an unknown family or a path that does not fit sun_path
+fpl_internal bool fpl__NetworkEndpointToSockAddr(const fplNetworkEndpoint *endpoint, fpl__Win32NetworkSockAddr *outAddress, int *outAddressLength) {
+	fplClearStruct(outAddress);
+	switch (endpoint->family) {
+		case fplNetworkAddressFamily_IPv4:
+		{
+			struct sockaddr_in *address = &outAddress->ipv4;
+			address->sin_family = AF_INET;
+			address->sin_port = fplNetworkHostToNetU16(endpoint->port);
+			address->sin_addr.s_addr = endpoint->ipv4.value;
+			*outAddressLength = (int)sizeof(*address);
+			return(true);
+		}
+
+		case fplNetworkAddressFamily_IPv6:
+		{
+			struct sockaddr_in6 *address = &outAddress->ipv6;
+			address->sin6_family = AF_INET6;
+			address->sin6_port = fplNetworkHostToNetU16(endpoint->port);
+			fplMemoryCopy(endpoint->ipv6.bytes, sizeof(endpoint->ipv6.bytes), address->sin6_addr.s6_addr);
+			address->sin6_scope_id = endpoint->scopeId;
+			*outAddressLength = (int)sizeof(*address);
+			return(true);
+		}
+
+		case fplNetworkAddressFamily_Local:
+		{
+			fpl__Win32NetworkSockAddrLocal *address = &outAddress->local;
+			size_t pathLength = fpl__NetworkGetLocalPathLength(endpoint);
+			size_t requiredPathSize = pathLength + 1;
+			if (pathLength == 0 || requiredPathSize > sizeof(address->sun_path)) {
+				return(false);
+			}
+			address->sun_family = AF_UNIX;
+			fplMemoryCopy(endpoint->localPath, requiredPathSize, address->sun_path);
+			size_t pathOffset = offsetof(fpl__Win32NetworkSockAddrLocal, sun_path);
+			size_t addressLength = pathOffset + requiredPathSize;
+			*outAddressLength = (int)addressLength;
+			return(true);
+		}
+
+		default:
+			return(false);
+	}
+}
+
+// Converts an address of the system into an endpoint, false for an unknown family; unnamed local sockets get an empty path
+fpl_internal bool fpl__NetworkSockAddrToEndpoint(const fpl__Win32NetworkSockAddr *address, const int addressLength, fplNetworkEndpoint *outEndpoint) {
+	fplNetworkEndpoint endpoint = fplZeroInit;
+	switch (address->base.sa_family) {
+		case AF_INET:
+		{
+			endpoint.family = fplNetworkAddressFamily_IPv4;
+			endpoint.ipv4.value = address->ipv4.sin_addr.s_addr;
+			endpoint.port = fplNetworkNetToHostU16(address->ipv4.sin_port);
+		} break;
+
+		case AF_INET6:
+		{
+			endpoint.family = fplNetworkAddressFamily_IPv6;
+			fplMemoryCopy(address->ipv6.sin6_addr.s6_addr, sizeof(endpoint.ipv6.bytes), endpoint.ipv6.bytes);
+			endpoint.scopeId = address->ipv6.sin6_scope_id;
+			endpoint.port = fplNetworkNetToHostU16(address->ipv6.sin6_port);
+		} break;
+
+		case AF_UNIX:
+		{
+			endpoint.family = fplNetworkAddressFamily_Local;
+			size_t pathOffset = offsetof(fpl__Win32NetworkSockAddrLocal, sun_path);
+			size_t pathCapacity = ((addressLength > 0) && ((size_t)addressLength > pathOffset)) ? ((size_t)addressLength - pathOffset) : 0;
+			pathCapacity = fplMin(pathCapacity, sizeof(address->local.sun_path));
+			pathCapacity = fplMin(pathCapacity, (size_t)(FPL_NETWORK_LOCAL_PATH_MAX_LENGTH - 1));
+			size_t pathLength = 0;
+			while (pathLength < pathCapacity && address->local.sun_path[pathLength] != 0) {
+				endpoint.localPath[pathLength] = address->local.sun_path[pathLength];
+				++pathLength;
+			}
+		} break;
+
+		default:
+			return(false);
+	}
+	*outEndpoint = endpoint;
+	return(true);
+}
+
+// Copies an address the system has allocated (GetAddrInfoW) into the union, so only its own size is ever read
+fpl_internal void fpl__Win32NetworkCopySockAddr(const struct sockaddr *source, const size_t sourceLength, fpl__Win32NetworkSockAddr *outAddress) {
+	fplClearStruct(outAddress);
+	size_t copySize = fplMin(sourceLength, sizeof(*outAddress));
+	if (copySize > 0) {
+		fplMemoryCopy(source, copySize, outAddress);
+	}
+}
+
+// The endpoint of a socket the system has reported, a local socket without address gets a local endpoint with an empty path
+fpl_internal void fpl__Win32NetworkGetReportedEndpoint(const fplNetworkSocket *networkSocket, const fpl__Win32NetworkSockAddr *address, const int addressLength, fplNetworkEndpoint *outEndpoint) {
+	bool isConverted = fpl__NetworkSockAddrToEndpoint(address, addressLength, outEndpoint);
+	if (!isConverted) {
+		fplClearStruct(outEndpoint);
+		if (networkSocket->family == fplNetworkAddressFamily_Local) {
+			outEndpoint->family = fplNetworkAddressFamily_Local;
+		}
+	}
+}
+
+// The Winsock functions, valid while the network subsystem is initialized
+fpl_internal const fpl__Win32WinsockApi *fpl__Win32NetworkGetWinsockApi(void) {
+	const fpl__PlatformAppState *appState = fpl__global__AppState;
+	const fpl__Win32WinsockApi *result = &appState->network.winsockApi;
+	return(result);
+}
+
+fpl_internal SOCKET fpl__Win32NetworkGetSocket(const fplNetworkSocket *networkSocket) {
+	SOCKET result = (SOCKET)networkSocket->internalHandle.win32Socket;
+	return(result);
+}
+
+// Closes a socket without changing the thread error, for cleaning up after a failure
+fpl_internal void fpl__Win32NetworkCloseKeepingError(const fpl__Win32WinsockApi *winsockApi, const SOCKET socketHandle) {
+	int savedError = winsockApi->WSAGetLastError();
+	winsockApi->closesocket(socketHandle);
+	winsockApi->WSASetLastError(savedError);
+}
+
+// Switches the non-blocking mode; Windows cannot query it, so fplNetworkSocket.flags carries it
+fpl_internal bool fpl__Win32NetworkSetNonBlocking(const fpl__Win32WinsockApi *winsockApi, const SOCKET socketHandle, const bool nonBlocking) {
+	const long nonBlockingCommand = (long)FIONBIO;
+	u_long nonBlockingValue = nonBlocking ? 1 : 0;
+	int ioctlResult = winsockApi->ioctlsocket(socketHandle, nonBlockingCommand, &nonBlockingValue);
+	bool result = (ioctlResult == 0);
+	return(result);
+}
+
+// Keeps child processes from inheriting a socket on systems without WSA_FLAG_NO_HANDLE_INHERIT, and for accepted sockets
+fpl_internal void fpl__Win32NetworkDisableInheritance(const SOCKET socketHandle) {
+	HANDLE handle = (HANDLE)socketHandle;
+	SetHandleInformation(handle, HANDLE_FLAG_INHERIT, 0);
+}
+
+// Sets an integer socket option
+fpl_internal bool fpl__Win32NetworkSetIntOption(const fpl__Win32WinsockApi *winsockApi, const SOCKET socketHandle, const int level, const int name, const int value) {
+	int setResult = winsockApi->setsockopt(socketHandle, level, name, (const char *)&value, (int)sizeof(value));
+	bool result = (setResult == 0);
+	return(result);
+}
+
+// A timeout in milliseconds as timeval for select
+fpl_internal struct timeval fpl__Win32NetworkMakeTimeval(const fplTimeoutValue timeout) {
+	const fplTimeoutValue microsecondsPerMillisecond = FPL__NETWORK_MICROSECONDS_PER_SECOND / FPL__NETWORK_MILLISECONDS_PER_SECOND;
+	struct timeval result;
+	result.tv_sec = (long)(timeout / FPL__NETWORK_MILLISECONDS_PER_SECOND);
+	result.tv_usec = (long)((timeout % FPL__NETWORK_MILLISECONDS_PER_SECOND) * microsecondsPerMillisecond);
+	return(result);
+}
+
+// Waits until a connect in progress has finished; false with the error in the thread error, WSAETIMEDOUT when the timeout expires
+fpl_internal bool fpl__Win32NetworkWaitForConnect(const fpl__Win32WinsockApi *winsockApi, const SOCKET socketHandle, const fplTimeoutValue timeout) {
+	fd_set writeSet;
+	fd_set exceptSet;
+	writeSet.fd_count = 1;
+	writeSet.fd_array[0] = socketHandle;
+	exceptSet.fd_count = 1;
+	exceptSet.fd_array[0] = socketHandle;
+	struct timeval timeoutValue = fpl__Win32NetworkMakeTimeval(timeout);
+	int selectResult = winsockApi->select(0, fpl_null, &writeSet, &exceptSet, &timeoutValue);
+	if (selectResult == SOCKET_ERROR) {
+		return(false);
+	}
+	if (selectResult == 0) {
+		winsockApi->WSASetLastError(WSAETIMEDOUT);
+		return(false);
+	}
+	int socketError = 0;
+	int socketErrorSize = (int)sizeof(socketError);
+	int getResult = winsockApi->getsockopt(socketHandle, SOL_SOCKET, SO_ERROR, (char *)&socketError, &socketErrorSize);
+	if (getResult != 0) {
+		return(false);
+	}
+	if (socketError != 0) {
+		winsockApi->WSASetLastError(socketError);
+		return(false);
+	}
+	return(true);
+}
+
+// Whether an error of a datagram socket is an ICMP "port unreachable" of an earlier send, which FPL never reports (see FPL__WIN32_NETWORK_MAX_SKIPPED_PORT_UNREACHABLE)
+fpl_internal bool fpl__Win32NetworkIsSkippedDatagramError(const fplNetworkSocket *networkSocket, const int nativeError, const uint32_t skippedCount) {
+	bool isDatagram = (networkSocket->type == fplNetworkSocketType_Datagram);
+	bool isPortUnreachable = (nativeError == WSAECONNRESET) || (nativeError == WSAECONNREFUSED);
+	bool hasSkipsLeft = (skippedCount < FPL__WIN32_NETWORK_MAX_SKIPPED_PORT_UNREACHABLE);
+	bool result = isDatagram && isPortUnreachable && hasSkipsLeft;
+	return(result);
+}
+
+// Whether a blocking call was aborted: by CancelIoEx of fplNetworkSocketShutdown() in another thread, or by a closesocket
+fpl_internal bool fpl__Win32NetworkIsAbortedCall(const int nativeError) {
+	bool result = (nativeError == WSA_OPERATION_ABORTED) || (nativeError == WSAEINTR);
+	return(result);
+}
+
+// Receives one datagram with recvfrom, which fills the buffer and reports WSAEMSGSIZE for a truncated datagram
+fpl_internal fplNetworkResult fpl__Win32NetworkReceiveDatagram(const fplNetworkSocket *networkSocket, void *buffer, const size_t maxBufferSize, const int receiveFlags, fplNetworkEndpoint *outRemoteEndpoint, size_t *outReceivedSize) {
+	const fpl__Win32WinsockApi *winsockApi = fpl__Win32NetworkGetWinsockApi();
+	SOCKET socketHandle = fpl__Win32NetworkGetSocket(networkSocket);
+	size_t clampedBufferSize = fplMin(maxBufferSize, (size_t)INT32_MAX);
+	int receiveSize = (int)clampedBufferSize;
+	fpl__Win32NetworkSockAddr remoteAddress;
+	int remoteAddressLength = 0;
+	int receivedSize = SOCKET_ERROR;
+	int nativeError = 0;
+	uint32_t skippedCount = 0;
+	for (;;) {
+		fplClearStruct(&remoteAddress);
+		remoteAddressLength = (int)sizeof(remoteAddress);
+		receivedSize = winsockApi->recvfrom(socketHandle, (char *)buffer, receiveSize, receiveFlags, &remoteAddress.base, &remoteAddressLength);
+		if (receivedSize != SOCKET_ERROR) {
+			break;
+		}
+		nativeError = winsockApi->WSAGetLastError();
+		bool isSkipped = fpl__Win32NetworkIsSkippedDatagramError(networkSocket, nativeError, skippedCount);
+		if (!isSkipped) {
+			break;
+		}
+		++skippedCount;
+	}
+	bool isTruncated = (receivedSize == SOCKET_ERROR) && (nativeError == WSAEMSGSIZE);
+	if (receivedSize == SOCKET_ERROR && !isTruncated) {
+		fplNetworkResult result = fpl__NetworkHandleSocketFailure(networkSocket, "recvfrom");
+		return(result);
+	}
+	*outReceivedSize = isTruncated ? clampedBufferSize : (size_t)receivedSize;
+	if (outRemoteEndpoint != fpl_null) {
+		fpl__Win32NetworkGetReportedEndpoint(networkSocket, &remoteAddress, remoteAddressLength, outRemoteEndpoint);
+	}
+	if (isTruncated) {
+		fpl__NetworkLogResult("recvfrom", fplNetworkResult_MessageTruncated, nativeError);
+		return(fplNetworkResult_MessageTruncated);
+	}
+	return(fplNetworkResult_Success);
+}
+
+// The socket array of a socket set, addressed by its offset, because the sets of the poll are larger than the fd_set of the SDK
+fpl_internal SOCKET *fpl__Win32NetworkGetSetSockets(fd_set *socketSet) {
+	uint8_t *setBytes = (uint8_t *)socketSet;
+	SOCKET *result = (SOCKET *)(setBytes + offsetof(fd_set, fd_array));
+	return(result);
+}
+
+// Whether select has left a socket in a set, without __WSAFDIsSet of FD_ISSET
+fpl_internal bool fpl__Win32NetworkIsInSet(fd_set *socketSet, const SOCKET socketHandle) {
+	const SOCKET *sockets = fpl__Win32NetworkGetSetSockets(socketSet);
+	for (u_int socketIndex = 0; socketIndex < socketSet->fd_count; ++socketIndex) {
+		if (sockets[socketIndex] == socketHandle) {
+			return(true);
+		}
+	}
+	return(false);
+}
+
+// Adds a socket to a socket set that has room for every entry of the poll
+fpl_internal void fpl__Win32NetworkAddToSet(fd_set *socketSet, const SOCKET socketHandle) {
+	SOCKET *sockets = fpl__Win32NetworkGetSetSockets(socketSet);
+	sockets[socketSet->fd_count] = socketHandle;
+	++socketSet->fd_count;
+}
+
+//
+// Win32 resolve
+//
+fpl_platform_api fplNetworkResult fplNetworkResolve(const char *hostName, const uint16_t port, const fplNetworkResolveHints *hints, fplNetworkEndpoint *outEndpoints, const size_t maxEndpointCount, size_t *outEndpointCount) {
+	FPL__NetworkCheckInitialized();
+	FPL__CheckArgumentNull(outEndpointCount, fplNetworkResult_InvalidArguments);
+	*outEndpointCount = 0;
+	fplNetworkAddressFamily family = fplNetworkAddressFamily_None;
+	fplNetworkResolveFlags flags = fplNetworkResolveFlags_None;
+	if (hints != fpl_null) {
+		family = hints->family;
+		flags = hints->flags;
+	}
+	bool isValidFamily = (family == fplNetworkAddressFamily_None) || (family == fplNetworkAddressFamily_IPv4) || (family == fplNetworkAddressFamily_IPv6);
+	FPL__CheckArgumentInvalid(hints, !isValidFamily, fplNetworkResult_InvalidArguments);
+	const fpl__Win32WinsockApi *winsockApi = fpl__Win32NetworkGetWinsockApi();
+
+	ADDRINFOW addressHints;
+	fplClearStruct(&addressHints);
+	addressHints.ai_family = AF_UNSPEC;
+	if (family == fplNetworkAddressFamily_IPv4) {
+		addressHints.ai_family = AF_INET;
+	} else if (family == fplNetworkAddressFamily_IPv6) {
+		addressHints.ai_family = AF_INET6;
+	}
+	// One socket type only, otherwise every address comes once per type; AI_NUMERICSERV is left out, Windows XP does not know it and the service is numeric anyway
+	addressHints.ai_socktype = SOCK_STREAM;
+	if (fplIsMaskSet(flags, fplNetworkResolveFlags_NumericOnly)) {
+		addressHints.ai_flags |= AI_NUMERICHOST;
+	}
+	if (fplIsMaskSet(flags, fplNetworkResolveFlags_Passive)) {
+		addressHints.ai_flags |= AI_PASSIVE;
+	}
+	if (fplIsMaskSet(flags, fplNetworkResolveFlags_ConfiguredOnly)) {
+		addressHints.ai_flags |= FPL__WIN32_NETWORK_AI_ADDRCONFIG;
+	}
+
+	// The port goes in as numeric service, so a null host name gives the loopback or wildcard address
+	char serviceText[FPL__NETWORK_MAX_NUMBER_DIGITS + 1];
+	size_t serviceLength = fpl__NetworkWriteNumber(port, FPL__NETWORK_DECIMAL_BASE, serviceText);
+	wchar_t serviceWide[FPL__NETWORK_MAX_NUMBER_DIGITS + 1];
+	for (size_t characterIndex = 0; characterIndex < serviceLength; ++characterIndex) {
+		serviceWide[characterIndex] = (wchar_t)serviceText[characterIndex];
+	}
+	serviceWide[serviceLength] = 0;
+
+	// The host name is UTF-8, GetAddrInfoW takes it without the detour through the code page
+	const char *hostNameText = (hostName != fpl_null) ? hostName : "";
+	wchar_t *hostNameWide = fpl_null;
+	if (hostName != fpl_null) {
+		size_t hostNameLength = fplGetStringLength(hostName);
+		if (hostNameLength == 0) {
+			// GetAddrInfoW lists the addresses of this computer for an empty name, getaddrinfo of POSIX finds nothing
+			fpl__NetworkLogResult("GetAddrInfoW", fplNetworkResult_HostNotFound, WSAHOST_NOT_FOUND);
+			return(fplNetworkResult_HostNotFound);
+		}
+		size_t wideLength = fplUTF8StringToWideString(hostName, hostNameLength, fpl_null, 0);
+		size_t wideCapacity = wideLength + 1;
+		hostNameWide = (wchar_t *)fpl__AllocateTemporaryMemory(sizeof(wchar_t) * wideCapacity, sizeof(wchar_t));
+		if (hostNameWide == fpl_null) {
+			fpl__NetworkLogResult("GetAddrInfoW", fplNetworkResult_OutOfResources, WSA_NOT_ENOUGH_MEMORY);
+			return(fplNetworkResult_OutOfResources);
+		}
+		fplUTF8StringToWideString(hostName, hostNameLength, hostNameWide, wideCapacity);
+	}
+
+	ADDRINFOW *addressList = fpl_null;
+	int resolveResult = winsockApi->GetAddrInfoW(hostNameWide, serviceWide, &addressHints, &addressList);
+	if (hostNameWide != fpl_null) {
+		fpl__ReleaseTemporaryMemory(hostNameWide);
+	}
+	if (resolveResult != 0) {
+		// The result is a Winsock error (EAI_* are aliases of them)
+		int32_t nativeError = (int32_t)resolveResult;
+		fplNetworkResult result = fpl__NetworkMapNativeError(nativeError);
+		FPL__UNUSED(hostNameText);
+		FPL_LOG_INFO(FPL__MODULE_NETWORK, "GetAddrInfoW('%s') failed with %d", hostNameText, resolveResult);
+		fpl__NetworkLogResult("GetAddrInfoW", result, nativeError);
+		return(result);
+	}
+
+	size_t endpointCount = 0;
+	for (const ADDRINFOW *current = addressList; current != fpl_null; current = current->ai_next) {
+		fpl__Win32NetworkSockAddr currentAddress;
+		fpl__Win32NetworkCopySockAddr(current->ai_addr, (size_t)current->ai_addrlen, &currentAddress);
+		fplNetworkEndpoint endpoint = fplZeroInit;
+		bool isConverted = fpl__NetworkSockAddrToEndpoint(&currentAddress, (int)current->ai_addrlen, &endpoint);
+		bool isIPAddress = (endpoint.family == fplNetworkAddressFamily_IPv4) || (endpoint.family == fplNetworkAddressFamily_IPv6);
+		if (!isConverted || !isIPAddress) {
+			continue;
+		}
+		endpoint.port = port;
+
+		// Duplicates are found by comparing with the earlier list entries, the output array may be too small to hold them
+		bool isDuplicate = false;
+		for (const ADDRINFOW *previous = addressList; previous != current; previous = previous->ai_next) {
+			fpl__Win32NetworkSockAddr previousAddress;
+			fpl__Win32NetworkCopySockAddr(previous->ai_addr, (size_t)previous->ai_addrlen, &previousAddress);
+			fplNetworkEndpoint previousEndpoint = fplZeroInit;
+			bool isPreviousConverted = fpl__NetworkSockAddrToEndpoint(&previousAddress, (int)previous->ai_addrlen, &previousEndpoint);
+			if (!isPreviousConverted) {
+				continue;
+			}
+			previousEndpoint.port = port;
+			bool isEqual = fplNetworkIsEndpointEqual(&previousEndpoint, &endpoint);
+			if (isEqual) {
+				isDuplicate = true;
+				break;
+			}
+		}
+		if (isDuplicate) {
+			continue;
+		}
+		if (outEndpoints != fpl_null && endpointCount < maxEndpointCount) {
+			outEndpoints[endpointCount] = endpoint;
+		}
+		++endpointCount;
+	}
+	winsockApi->FreeAddrInfoW(addressList);
+
+	*outEndpointCount = endpointCount;
+	if (endpointCount == 0) {
+		fpl__NetworkLogResult("GetAddrInfoW", fplNetworkResult_HostNotFound, 0);
+		return(fplNetworkResult_HostNotFound);
+	}
+	return(fplNetworkResult_Success);
+}
+
+//
+// Win32 sockets
+//
+fpl_platform_api fplNetworkResult fplNetworkSocketCreate(const fplNetworkAddressFamily family, const fplNetworkSocketType type, const fplNetworkSocketFlags flags, fplNetworkSocket *outSocket) {
+	FPL__NetworkCheckInitialized();
+	FPL__CheckArgumentNull(outSocket, fplNetworkResult_InvalidArguments);
+	int nativeFamily = -1;
+	if (family == fplNetworkAddressFamily_IPv4) {
+		nativeFamily = AF_INET;
+	} else if (family == fplNetworkAddressFamily_IPv6) {
+		nativeFamily = AF_INET6;
+	} else if (family == fplNetworkAddressFamily_Local) {
+		nativeFamily = AF_UNIX;
+	}
+	FPL__CheckArgumentInvalid(family, nativeFamily < 0, fplNetworkResult_InvalidArguments);
+	int nativeType = -1;
+	if (type == fplNetworkSocketType_Stream) {
+		nativeType = SOCK_STREAM;
+	} else if (type == fplNetworkSocketType_Datagram) {
+		nativeType = SOCK_DGRAM;
+	}
+	FPL__CheckArgumentInvalid(type, nativeType < 0, fplNetworkResult_InvalidArguments);
+	fplClearStruct(outSocket);
+
+	// Local sockets of Windows are stream sockets only, the system would answer with an error of its own choice
+	if (family == fplNetworkAddressFamily_Local && type == fplNetworkSocketType_Datagram) {
+		fpl__NetworkLogResult("WSASocketW", fplNetworkResult_NotSupported, WSAESOCKTNOSUPPORT);
+		return(fplNetworkResult_NotSupported);
+	}
+
+	// An overlapped socket is what socket() creates too, only then do SO_RCVTIMEO and SO_SNDTIMEO work for blocking calls
+	const fpl__Win32WinsockApi *winsockApi = fpl__Win32NetworkGetWinsockApi();
+	DWORD socketFlags = WSA_FLAG_OVERLAPPED | FPL__WIN32_NETWORK_FLAG_NO_HANDLE_INHERIT;
+	SOCKET socketHandle = winsockApi->WSASocketW(nativeFamily, nativeType, 0, fpl_null, 0, socketFlags);
+	if (socketHandle == INVALID_SOCKET && winsockApi->WSAGetLastError() == WSAEINVAL) {
+		// Windows before 7 SP1 rejects WSA_FLAG_NO_HANDLE_INHERIT, the inheritance is turned off afterwards there
+		socketHandle = winsockApi->WSASocketW(nativeFamily, nativeType, 0, fpl_null, 0, WSA_FLAG_OVERLAPPED);
+		if (socketHandle != INVALID_SOCKET) {
+			fpl__Win32NetworkDisableInheritance(socketHandle);
+		}
+	}
+	if (socketHandle == INVALID_SOCKET) {
+		fplNetworkResult result = fpl__NetworkHandleNativeFailure("WSASocketW");
+		return(result);
+	}
+
+	fplNetworkResult result = fplNetworkResult_Success;
+	bool isNonBlocking = fplIsMaskSet(flags, fplNetworkSocketFlags_NonBlocking);
+	if (isNonBlocking) {
+		bool isModeSet = fpl__Win32NetworkSetNonBlocking(winsockApi, socketHandle, true);
+		if (!isModeSet) {
+			result = fpl__NetworkHandleNativeFailure("ioctlsocket");
+		}
+	}
+	// No SO_REUSEADDR for fplNetworkSocketFlags_ReuseAddress: Windows binds a port with connections in TIME_WAIT anyway, and SO_REUSEADDR would let a second socket take the port
+	if (result == fplNetworkResult_Success && family == fplNetworkAddressFamily_IPv6) {
+		// IPV6_V6ONLY is always set explicitly like on POSIX; Windows XP has separate IPv4 and IPv6 stacks and knows the option not at all, IPv6-only is all it can do
+		bool isDualStack = fplIsMaskSet(flags, fplNetworkSocketFlags_DualStack);
+		int v6OnlyValue = isDualStack ? 0 : 1;
+		bool isV6OnlySet = fpl__Win32NetworkSetIntOption(winsockApi, socketHandle, IPPROTO_IPV6, IPV6_V6ONLY, v6OnlyValue);
+		if (!isV6OnlySet && isDualStack) {
+			int32_t nativeError = fpl__NetworkGetNativeError();
+			fpl__NetworkLogResult("setsockopt", fplNetworkResult_NotSupported, nativeError);
+			result = fplNetworkResult_NotSupported;
+		}
+	}
+	bool isIPFamily = (family == fplNetworkAddressFamily_IPv4) || (family == fplNetworkAddressFamily_IPv6);
+	if (result == fplNetworkResult_Success && isIPFamily && type == fplNetworkSocketType_Datagram) {
+		// Without this an ICMP "port unreachable" makes the next receive fail with WSAECONNRESET, POSIX never reports it for unconnected sockets
+		BOOL reportConnectionReset = FALSE;
+		DWORD returnedSize = 0;
+		winsockApi->WSAIoctl(socketHandle, FPL__WIN32_NETWORK_IOCTL_UDP_CONNRESET, &reportConnectionReset, (DWORD)sizeof(reportConnectionReset), fpl_null, 0, &returnedSize, fpl_null, fpl_null);
+	}
+	if (result != fplNetworkResult_Success) {
+		fpl__Win32NetworkCloseKeepingError(winsockApi, socketHandle);
+		return(result);
+	}
+
+	outSocket->internalHandle.win32Socket = (fpl__Win32SocketHandle)socketHandle;
+	outSocket->family = family;
+	outSocket->type = type;
+	outSocket->flags = flags;
+	outSocket->isValid = true;
+	return(fplNetworkResult_Success);
+}
+
+fpl_platform_api void fplNetworkSocketClose(fplNetworkSocket *networkSocket) {
+	FPL__CheckArgumentNullNoRet(networkSocket);
+	if (!networkSocket->isValid) {
+		return;
+	}
+	// WSACleanup has closed every socket already when the network subsystem is released
+	fpl__NetworkState *networkState = fpl__NetworkGetInitializedState();
+	if (networkState != fpl_null) {
+		const fpl__Win32WinsockApi *winsockApi = &networkState->winsockApi;
+		SOCKET socketHandle = fpl__Win32NetworkGetSocket(networkSocket);
+		int closeResult = winsockApi->closesocket(socketHandle);
+		if (closeResult != 0 && winsockApi->WSAGetLastError() == WSAEWOULDBLOCK) {
+			// A non-blocking socket with a linger timeout stays open with WSAEWOULDBLOCK, it is closed blocking then, which waits like close() on POSIX
+			fpl__Win32NetworkSetNonBlocking(winsockApi, socketHandle, false);
+			winsockApi->closesocket(socketHandle);
+		}
+	}
+	fplClearStruct(networkSocket);
+}
+
+fpl_platform_api fplNetworkResult fplNetworkSocketSetBlocking(fplNetworkSocket *networkSocket, const bool blocking) {
+	FPL__NetworkCheckInitialized();
+	FPL__NetworkCheckSocket(networkSocket);
+	const fpl__Win32WinsockApi *winsockApi = fpl__Win32NetworkGetWinsockApi();
+	SOCKET socketHandle = fpl__Win32NetworkGetSocket(networkSocket);
+	bool isModeSet = fpl__Win32NetworkSetNonBlocking(winsockApi, socketHandle, !blocking);
+	if (!isModeSet) {
+		fplNetworkResult result = fpl__NetworkHandleNativeFailure("ioctlsocket");
+		return(result);
+	}
+	if (blocking) {
+		networkSocket->flags = (fplNetworkSocketFlags)(networkSocket->flags & ~fplNetworkSocketFlags_NonBlocking);
+	} else {
+		networkSocket->flags = (fplNetworkSocketFlags)(networkSocket->flags | fplNetworkSocketFlags_NonBlocking);
+	}
+	return(fplNetworkResult_Success);
+}
+
+fpl_platform_api fplNetworkResult fplNetworkSocketBind(const fplNetworkSocket *networkSocket, const fplNetworkEndpoint *localEndpoint) {
+	FPL__NetworkCheckInitialized();
+	FPL__NetworkCheckSocket(networkSocket);
+	FPL__CheckArgumentNull(localEndpoint, fplNetworkResult_InvalidArguments);
+	FPL__CheckArgumentInvalid(localEndpoint, localEndpoint->family != networkSocket->family, fplNetworkResult_InvalidArguments);
+	fpl__Win32NetworkSockAddr localAddress;
+	int localAddressLength = 0;
+	bool isConverted = fpl__NetworkEndpointToSockAddr(localEndpoint, &localAddress, &localAddressLength);
+	FPL__CheckArgumentInvalid(localEndpoint, !isConverted, fplNetworkResult_InvalidArguments);
+	const fpl__Win32WinsockApi *winsockApi = fpl__Win32NetworkGetWinsockApi();
+	SOCKET socketHandle = fpl__Win32NetworkGetSocket(networkSocket);
+	int bindResult = winsockApi->bind(socketHandle, &localAddress.base, localAddressLength);
+	if (bindResult != 0) {
+		fplNetworkResult result = fpl__NetworkHandleNativeFailure("bind");
+		return(result);
+	}
+	return(fplNetworkResult_Success);
+}
+
+fpl_platform_api fplNetworkResult fplNetworkSocketSetOption(const fplNetworkSocket *networkSocket, const fplNetworkSocketOption option, const int32_t value) {
+	FPL__NetworkCheckInitialized();
+	FPL__NetworkCheckSocket(networkSocket);
+	bool isKnownOption = (option > fplNetworkSocketOption_None) && (option <= fplNetworkSocketOption_TimeToLive);
+	FPL__CheckArgumentInvalid(option, !isKnownOption, fplNetworkResult_InvalidArguments);
+	bool isValidValue = fpl__NetworkIsValidOptionValue(option, value);
+	FPL__CheckArgumentInvalid(value, !isValidValue, fplNetworkResult_InvalidArguments);
+	int optionLevel = 0;
+	int optionName = 0;
+	bool isApplicable = fpl__NetworkGetOptionName(networkSocket, option, &optionLevel, &optionName);
+	if (!isApplicable) {
+		fpl__NetworkLogResult("setsockopt", fplNetworkResult_NotSupported, 0);
+		return(fplNetworkResult_NotSupported);
+	}
+	const fpl__Win32WinsockApi *winsockApi = fpl__Win32NetworkGetWinsockApi();
+	SOCKET socketHandle = fpl__Win32NetworkGetSocket(networkSocket);
+	int setResult = 0;
+	switch (option) {
+		case fplNetworkSocketOption_ReceiveTimeout:
+		case fplNetworkSocketOption_SendTimeout:
+		{
+			// Winsock takes the timeouts in milliseconds
+			DWORD timeoutValue = (DWORD)value;
+			setResult = winsockApi->setsockopt(socketHandle, optionLevel, optionName, (const char *)&timeoutValue, (int)sizeof(timeoutValue));
+		} break;
+
+		case fplNetworkSocketOption_Linger:
+		{
+			struct linger lingerValue;
+			fplClearStruct(&lingerValue);
+			lingerValue.l_onoff = (u_short)((value >= 0) ? 1 : 0);
+			lingerValue.l_linger = (u_short)((value >= 0) ? value : 0);
+			setResult = winsockApi->setsockopt(socketHandle, optionLevel, optionName, (const char *)&lingerValue, (int)sizeof(lingerValue));
+		} break;
+
+		case fplNetworkSocketOption_NoDelay:
+		case fplNetworkSocketOption_KeepAlive:
+		case fplNetworkSocketOption_Broadcast:
+		{
+			BOOL switchValue = (value != 0) ? TRUE : FALSE;
+			setResult = winsockApi->setsockopt(socketHandle, optionLevel, optionName, (const char *)&switchValue, (int)sizeof(switchValue));
+		} break;
+
+		default:
+		{
+			int intValue = (int)value;
+			setResult = winsockApi->setsockopt(socketHandle, optionLevel, optionName, (const char *)&intValue, (int)sizeof(intValue));
+		} break;
+	}
+	if (setResult != 0) {
+		fplNetworkResult result = fpl__NetworkHandleNativeFailure("setsockopt");
+		return(result);
+	}
+	return(fplNetworkResult_Success);
+}
+
+fpl_platform_api fplNetworkResult fplNetworkSocketGetOption(const fplNetworkSocket *networkSocket, const fplNetworkSocketOption option, int32_t *outValue) {
+	FPL__NetworkCheckInitialized();
+	FPL__NetworkCheckSocket(networkSocket);
+	FPL__CheckArgumentNull(outValue, fplNetworkResult_InvalidArguments);
+	bool isKnownOption = (option > fplNetworkSocketOption_None) && (option <= fplNetworkSocketOption_TimeToLive);
+	FPL__CheckArgumentInvalid(option, !isKnownOption, fplNetworkResult_InvalidArguments);
+	*outValue = 0;
+	int optionLevel = 0;
+	int optionName = 0;
+	bool isApplicable = fpl__NetworkGetOptionName(networkSocket, option, &optionLevel, &optionName);
+	if (!isApplicable) {
+		fpl__NetworkLogResult("getsockopt", fplNetworkResult_NotSupported, 0);
+		return(fplNetworkResult_NotSupported);
+	}
+	const fpl__Win32WinsockApi *winsockApi = fpl__Win32NetworkGetWinsockApi();
+	SOCKET socketHandle = fpl__Win32NetworkGetSocket(networkSocket);
+	int getResult = 0;
+	int64_t optionValue = 0;
+	switch (option) {
+		case fplNetworkSocketOption_ReceiveTimeout:
+		case fplNetworkSocketOption_SendTimeout:
+		{
+			DWORD timeoutValue = 0;
+			int timeoutSize = (int)sizeof(timeoutValue);
+			getResult = winsockApi->getsockopt(socketHandle, optionLevel, optionName, (char *)&timeoutValue, &timeoutSize);
+			optionValue = (int64_t)timeoutValue;
+		} break;
+
+		case fplNetworkSocketOption_Linger:
+		{
+			const int64_t defaultLinger = -1;
+			struct linger lingerValue;
+			fplClearStruct(&lingerValue);
+			int lingerSize = (int)sizeof(lingerValue);
+			getResult = winsockApi->getsockopt(socketHandle, optionLevel, optionName, (char *)&lingerValue, &lingerSize);
+			optionValue = (lingerValue.l_onoff != 0) ? (int64_t)lingerValue.l_linger : defaultLinger;
+		} break;
+
+		default:
+		{
+			// Some switches come back as a single byte, the rest of the zeroed value stays zero
+			int intValue = 0;
+			int intSize = (int)sizeof(intValue);
+			getResult = winsockApi->getsockopt(socketHandle, optionLevel, optionName, (char *)&intValue, &intSize);
+			optionValue = intValue;
+			bool isSwitch = (option == fplNetworkSocketOption_NoDelay) || (option == fplNetworkSocketOption_KeepAlive) || (option == fplNetworkSocketOption_Broadcast);
+			if (isSwitch) {
+				optionValue = (intValue != 0) ? 1 : 0;
+			}
+		} break;
+	}
+	if (getResult != 0) {
+		fplNetworkResult result = fpl__NetworkHandleNativeFailure("getsockopt");
+		return(result);
+	}
+	*outValue = (int32_t)fplMin(optionValue, (int64_t)INT32_MAX);
+	return(fplNetworkResult_Success);
+}
+
+fpl_platform_api fplNetworkResult fplNetworkSocketGetLocalEndpoint(const fplNetworkSocket *networkSocket, fplNetworkEndpoint *outEndpoint) {
+	FPL__NetworkCheckInitialized();
+	FPL__NetworkCheckSocket(networkSocket);
+	FPL__CheckArgumentNull(outEndpoint, fplNetworkResult_InvalidArguments);
+	fplClearStruct(outEndpoint);
+	const fpl__Win32WinsockApi *winsockApi = fpl__Win32NetworkGetWinsockApi();
+	SOCKET socketHandle = fpl__Win32NetworkGetSocket(networkSocket);
+	fpl__Win32NetworkSockAddr localAddress;
+	fplClearStruct(&localAddress);
+	int localAddressLength = (int)sizeof(localAddress);
+	int nameResult = winsockApi->getsockname(socketHandle, &localAddress.base, &localAddressLength);
+	if (nameResult != 0) {
+		if (winsockApi->WSAGetLastError() == WSAEINVAL) {
+			// Windows fails for a socket that is not bound yet, POSIX reports the wildcard address with port zero
+			if (networkSocket->family == fplNetworkAddressFamily_IPv4) {
+				fplNetworkAddressIPv4 anyAddress = fplNetworkMakeAddressIPv4Any();
+				*outEndpoint = fplNetworkMakeEndpointIPv4(anyAddress, 0);
+			} else if (networkSocket->family == fplNetworkAddressFamily_IPv6) {
+				fplNetworkAddressIPv6 anyAddress = fplNetworkMakeAddressIPv6Any();
+				*outEndpoint = fplNetworkMakeEndpointIPv6(anyAddress, 0, 0);
+			} else {
+				outEndpoint->family = networkSocket->family;
+			}
+			return(fplNetworkResult_Success);
+		}
+		fplNetworkResult result = fpl__NetworkHandleNativeFailure("getsockname");
+		return(result);
+	}
+	fpl__Win32NetworkGetReportedEndpoint(networkSocket, &localAddress, localAddressLength, outEndpoint);
+	return(fplNetworkResult_Success);
+}
+
+fpl_platform_api fplNetworkResult fplNetworkSocketGetRemoteEndpoint(const fplNetworkSocket *networkSocket, fplNetworkEndpoint *outEndpoint) {
+	FPL__NetworkCheckInitialized();
+	FPL__NetworkCheckSocket(networkSocket);
+	FPL__CheckArgumentNull(outEndpoint, fplNetworkResult_InvalidArguments);
+	fplClearStruct(outEndpoint);
+	const fpl__Win32WinsockApi *winsockApi = fpl__Win32NetworkGetWinsockApi();
+	SOCKET socketHandle = fpl__Win32NetworkGetSocket(networkSocket);
+	fpl__Win32NetworkSockAddr remoteAddress;
+	fplClearStruct(&remoteAddress);
+	int remoteAddressLength = (int)sizeof(remoteAddress);
+	int nameResult = winsockApi->getpeername(socketHandle, &remoteAddress.base, &remoteAddressLength);
+	if (nameResult != 0) {
+		fplNetworkResult result = fpl__NetworkHandleNativeFailure("getpeername");
+		return(result);
+	}
+	fpl__Win32NetworkGetReportedEndpoint(networkSocket, &remoteAddress, remoteAddressLength, outEndpoint);
+	return(fplNetworkResult_Success);
+}
+
+fpl_platform_api fplNetworkResult fplNetworkSocketGetError(const fplNetworkSocket *networkSocket) {
+	FPL__NetworkCheckInitialized();
+	FPL__NetworkCheckSocket(networkSocket);
+	const fpl__Win32WinsockApi *winsockApi = fpl__Win32NetworkGetWinsockApi();
+	SOCKET socketHandle = fpl__Win32NetworkGetSocket(networkSocket);
+	int socketError = 0;
+	int socketErrorSize = (int)sizeof(socketError);
+	int getResult = winsockApi->getsockopt(socketHandle, SOL_SOCKET, SO_ERROR, (char *)&socketError, &socketErrorSize);
+	if (getResult != 0) {
+		fplNetworkResult result = fpl__NetworkHandleNativeFailure("getsockopt");
+		return(result);
+	}
+	if (socketError == 0) {
+		return(fplNetworkResult_Success);
+	}
+	fpl__NetworkSetNativeError(socketError);
+	fplNetworkResult result = fpl__NetworkHandleNativeFailure("SO_ERROR");
+	return(result);
+}
+
+fpl_platform_api fplNetworkResult fplNetworkSocketShutdown(const fplNetworkSocket *networkSocket, const fplNetworkShutdownMode mode) {
+	FPL__NetworkCheckInitialized();
+	FPL__NetworkCheckSocket(networkSocket);
+	int nativeMode = -1;
+	if (mode == fplNetworkShutdownMode_Receive) {
+		nativeMode = SD_RECEIVE;
+	} else if (mode == fplNetworkShutdownMode_Send) {
+		nativeMode = SD_SEND;
+	} else if (mode == fplNetworkShutdownMode_Both) {
+		nativeMode = SD_BOTH;
+	}
+	FPL__CheckArgumentInvalid(mode, nativeMode < 0, fplNetworkResult_InvalidArguments);
+	const fpl__Win32WinsockApi *winsockApi = fpl__Win32NetworkGetWinsockApi();
+	SOCKET socketHandle = fpl__Win32NetworkGetSocket(networkSocket);
+	int shutdownResult = winsockApi->shutdown(socketHandle, nativeMode);
+	if (shutdownResult != 0) {
+		fplNetworkResult result = fpl__NetworkHandleNativeFailure("shutdown");
+		return(result);
+	}
+	// Unlike POSIX, a shutdown leaves the receives and polls that block in other threads waiting; CancelIoEx (Windows Vista or higher) aborts every blocking call on the socket, a send too
+	if (mode != fplNetworkShutdownMode_Send) {
+		const fpl__Win32KernelApi *kernelApi = fpl__Win32GetKernelApi();
+		if (kernelApi->CancelIoEx != fpl_null) {
+			HANDLE handle = (HANDLE)socketHandle;
+			kernelApi->CancelIoEx(handle, fpl_null);
+		}
+	}
+	return(fplNetworkResult_Success);
+}
+
+//
+// Win32 poll
+//
+fpl_platform_api fplNetworkResult fplNetworkPoll(fplNetworkPollEntry *entries, const size_t entryCount, const fplTimeoutValue timeout, size_t *outReadyCount) {
+	FPL__NetworkCheckInitialized();
+	FPL__CheckArgumentNull(entries, fplNetworkResult_InvalidArguments);
+	FPL__CheckArgumentZero(entryCount, fplNetworkResult_InvalidArguments);
+	if (outReadyCount != fpl_null) {
+		*outReadyCount = 0;
+	}
+	const fpl__Win32WinsockApi *winsockApi = fpl__Win32NetworkGetWinsockApi();
+
+	// select reads a set up to its count, FD_SETSIZE only sizes the fd_set type of the SDK, so the sets are made as large as the entries need
+	const size_t stackSetStride = (FPL__WIN32_NETWORK_POLL_STACK_ENTRY_COUNT + 1) * sizeof(SOCKET);
+	SOCKET stackSetMemory[FPL__WIN32_NETWORK_POLL_SET_COUNT * (FPL__WIN32_NETWORK_POLL_STACK_ENTRY_COUNT + 1)];
+	uint8_t *setMemory = (uint8_t *)stackSetMemory;
+	size_t setStride = stackSetStride;
+	if (entryCount > FPL__WIN32_NETWORK_POLL_STACK_ENTRY_COUNT) {
+		setStride = (entryCount + 1) * sizeof(SOCKET);
+		size_t setMemorySize = setStride * FPL__WIN32_NETWORK_POLL_SET_COUNT;
+		setMemory = (uint8_t *)fpl__AllocateTemporaryMemory(setMemorySize, sizeof(SOCKET));
+		if (setMemory == fpl_null) {
+			fpl__NetworkLogResult("select", fplNetworkResult_OutOfResources, WSA_NOT_ENOUGH_MEMORY);
+			return(fplNetworkResult_OutOfResources);
+		}
+	}
+	fd_set *readSet = (fd_set *)setMemory;
+	fd_set *writeSet = (fd_set *)(setMemory + setStride);
+	fd_set *exceptSet = (fd_set *)(setMemory + setStride + setStride);
+
+	fplTimestamp startTime = fplTimestampQuery();
+	fplNetworkResult result = fplNetworkResult_Success;
+	size_t readyCount = 0;
+	for (;;) {
+		readSet->fd_count = 0;
+		writeSet->fd_count = 0;
+		exceptSet->fd_count = 0;
+
+		// A socket that is not valid is ready at once, like POLLNVAL of a closed descriptor, the other sockets are then only checked
+		size_t invalidCount = 0;
+		for (size_t entryIndex = 0; entryIndex < entryCount; ++entryIndex) {
+			fplNetworkPollEntry *entry = &entries[entryIndex];
+			entry->returnedFlags = fplNetworkPollFlags_None;
+			const fplNetworkSocket *networkSocket = entry->networkSocket;
+			if (networkSocket == fpl_null) {
+				continue;
+			}
+			if (!networkSocket->isValid) {
+				entry->returnedFlags = fplNetworkPollFlags_Invalid;
+				++invalidCount;
+				continue;
+			}
+			SOCKET socketHandle = fpl__Win32NetworkGetSocket(networkSocket);
+			if (fplIsMaskSet(entry->requestedFlags, fplNetworkPollFlags_Read)) {
+				fpl__Win32NetworkAddToSet(readSet, socketHandle);
+			}
+			if (fplIsMaskSet(entry->requestedFlags, fplNetworkPollFlags_Write)) {
+				fpl__Win32NetworkAddToSet(writeSet, socketHandle);
+			}
+			// Every socket waits for errors, like poll() reports POLLERR always; a failed non-blocking connect shows up here
+			fpl__Win32NetworkAddToSet(exceptSet, socketHandle);
+		}
+
+		fplTimeoutValue effectiveTimeout = (invalidCount > 0) ? 0 : timeout;
+		fplTimeoutValue remainingTimeout = fpl__NetworkGetRemainingTimeout(startTime, effectiveTimeout);
+		readyCount = invalidCount;
+		if (exceptSet->fd_count == 0) {
+			// select fails for empty sets, nothing to wait for just waits the timeout like poll() on POSIX
+			if (invalidCount == 0) {
+				fplThreadSleep(remainingTimeout);
+			}
+			break;
+		}
+
+		struct timeval timeoutValue = fpl__Win32NetworkMakeTimeval(remainingTimeout);
+		const struct timeval *timeoutArgument = (remainingTimeout == FPL_TIMEOUT_INFINITE) ? fpl_null : &timeoutValue;
+		int selectResult = winsockApi->select(0, readSet, writeSet, exceptSet, timeoutArgument);
+		if (selectResult == SOCKET_ERROR) {
+			// A shutdown in another thread aborts the select with CancelIoEx, it waits again for the rest of the time like poll() after EINTR, the shut down socket is ready then
+			int nativeError = winsockApi->WSAGetLastError();
+			if (fpl__Win32NetworkIsAbortedCall(nativeError)) {
+				continue;
+			}
+			result = fpl__NetworkHandleNativeFailure("select");
+			break;
+		}
+
+		for (size_t entryIndex = 0; entryIndex < entryCount; ++entryIndex) {
+			fplNetworkPollEntry *entry = &entries[entryIndex];
+			const fplNetworkSocket *networkSocket = entry->networkSocket;
+			if (networkSocket == fpl_null || !networkSocket->isValid) {
+				continue;
+			}
+			SOCKET socketHandle = fpl__Win32NetworkGetSocket(networkSocket);
+			fplNetworkPollFlags returnedFlags = fplNetworkPollFlags_None;
+			if (fpl__Win32NetworkIsInSet(readSet, socketHandle)) {
+				returnedFlags = (fplNetworkPollFlags)(returnedFlags | fplNetworkPollFlags_Read);
+			}
+			if (fpl__Win32NetworkIsInSet(writeSet, socketHandle)) {
+				returnedFlags = (fplNetworkPollFlags)(returnedFlags | fplNetworkPollFlags_Write);
+			}
+			if (fpl__Win32NetworkIsInSet(exceptSet, socketHandle)) {
+				returnedFlags = (fplNetworkPollFlags)(returnedFlags | fplNetworkPollFlags_Error);
+				// POSIX reports a failed connect as writable too
+				if (fplIsMaskSet(entry->requestedFlags, fplNetworkPollFlags_Write)) {
+					returnedFlags = (fplNetworkPollFlags)(returnedFlags | fplNetworkPollFlags_Write);
+				}
+			}
+			if (returnedFlags != fplNetworkPollFlags_None) {
+				entry->returnedFlags = returnedFlags;
+				++readyCount;
+			}
+		}
+		break;
+	}
+	if (result == fplNetworkResult_Success) {
+		if (outReadyCount != fpl_null) {
+			*outReadyCount = readyCount;
+		}
+		result = (readyCount > 0) ? fplNetworkResult_Success : fplNetworkResult_Timeout;
+	}
+
+	if (setMemory != (uint8_t *)stackSetMemory) {
+		int32_t nativeError = fpl__NetworkGetNativeError();
+		fpl__ReleaseTemporaryMemory(setMemory);
+		fpl__NetworkSetNativeError(nativeError);
+	}
+	return(result);
+}
+
+//
+// Win32 TCP (stream sockets)
+//
+fpl_platform_api fplNetworkResult fplNetworkSocketListen(const fplNetworkSocket *networkSocket, const uint32_t backlog) {
+	FPL__NetworkCheckInitialized();
+	FPL__NetworkCheckSocket(networkSocket);
+	int nativeBacklog = SOMAXCONN;
+	if (backlog > 0) {
+		uint32_t clampedBacklog = fplMin(backlog, (uint32_t)INT32_MAX);
+		nativeBacklog = (int)clampedBacklog;
+	}
+	const fpl__Win32WinsockApi *winsockApi = fpl__Win32NetworkGetWinsockApi();
+	SOCKET socketHandle = fpl__Win32NetworkGetSocket(networkSocket);
+	int listenResult = winsockApi->listen(socketHandle, nativeBacklog);
+	if (listenResult != 0) {
+		fplNetworkResult result = fpl__NetworkHandleNativeFailure("listen");
+		return(result);
+	}
+	return(fplNetworkResult_Success);
+}
+
+fpl_platform_api fplNetworkResult fplNetworkSocketAccept(const fplNetworkSocket *listenSocket, const fplNetworkSocketFlags flags, fplNetworkSocket *outSocket, fplNetworkEndpoint *outRemoteEndpoint) {
+	FPL__NetworkCheckInitialized();
+	FPL__NetworkCheckSocket(listenSocket);
+	FPL__CheckArgumentNull(outSocket, fplNetworkResult_InvalidArguments);
+	fplClearStruct(outSocket);
+	if (outRemoteEndpoint != fpl_null) {
+		fplClearStruct(outRemoteEndpoint);
+	}
+	const fpl__Win32WinsockApi *winsockApi = fpl__Win32NetworkGetWinsockApi();
+	SOCKET listenHandle = fpl__Win32NetworkGetSocket(listenSocket);
+	fpl__Win32NetworkSockAddr remoteAddress;
+	fplClearStruct(&remoteAddress);
+	int remoteAddressLength = (int)sizeof(remoteAddress);
+	SOCKET socketHandle = winsockApi->accept(listenHandle, &remoteAddress.base, &remoteAddressLength);
+	if (socketHandle == INVALID_SOCKET) {
+		fplNetworkResult result = fpl__NetworkHandleSocketFailure(listenSocket, "accept");
+		return(result);
+	}
+	fpl__Win32NetworkDisableInheritance(socketHandle);
+
+	// Windows hands the blocking mode of the listening socket down, the new socket follows the flags instead
+	bool isNonBlocking = fplIsMaskSet(flags, fplNetworkSocketFlags_NonBlocking);
+	bool isModeSet = fpl__Win32NetworkSetNonBlocking(winsockApi, socketHandle, isNonBlocking);
+	if (!isModeSet) {
+		fplNetworkResult result = fpl__NetworkHandleNativeFailure("ioctlsocket");
+		fpl__Win32NetworkCloseKeepingError(winsockApi, socketHandle);
+		return(result);
+	}
+
+	outSocket->internalHandle.win32Socket = (fpl__Win32SocketHandle)socketHandle;
+	outSocket->family = listenSocket->family;
+	outSocket->type = listenSocket->type;
+	outSocket->flags = isNonBlocking ? fplNetworkSocketFlags_NonBlocking : fplNetworkSocketFlags_None;
+	outSocket->isValid = true;
+	if (outRemoteEndpoint != fpl_null) {
+		fpl__Win32NetworkGetReportedEndpoint(listenSocket, &remoteAddress, remoteAddressLength, outRemoteEndpoint);
+	}
+	return(fplNetworkResult_Success);
+}
+
+fpl_platform_api fplNetworkResult fplNetworkSocketConnect(const fplNetworkSocket *networkSocket, const fplNetworkEndpoint *remoteEndpoint) {
+	FPL__NetworkCheckInitialized();
+	FPL__NetworkCheckSocket(networkSocket);
+	FPL__CheckArgumentNull(remoteEndpoint, fplNetworkResult_InvalidArguments);
+	FPL__CheckArgumentInvalid(remoteEndpoint, remoteEndpoint->family != networkSocket->family, fplNetworkResult_InvalidArguments);
+	fpl__Win32NetworkSockAddr remoteAddress;
+	int remoteAddressLength = 0;
+	bool isConverted = fpl__NetworkEndpointToSockAddr(remoteEndpoint, &remoteAddress, &remoteAddressLength);
+	FPL__CheckArgumentInvalid(remoteEndpoint, !isConverted, fplNetworkResult_InvalidArguments);
+	const fpl__Win32WinsockApi *winsockApi = fpl__Win32NetworkGetWinsockApi();
+	SOCKET socketHandle = fpl__Win32NetworkGetSocket(networkSocket);
+
+	// Windows ignores SO_SNDTIMEO for connect, so a blocking stream connect with a send timeout connects non-blocking and waits, like Linux does
+	bool isBlocking = fpl__NetworkIsBlocking(networkSocket);
+	bool isStream = (networkSocket->type == fplNetworkSocketType_Stream);
+	DWORD sendTimeout = 0;
+	if (isBlocking && isStream) {
+		int sendTimeoutSize = (int)sizeof(sendTimeout);
+		int getResult = winsockApi->getsockopt(socketHandle, SOL_SOCKET, SO_SNDTIMEO, (char *)&sendTimeout, &sendTimeoutSize);
+		if (getResult != 0) {
+			sendTimeout = 0;
+		}
+	}
+	bool isTimedConnect = (sendTimeout > 0);
+	if (isTimedConnect) {
+		bool isModeSet = fpl__Win32NetworkSetNonBlocking(winsockApi, socketHandle, true);
+		if (!isModeSet) {
+			fplNetworkResult result = fpl__NetworkHandleNativeFailure("ioctlsocket");
+			return(result);
+		}
+	}
+	int connectResult = winsockApi->connect(socketHandle, &remoteAddress.base, remoteAddressLength);
+	if (isTimedConnect) {
+		if (connectResult != 0 && winsockApi->WSAGetLastError() == WSAEWOULDBLOCK) {
+			bool isConnected = fpl__Win32NetworkWaitForConnect(winsockApi, socketHandle, (fplTimeoutValue)sendTimeout);
+			connectResult = isConnected ? 0 : SOCKET_ERROR;
+		}
+		int connectError = winsockApi->WSAGetLastError();
+		fpl__Win32NetworkSetNonBlocking(winsockApi, socketHandle, false);
+		winsockApi->WSASetLastError(connectError);
+	}
+	if (connectResult != 0) {
+		int32_t nativeError = fpl__NetworkGetNativeError();
+		// A non-blocking connect reports WSAEWOULDBLOCK where POSIX reports EINPROGRESS
+		if (nativeError == WSAEWOULDBLOCK && !isBlocking) {
+			fpl__NetworkLogResult("connect", fplNetworkResult_InProgress, nativeError);
+			return(fplNetworkResult_InProgress);
+		}
+		// Windows refuses a local connect to a missing file like one to a stale file, POSIX tells them apart
+		if (networkSocket->family == fplNetworkAddressFamily_Local) {
+			bool isFileFound = fplFileExists(remoteEndpoint->localPath);
+			if (!isFileFound) {
+				fpl__NetworkLogResult("connect", fplNetworkResult_NotFound, nativeError);
+				return(fplNetworkResult_NotFound);
+			}
+			fpl__NetworkSetNativeError(nativeError);
+		}
+		fplNetworkResult result = fpl__NetworkHandleSocketFailure(networkSocket, "connect");
+		return(result);
+	}
+	return(fplNetworkResult_Success);
+}
+
+fpl_platform_api fplNetworkResult fplNetworkSocketSend(const fplNetworkSocket *networkSocket, const void *data, const size_t dataSize, size_t *outSentSize) {
+	FPL__NetworkCheckInitialized();
+	FPL__NetworkCheckSocket(networkSocket);
+	FPL__CheckArgumentInvalid(data, data == fpl_null && dataSize > 0, fplNetworkResult_InvalidArguments);
+	FPL__CheckArgumentNull(outSentSize, fplNetworkResult_InvalidArguments);
+	*outSentSize = 0;
+	// send takes an int size: a larger stream send is a partial send, a larger datagram does not fit any protocol
+	bool isStream = (networkSocket->type == fplNetworkSocketType_Stream);
+	if (!isStream && dataSize > (size_t)INT32_MAX) {
+		fpl__NetworkLogResult("send", fplNetworkResult_MessageTooLarge, WSAEMSGSIZE);
+		return(fplNetworkResult_MessageTooLarge);
+	}
+	size_t clampedSendSize = fplMin(dataSize, (size_t)INT32_MAX);
+	int sendSize = (int)clampedSendSize;
+	// An empty send needs a valid pointer anyway
+	char emptyData = 0;
+	const char *sendData = (data != fpl_null) ? (const char *)data : &emptyData;
+	const fpl__Win32WinsockApi *winsockApi = fpl__Win32NetworkGetWinsockApi();
+	SOCKET socketHandle = fpl__Win32NetworkGetSocket(networkSocket);
+	int sentSize = SOCKET_ERROR;
+	uint32_t skippedCount = 0;
+	for (;;) {
+		sentSize = winsockApi->send(socketHandle, sendData, sendSize, 0);
+		if (sentSize != SOCKET_ERROR) {
+			break;
+		}
+		int nativeError = winsockApi->WSAGetLastError();
+		bool isSkipped = fpl__Win32NetworkIsSkippedDatagramError(networkSocket, nativeError, skippedCount);
+		if (!isSkipped) {
+			break;
+		}
+		++skippedCount;
+	}
+	if (sentSize == SOCKET_ERROR) {
+		// A send that a shutdown has aborted is a send on a shut down connection, which POSIX reports as reset
+		int nativeError = winsockApi->WSAGetLastError();
+		if (isStream && fpl__Win32NetworkIsAbortedCall(nativeError)) {
+			fpl__NetworkLogResult("send", fplNetworkResult_ConnectionReset, nativeError);
+			return(fplNetworkResult_ConnectionReset);
+		}
+		fplNetworkResult result = fpl__NetworkHandleSocketFailure(networkSocket, "send");
+		return(result);
+	}
+	*outSentSize = (size_t)sentSize;
+	return(fplNetworkResult_Success);
+}
+
+fpl_platform_api fplNetworkResult fplNetworkSocketReceive(const fplNetworkSocket *networkSocket, void *buffer, const size_t maxBufferSize, const fplNetworkReceiveFlags flags, size_t *outReceivedSize) {
+	FPL__NetworkCheckInitialized();
+	FPL__NetworkCheckSocket(networkSocket);
+	FPL__CheckArgumentNull(buffer, fplNetworkResult_InvalidArguments);
+	FPL__CheckArgumentZero(maxBufferSize, fplNetworkResult_InvalidArguments);
+	FPL__CheckArgumentNull(outReceivedSize, fplNetworkResult_InvalidArguments);
+	bool isWaitAll = fplIsMaskSet(flags, fplNetworkReceiveFlags_WaitAll);
+	bool isStream = (networkSocket->type == fplNetworkSocketType_Stream);
+	bool isBlocking = fpl__NetworkIsBlocking(networkSocket);
+	FPL__CheckArgumentInvalid(flags, isWaitAll && !(isStream && isBlocking), fplNetworkResult_InvalidArguments);
+	*outReceivedSize = 0;
+	int receiveFlags = 0;
+	if (fplIsMaskSet(flags, fplNetworkReceiveFlags_Peek)) {
+		receiveFlags |= MSG_PEEK;
+	}
+	if (isWaitAll) {
+		receiveFlags |= FPL__WIN32_NETWORK_MSG_WAITALL;
+	}
+	if (!isStream) {
+		fplNetworkResult result = fpl__Win32NetworkReceiveDatagram(networkSocket, buffer, maxBufferSize, receiveFlags, fpl_null, outReceivedSize);
+		return(result);
+	}
+	size_t clampedReceiveSize = fplMin(maxBufferSize, (size_t)INT32_MAX);
+	int receiveSize = (int)clampedReceiveSize;
+	const fpl__Win32WinsockApi *winsockApi = fpl__Win32NetworkGetWinsockApi();
+	SOCKET socketHandle = fpl__Win32NetworkGetSocket(networkSocket);
+	int receivedSize = winsockApi->recv(socketHandle, (char *)buffer, receiveSize, receiveFlags);
+	if (receivedSize == SOCKET_ERROR) {
+		// Windows fails a receive after the own receive shutdown with WSAESHUTDOWN and one that a shutdown has aborted, POSIX reports both as closed
+		int nativeError = winsockApi->WSAGetLastError();
+		bool isShutDown = (nativeError == WSAESHUTDOWN) || fpl__Win32NetworkIsAbortedCall(nativeError);
+		if (isShutDown) {
+			fpl__NetworkLogResult("recv", fplNetworkResult_Closed, nativeError);
+			return(fplNetworkResult_Closed);
+		}
+		fplNetworkResult result = fpl__NetworkHandleSocketFailure(networkSocket, "recv");
+		return(result);
+	}
+	if (receivedSize == 0) {
+		return(fplNetworkResult_Closed);
+	}
+	*outReceivedSize = (size_t)receivedSize;
+	return(fplNetworkResult_Success);
+}
+
+//
+// Win32 UDP (datagram sockets)
+//
+fpl_platform_api fplNetworkResult fplNetworkSocketSendTo(const fplNetworkSocket *networkSocket, const void *data, const size_t dataSize, const fplNetworkEndpoint *remoteEndpoint, size_t *outSentSize) {
+	FPL__NetworkCheckInitialized();
+	FPL__NetworkCheckSocket(networkSocket);
+	FPL__CheckArgumentInvalid(networkSocket, networkSocket->type != fplNetworkSocketType_Datagram, fplNetworkResult_InvalidArguments);
+	FPL__CheckArgumentInvalid(data, data == fpl_null && dataSize > 0, fplNetworkResult_InvalidArguments);
+	FPL__CheckArgumentNull(remoteEndpoint, fplNetworkResult_InvalidArguments);
+	FPL__CheckArgumentInvalid(remoteEndpoint, remoteEndpoint->family != networkSocket->family, fplNetworkResult_InvalidArguments);
+	FPL__CheckArgumentNull(outSentSize, fplNetworkResult_InvalidArguments);
+	*outSentSize = 0;
+	fpl__Win32NetworkSockAddr remoteAddress;
+	int remoteAddressLength = 0;
+	bool isConverted = fpl__NetworkEndpointToSockAddr(remoteEndpoint, &remoteAddress, &remoteAddressLength);
+	FPL__CheckArgumentInvalid(remoteEndpoint, !isConverted, fplNetworkResult_InvalidArguments);
+	// sendto takes an int size, a larger datagram does not fit any protocol
+	if (dataSize > (size_t)INT32_MAX) {
+		fpl__NetworkLogResult("sendto", fplNetworkResult_MessageTooLarge, WSAEMSGSIZE);
+		return(fplNetworkResult_MessageTooLarge);
+	}
+	int sendSize = (int)dataSize;
+	// An empty datagram needs a valid pointer anyway
+	char emptyData = 0;
+	const char *sendData = (data != fpl_null) ? (const char *)data : &emptyData;
+	const fpl__Win32WinsockApi *winsockApi = fpl__Win32NetworkGetWinsockApi();
+	SOCKET socketHandle = fpl__Win32NetworkGetSocket(networkSocket);
+	int sentSize = SOCKET_ERROR;
+	uint32_t skippedCount = 0;
+	for (;;) {
+		sentSize = winsockApi->sendto(socketHandle, sendData, sendSize, 0, &remoteAddress.base, remoteAddressLength);
+		if (sentSize != SOCKET_ERROR) {
+			break;
+		}
+		int nativeError = winsockApi->WSAGetLastError();
+		bool isSkipped = fpl__Win32NetworkIsSkippedDatagramError(networkSocket, nativeError, skippedCount);
+		if (!isSkipped) {
+			break;
+		}
+		++skippedCount;
+	}
+	if (sentSize == SOCKET_ERROR) {
+		fplNetworkResult result = fpl__NetworkHandleSocketFailure(networkSocket, "sendto");
+		return(result);
+	}
+	*outSentSize = (size_t)sentSize;
+	return(fplNetworkResult_Success);
+}
+
+fpl_platform_api fplNetworkResult fplNetworkSocketReceiveFrom(const fplNetworkSocket *networkSocket, void *buffer, const size_t maxBufferSize, const fplNetworkReceiveFlags flags, fplNetworkEndpoint *outRemoteEndpoint, size_t *outReceivedSize) {
+	FPL__NetworkCheckInitialized();
+	FPL__NetworkCheckSocket(networkSocket);
+	FPL__CheckArgumentInvalid(networkSocket, networkSocket->type != fplNetworkSocketType_Datagram, fplNetworkResult_InvalidArguments);
+	FPL__CheckArgumentNull(buffer, fplNetworkResult_InvalidArguments);
+	FPL__CheckArgumentZero(maxBufferSize, fplNetworkResult_InvalidArguments);
+	FPL__CheckArgumentNull(outReceivedSize, fplNetworkResult_InvalidArguments);
+	bool isWaitAll = fplIsMaskSet(flags, fplNetworkReceiveFlags_WaitAll);
+	FPL__CheckArgumentInvalid(flags, isWaitAll, fplNetworkResult_InvalidArguments);
+	*outReceivedSize = 0;
+	if (outRemoteEndpoint != fpl_null) {
+		fplClearStruct(outRemoteEndpoint);
+	}
+	int receiveFlags = 0;
+	if (fplIsMaskSet(flags, fplNetworkReceiveFlags_Peek)) {
+		receiveFlags |= MSG_PEEK;
+	}
+	fplNetworkResult result = fpl__Win32NetworkReceiveDatagram(networkSocket, buffer, maxBufferSize, receiveFlags, outRemoteEndpoint, outReceivedSize);
+	return(result);
+}
+
+//
+// Win32 ICMP (ping)
+//
+
+// The reply buffer of IcmpSendEcho2 also needs room for an ICMP error message and an IO_STATUS_BLOCK (two pointer-sized fields)
+#define FPL__WIN32_NETWORK_ICMP_ERROR_MESSAGE_SIZE 8
+#define FPL__WIN32_NETWORK_ICMP_STATUS_BLOCK_SIZE (2 * sizeof(void *))
+
+// Maps an IP_STATUS of the ICMP functions or a Win32 error of IcmpCreateFile/IcmpSendEcho2; the IP_STATUS values overlap the WSA error codes, so they need their own mapping
+fpl_internal fplNetworkResult fpl__Win32NetworkMapIcmpError(const DWORD icmpError) {
+	switch (icmpError) {
+		case IP_SUCCESS:
+			return(fplNetworkResult_Success);
+		case IP_REQ_TIMED_OUT:
+			return(fplNetworkResult_Timeout);
+		case IP_DEST_NET_UNREACHABLE:
+		case ERROR_NETWORK_UNREACHABLE:
+			return(fplNetworkResult_NetworkUnreachable);
+		case IP_DEST_HOST_UNREACHABLE:
+		case IP_DEST_PROT_UNREACHABLE:
+		case IP_DEST_PORT_UNREACHABLE:
+		case IP_TTL_EXPIRED_TRANSIT:
+		case ERROR_HOST_UNREACHABLE:
+#	if defined(IP_DEST_UNREACHABLE)
+		case IP_DEST_UNREACHABLE:
+#	endif
+			return(fplNetworkResult_HostUnreachable);
+		case IP_NO_RESOURCES:
+		case ERROR_NOT_ENOUGH_MEMORY:
+		case ERROR_OUTOFMEMORY:
+			return(fplNetworkResult_OutOfResources);
+		case IP_BAD_DESTINATION:
+		case ERROR_INVALID_PARAMETER:
+			return(fplNetworkResult_InvalidArguments);
+		case ERROR_ACCESS_DENIED:
+			return(fplNetworkResult_AccessDenied);
+		case ERROR_NOT_SUPPORTED:
+		case ERROR_CALL_NOT_IMPLEMENTED:
+			return(fplNetworkResult_NotSupported);
+		default:
+			return(fplNetworkResult_Unknown);
+	}
+}
+
+fpl_platform_api fplNetworkResult fplNetworkPing(const fplNetworkEndpoint *target, const uint32_t payloadSize, const fplTimeoutValue timeout, fplNetworkPingResult *outResult) {
+	FPL__NetworkCheckInitialized();
+	FPL__CheckArgumentNull(target, fplNetworkResult_InvalidArguments);
+	bool isIPv6 = (target->family == fplNetworkAddressFamily_IPv6);
+	bool isIPFamily = (target->family == fplNetworkAddressFamily_IPv4) || isIPv6;
+	FPL__CheckArgumentInvalid(target, !isIPFamily, fplNetworkResult_InvalidArguments);
+	FPL__CheckArgumentMax(payloadSize, FPL__NETWORK_PING_MAX_PAYLOAD_SIZE, fplNetworkResult_InvalidArguments);
+	if (outResult != fpl_null) {
+		fplClearStruct(outResult);
+	}
+
+	// The ICMP functions of iphlpapi.dll are optional, see fpl__Win32LoadIcmpApi
+	fpl__NetworkState *networkState = fpl__NetworkGetInitializedState();
+	const fpl__Win32IcmpApi *icmpApi = &networkState->icmpApi;
+	bool hasIcmpFunctions = (icmpApi->IcmpCloseHandle != fpl_null);
+	if (isIPv6) {
+		hasIcmpFunctions = hasIcmpFunctions && (icmpApi->Icmp6CreateFile != fpl_null) && (icmpApi->Icmp6SendEcho2 != fpl_null);
+	} else {
+		hasIcmpFunctions = hasIcmpFunctions && (icmpApi->IcmpCreateFile != fpl_null) && (icmpApi->IcmpSendEcho2 != fpl_null);
+	}
+	if (!hasIcmpFunctions) {
+		fpl__NetworkLogResult("ping", fplNetworkResult_NotSupported, ERROR_CALL_NOT_IMPLEMENTED);
+		return(fplNetworkResult_NotSupported);
+	}
+
+	size_t requestPayloadSize = (payloadSize > 0) ? payloadSize : FPL__NETWORK_PING_DEFAULT_PAYLOAD_SIZE;
+	size_t replyHeaderSize = isIPv6 ? sizeof(ICMPV6_ECHO_REPLY) : sizeof(ICMP_ECHO_REPLY);
+	size_t replySize = replyHeaderSize + requestPayloadSize + FPL__WIN32_NETWORK_ICMP_ERROR_MESSAGE_SIZE + FPL__WIN32_NETWORK_ICMP_STATUS_BLOCK_SIZE;
+	size_t memorySize = replySize + requestPayloadSize;
+	uint8_t *memory = (uint8_t *)fpl__AllocateTemporaryMemory(memorySize, sizeof(void *));
+	if (memory == fpl_null) {
+		fpl__NetworkLogResult("ping", fplNetworkResult_OutOfResources, ERROR_NOT_ENOUGH_MEMORY);
+		return(fplNetworkResult_OutOfResources);
+	}
+	uint8_t *reply = memory;
+	uint8_t *request = memory + replySize;
+	fpl__NetworkFillPingPayload(request, requestPayloadSize);
+
+	HANDLE icmpHandle = isIPv6 ? icmpApi->Icmp6CreateFile() : icmpApi->IcmpCreateFile();
+	if (icmpHandle == INVALID_HANDLE_VALUE) {
+		DWORD createError = GetLastError();
+		fplNetworkResult result = fpl__Win32NetworkMapIcmpError(createError);
+		fpl__NetworkLogResult("IcmpCreateFile", result, (int32_t)createError);
+		fpl__ReleaseTemporaryMemory(memory);
+		fpl__NetworkSetNativeError((int32_t)createError);
+		return(result);
+	}
+
+	// Synchronous without event and APC; the round trip is measured by FPL like on POSIX, RoundTripTime has milliseconds only
+	fplNetworkEndpoint targetEndpoint = *target;
+	targetEndpoint.port = 0;
+	WORD requestSize = (WORD)requestPayloadSize;
+	DWORD replyBufferSize = (DWORD)replySize;
+	DWORD icmpTimeout = (DWORD)timeout;
+	DWORD replyCount = 0;
+	fplTimestamp startTime = fplTimestampQuery();
+	if (isIPv6) {
+		fplNetworkAddressIPv6 anyAddress = fplNetworkMakeAddressIPv6Any();
+		fplNetworkEndpoint sourceEndpoint = fplNetworkMakeEndpointIPv6(anyAddress, 0, 0);
+		fpl__Win32NetworkSockAddr sourceAddress;
+		fpl__Win32NetworkSockAddr targetAddress;
+		int addressLength = 0;
+		fpl__NetworkEndpointToSockAddr(&sourceEndpoint, &sourceAddress, &addressLength);
+		fpl__NetworkEndpointToSockAddr(&targetEndpoint, &targetAddress, &addressLength);
+		replyCount = icmpApi->Icmp6SendEcho2(icmpHandle, fpl_null, fpl_null, fpl_null, &sourceAddress.ipv6, &targetAddress.ipv6, request, requestSize, fpl_null, reply, replyBufferSize, icmpTimeout);
+	} else {
+		IPAddr destinationAddress = (IPAddr)targetEndpoint.ipv4.value;
+		replyCount = icmpApi->IcmpSendEcho2(icmpHandle, fpl_null, fpl_null, fpl_null, destinationAddress, request, requestSize, fpl_null, reply, replyBufferSize, icmpTimeout);
+	}
+	fplTimestamp replyTime = fplTimestampQuery();
+	DWORD icmpStatus = IP_SUCCESS;
+	if (replyCount == 0) {
+		icmpStatus = GetLastError();
+	} else if (isIPv6) {
+		const ICMPV6_ECHO_REPLY *replyHeader = (const ICMPV6_ECHO_REPLY *)reply;
+		icmpStatus = replyHeader->Status;
+	} else {
+		const ICMP_ECHO_REPLY *replyHeader = (const ICMP_ECHO_REPLY *)reply;
+		icmpStatus = replyHeader->Status;
+	}
+	icmpApi->IcmpCloseHandle(icmpHandle);
+
+	fplNetworkResult result = fplNetworkResult_Success;
+	if (icmpStatus != IP_SUCCESS) {
+		result = fpl__Win32NetworkMapIcmpError(icmpStatus);
+		fpl__NetworkLogResult("ping", result, (int32_t)icmpStatus);
+	} else if (outResult != fpl_null) {
+		fplSeconds roundTripSeconds = fplTimestampElapsed(startTime, replyTime);
+		double roundTripMicroseconds = roundTripSeconds * (double)FPL__NETWORK_MICROSECONDS_PER_SECOND;
+		outResult->roundTripMicroseconds = (roundTripMicroseconds > 0.0) ? (uint64_t)roundTripMicroseconds : 0;
+		outResult->responder = targetEndpoint;
+		if (isIPv6) {
+			// The IPv6 reply carries neither the size of its data nor the hop limit, and the address layout of IPV6_ADDRESS_EX differs between the SDKs; an echo reply comes from the target
+			outResult->replyPayloadSize = (uint32_t)requestPayloadSize;
+		} else {
+			const ICMP_ECHO_REPLY *replyHeader = (const ICMP_ECHO_REPLY *)reply;
+			outResult->responder.ipv4.value = (uint32_t)replyHeader->Address;
+			outResult->replyPayloadSize = replyHeader->DataSize;
+			outResult->timeToLive = replyHeader->Options.Ttl;
+		}
+	}
+
+	int32_t nativeError = fpl__NetworkGetNativeError();
+	fpl__ReleaseTemporaryMemory(memory);
+	fpl__NetworkSetNativeError(nativeError);
+	return(result);
 }
 
 #endif // FPL_PLATFORM_WINDOWS && FPL__ENABLE_NETWORK
@@ -34146,69 +35600,6 @@ fpl_platform_api fplNetworkResult fplNetworkSocketBind(const fplNetworkSocket *n
 	return(fplNetworkResult_Success);
 }
 
-// The level and name of an option for the family and type of a socket, false when the option does not apply to it
-fpl_internal bool fpl__PosixNetworkGetOptionName(const fplNetworkSocket *networkSocket, const fplNetworkSocketOption option, int *outLevel, int *outName) {
-	bool isIPv4 = (networkSocket->family == fplNetworkAddressFamily_IPv4);
-	bool isIPv6 = (networkSocket->family == fplNetworkAddressFamily_IPv6);
-	bool isIPFamily = isIPv4 || isIPv6;
-	bool isStream = (networkSocket->type == fplNetworkSocketType_Stream);
-	bool isDatagram = (networkSocket->type == fplNetworkSocketType_Datagram);
-	*outLevel = SOL_SOCKET;
-	switch (option) {
-		case fplNetworkSocketOption_ReceiveTimeout:
-			*outName = SO_RCVTIMEO;
-			return(true);
-		case fplNetworkSocketOption_SendTimeout:
-			*outName = SO_SNDTIMEO;
-			return(true);
-		case fplNetworkSocketOption_ReceiveBufferSize:
-			*outName = SO_RCVBUF;
-			return(true);
-		case fplNetworkSocketOption_SendBufferSize:
-			*outName = SO_SNDBUF;
-			return(true);
-		case fplNetworkSocketOption_NoDelay:
-			*outLevel = IPPROTO_TCP;
-			*outName = TCP_NODELAY;
-			return(isIPFamily && isStream);
-		case fplNetworkSocketOption_KeepAlive:
-			*outName = SO_KEEPALIVE;
-			return(isIPFamily && isStream);
-		case fplNetworkSocketOption_Broadcast:
-			*outName = SO_BROADCAST;
-			return(isIPv4 && isDatagram);
-		case fplNetworkSocketOption_Linger:
-			*outName = SO_LINGER;
-			return(isIPFamily && isStream);
-		case fplNetworkSocketOption_TimeToLive:
-			*outLevel = isIPv6 ? IPPROTO_IPV6 : IPPROTO_IP;
-			*outName = isIPv6 ? IPV6_UNICAST_HOPS : IP_TTL;
-			return(isIPFamily);
-		default:
-			return(false);
-	}
-}
-
-// Whether a value fits an option, everything else is an argument error
-fpl_internal bool fpl__NetworkIsValidOptionValue(const fplNetworkSocketOption option, const int32_t value) {
-	const int32_t maxTimeToLive = UINT8_MAX;
-	const int32_t defaultLinger = -1;
-	switch (option) {
-		case fplNetworkSocketOption_ReceiveTimeout:
-		case fplNetworkSocketOption_SendTimeout:
-			return(value >= 0);
-		case fplNetworkSocketOption_ReceiveBufferSize:
-		case fplNetworkSocketOption_SendBufferSize:
-			return(value > 0);
-		case fplNetworkSocketOption_Linger:
-			return(value >= defaultLinger);
-		case fplNetworkSocketOption_TimeToLive:
-			return(value >= 1 && value <= maxTimeToLive);
-		default:
-			return(true);
-	}
-}
-
 fpl_platform_api fplNetworkResult fplNetworkSocketSetOption(const fplNetworkSocket *networkSocket, const fplNetworkSocketOption option, const int32_t value) {
 	FPL__NetworkCheckInitialized();
 	FPL__NetworkCheckSocket(networkSocket);
@@ -34218,7 +35609,7 @@ fpl_platform_api fplNetworkResult fplNetworkSocketSetOption(const fplNetworkSock
 	FPL__CheckArgumentInvalid(value, !isValidValue, fplNetworkResult_InvalidArguments);
 	int optionLevel = 0;
 	int optionName = 0;
-	bool isApplicable = fpl__PosixNetworkGetOptionName(networkSocket, option, &optionLevel, &optionName);
+	bool isApplicable = fpl__NetworkGetOptionName(networkSocket, option, &optionLevel, &optionName);
 	if (!isApplicable) {
 		fpl__NetworkLogResult("setsockopt", fplNetworkResult_NotSupported, 0);
 		return(fplNetworkResult_NotSupported);
@@ -34274,7 +35665,7 @@ fpl_platform_api fplNetworkResult fplNetworkSocketGetOption(const fplNetworkSock
 	*outValue = 0;
 	int optionLevel = 0;
 	int optionName = 0;
-	bool isApplicable = fpl__PosixNetworkGetOptionName(networkSocket, option, &optionLevel, &optionName);
+	bool isApplicable = fpl__NetworkGetOptionName(networkSocket, option, &optionLevel, &optionName);
 	if (!isApplicable) {
 		fpl__NetworkLogResult("getsockopt", fplNetworkResult_NotSupported, 0);
 		return(fplNetworkResult_NotSupported);
