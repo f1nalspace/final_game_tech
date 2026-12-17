@@ -13219,14 +13219,17 @@ fpl_main int main(int argc, char **args);
 // > PLATFORM_STATES
 //
 // > COMMON
+// > NETWORK_COMMON
 //
 // > WIN32_PLATFORM
 // > WIN32_XINPUT
 // > WIN32_DINPUT
 // > WIN32_INPUT_KBM
 // > WIN32_PROCESS
+// > WIN32_NETWORK
 // > POSIX_SUBPLATFORM (Linux, Unix)
 // > POSIX_PROCESS
+// > POSIX_NETWORK
 // > STD_STRINGS_SUBPLATFORM
 // > STD_CONSOLE_SUBPLATFORM
 // > X11_SUBPLATFORM
@@ -13342,6 +13345,7 @@ fpl_common_api const char *fplGetVersion(void) {
 #define FPL__MODULE_PATHS "Paths"
 #define FPL__MODULE_ARGS "Arguments"
 #define FPL__MODULE_PROCESS "Process"
+#define FPL__MODULE_NETWORK "Network"
 
 #define FPL__MODULE_AUDIO "Audio"
 #define FPL__MODULE_AUDIO_DIRECTSOUND "DirectSound"
@@ -13820,6 +13824,17 @@ fpl_internal void fpl__ParseVersionString(const char *versionStr, fplVersionInfo
 //
 // ############################################################################
 #if defined(FPL_PLATFORM_WINDOWS)
+#	if defined(FPL__ENABLE_NETWORK)
+		// A windows.h without WIN32_LEAN_AND_MEAN brings the old winsock.h, which collides with winsock2.h: the MSVC headers fail with redefinitions, MinGW only warns
+#		if defined(_WINSOCKAPI_) && !defined(_WINSOCK2API_) && defined(_MSC_VER)
+#			error "FPL network: winsock.h is included already (windows.h without WIN32_LEAN_AND_MEAN). Include winsock2.h before windows.h, define WIN32_LEAN_AND_MEAN or define FPL_NO_NETWORK."
+#		endif
+		// Winsock 2 comes first, so a windows.h pulled in by the headers below never brings the old winsock.h
+#		include <winsock2.h> // Winsock 2: SOCKET, WSAStartup, select
+#		include <ws2tcpip.h> // GetAddrInfoW, sockaddr_in6, IPV6_V6ONLY
+#		include <iphlpapi.h> // IP_OPTION_INFORMATION for the ICMP functions
+#		include <icmpapi.h> // IcmpSendEcho2, Icmp6SendEcho2
+#	endif // FPL__ENABLE_NETWORK
 #	include <windowsx.h>	// Macros for window messages
 #	include <shlobj.h>		// SHGetFolderPath
 #	include <shellapi.h>	// HDROP
@@ -14472,6 +14487,217 @@ fpl_internal bool fpl__Win32LoadApi(fpl__Win32Api *wapi) {
 	return(result);
 }
 
+#if defined(FPL__ENABLE_NETWORK)
+//
+// Winsock 2 (ws2_32.dll) and ICMP (iphlpapi.dll)
+//
+#define FPL__FUNC_WIN32_WSAStartup(name) int WSAAPI name(WORD wVersionRequested, LPWSADATA lpWSAData)
+typedef FPL__FUNC_WIN32_WSAStartup(fpl__win32_func_WSAStartup);
+#define FPL__FUNC_WIN32_WSACleanup(name) int WSAAPI name(void)
+typedef FPL__FUNC_WIN32_WSACleanup(fpl__win32_func_WSACleanup);
+#define FPL__FUNC_WIN32_WSAGetLastError(name) int WSAAPI name(void)
+typedef FPL__FUNC_WIN32_WSAGetLastError(fpl__win32_func_WSAGetLastError);
+#define FPL__FUNC_WIN32_WSASetLastError(name) void WSAAPI name(int iError)
+typedef FPL__FUNC_WIN32_WSASetLastError(fpl__win32_func_WSASetLastError);
+#define FPL__FUNC_WIN32_WSASocketW(name) SOCKET WSAAPI name(int af, int type, int protocol, LPWSAPROTOCOL_INFOW lpProtocolInfo, GROUP g, DWORD dwFlags)
+typedef FPL__FUNC_WIN32_WSASocketW(fpl__win32_func_WSASocketW);
+#define FPL__FUNC_WIN32_WSAIoctl(name) int WSAAPI name(SOCKET s, DWORD dwIoControlCode, LPVOID lpvInBuffer, DWORD cbInBuffer, LPVOID lpvOutBuffer, DWORD cbOutBuffer, LPDWORD lpcbBytesReturned, LPWSAOVERLAPPED lpOverlapped, LPWSAOVERLAPPED_COMPLETION_ROUTINE lpCompletionRoutine)
+typedef FPL__FUNC_WIN32_WSAIoctl(fpl__win32_func_WSAIoctl);
+#define FPL__FUNC_WIN32_closesocket(name) int WSAAPI name(SOCKET s)
+typedef FPL__FUNC_WIN32_closesocket(fpl__win32_func_closesocket);
+#define FPL__FUNC_WIN32_ioctlsocket(name) int WSAAPI name(SOCKET s, long cmd, u_long *argp)
+typedef FPL__FUNC_WIN32_ioctlsocket(fpl__win32_func_ioctlsocket);
+#define FPL__FUNC_WIN32_bind(name) int WSAAPI name(SOCKET s, const struct sockaddr *addr, int addrlen)
+typedef FPL__FUNC_WIN32_bind(fpl__win32_func_bind);
+#define FPL__FUNC_WIN32_listen(name) int WSAAPI name(SOCKET s, int backlog)
+typedef FPL__FUNC_WIN32_listen(fpl__win32_func_listen);
+#define FPL__FUNC_WIN32_accept(name) SOCKET WSAAPI name(SOCKET s, struct sockaddr *addr, int *addrlen)
+typedef FPL__FUNC_WIN32_accept(fpl__win32_func_accept);
+#define FPL__FUNC_WIN32_connect(name) int WSAAPI name(SOCKET s, const struct sockaddr *addr, int addrlen)
+typedef FPL__FUNC_WIN32_connect(fpl__win32_func_connect);
+#define FPL__FUNC_WIN32_send(name) int WSAAPI name(SOCKET s, const char *buf, int len, int flags)
+typedef FPL__FUNC_WIN32_send(fpl__win32_func_send);
+#define FPL__FUNC_WIN32_recv(name) int WSAAPI name(SOCKET s, char *buf, int len, int flags)
+typedef FPL__FUNC_WIN32_recv(fpl__win32_func_recv);
+#define FPL__FUNC_WIN32_sendto(name) int WSAAPI name(SOCKET s, const char *buf, int len, int flags, const struct sockaddr *to, int tolen)
+typedef FPL__FUNC_WIN32_sendto(fpl__win32_func_sendto);
+#define FPL__FUNC_WIN32_recvfrom(name) int WSAAPI name(SOCKET s, char *buf, int len, int flags, struct sockaddr *from, int *fromlen)
+typedef FPL__FUNC_WIN32_recvfrom(fpl__win32_func_recvfrom);
+#define FPL__FUNC_WIN32_shutdown(name) int WSAAPI name(SOCKET s, int how)
+typedef FPL__FUNC_WIN32_shutdown(fpl__win32_func_shutdown);
+#define FPL__FUNC_WIN32_select(name) int WSAAPI name(int nfds, fd_set *readfds, fd_set *writefds, fd_set *exceptfds, const struct timeval *timeout)
+typedef FPL__FUNC_WIN32_select(fpl__win32_func_select);
+#define FPL__FUNC_WIN32_getsockopt(name) int WSAAPI name(SOCKET s, int level, int optname, char *optval, int *optlen)
+typedef FPL__FUNC_WIN32_getsockopt(fpl__win32_func_getsockopt);
+#define FPL__FUNC_WIN32_setsockopt(name) int WSAAPI name(SOCKET s, int level, int optname, const char *optval, int optlen)
+typedef FPL__FUNC_WIN32_setsockopt(fpl__win32_func_setsockopt);
+#define FPL__FUNC_WIN32_getsockname(name) int WSAAPI name(SOCKET s, struct sockaddr *addr, int *addrlen)
+typedef FPL__FUNC_WIN32_getsockname(fpl__win32_func_getsockname);
+#define FPL__FUNC_WIN32_getpeername(name) int WSAAPI name(SOCKET s, struct sockaddr *addr, int *addrlen)
+typedef FPL__FUNC_WIN32_getpeername(fpl__win32_func_getpeername);
+#define FPL__FUNC_WIN32_GetAddrInfoW(name) int WSAAPI name(PCWSTR pNodeName, PCWSTR pServiceName, const ADDRINFOW *pHints, PADDRINFOW *ppResult)
+typedef FPL__FUNC_WIN32_GetAddrInfoW(fpl__win32_func_GetAddrInfoW);
+#define FPL__FUNC_WIN32_FreeAddrInfoW(name) void WSAAPI name(PADDRINFOW pAddrInfo)
+typedef FPL__FUNC_WIN32_FreeAddrInfoW(fpl__win32_func_FreeAddrInfoW);
+
+// The APC routine of the ICMP functions is declared as PIO_APC_ROUTINE or as FARPROC, depending on the headers
+#if defined(PIO_APC_ROUTINE_DEFINED)
+typedef PIO_APC_ROUTINE fpl__Win32IcmpApcRoutine;
+#else
+typedef FARPROC fpl__Win32IcmpApcRoutine;
+#endif
+#define FPL__FUNC_WIN32_IcmpCreateFile(name) HANDLE WINAPI name(void)
+typedef FPL__FUNC_WIN32_IcmpCreateFile(fpl__win32_func_IcmpCreateFile);
+#define FPL__FUNC_WIN32_Icmp6CreateFile(name) HANDLE WINAPI name(void)
+typedef FPL__FUNC_WIN32_Icmp6CreateFile(fpl__win32_func_Icmp6CreateFile);
+#define FPL__FUNC_WIN32_IcmpCloseHandle(name) BOOL WINAPI name(HANDLE IcmpHandle)
+typedef FPL__FUNC_WIN32_IcmpCloseHandle(fpl__win32_func_IcmpCloseHandle);
+#define FPL__FUNC_WIN32_IcmpSendEcho2(name) DWORD WINAPI name(HANDLE IcmpHandle, HANDLE Event, fpl__Win32IcmpApcRoutine ApcRoutine, PVOID ApcContext, IPAddr DestinationAddress, LPVOID RequestData, WORD RequestSize, PIP_OPTION_INFORMATION RequestOptions, LPVOID ReplyBuffer, DWORD ReplySize, DWORD Timeout)
+typedef FPL__FUNC_WIN32_IcmpSendEcho2(fpl__win32_func_IcmpSendEcho2);
+#define FPL__FUNC_WIN32_Icmp6SendEcho2(name) DWORD WINAPI name(HANDLE IcmpHandle, HANDLE Event, fpl__Win32IcmpApcRoutine ApcRoutine, PVOID ApcContext, struct sockaddr_in6 *SourceAddress, struct sockaddr_in6 *DestinationAddress, LPVOID RequestData, WORD RequestSize, PIP_OPTION_INFORMATION RequestOptions, LPVOID ReplyBuffer, DWORD ReplySize, DWORD Timeout)
+typedef FPL__FUNC_WIN32_Icmp6SendEcho2(fpl__win32_func_Icmp6SendEcho2);
+
+typedef struct fpl__Win32WinsockApi {
+	HMODULE winsockLibrary;
+	fpl__win32_func_WSAStartup *WSAStartup;
+	fpl__win32_func_WSACleanup *WSACleanup;
+	fpl__win32_func_WSAGetLastError *WSAGetLastError;
+	fpl__win32_func_WSASetLastError *WSASetLastError;
+	fpl__win32_func_WSASocketW *WSASocketW;
+	fpl__win32_func_WSAIoctl *WSAIoctl;
+	fpl__win32_func_closesocket *closesocket;
+	fpl__win32_func_ioctlsocket *ioctlsocket;
+	fpl__win32_func_bind *bind;
+	fpl__win32_func_listen *listen;
+	fpl__win32_func_accept *accept;
+	fpl__win32_func_connect *connect;
+	fpl__win32_func_send *send;
+	fpl__win32_func_recv *recv;
+	fpl__win32_func_sendto *sendto;
+	fpl__win32_func_recvfrom *recvfrom;
+	fpl__win32_func_shutdown *shutdown;
+	fpl__win32_func_select *select;
+	fpl__win32_func_getsockopt *getsockopt;
+	fpl__win32_func_setsockopt *setsockopt;
+	fpl__win32_func_getsockname *getsockname;
+	fpl__win32_func_getpeername *getpeername;
+	fpl__win32_func_GetAddrInfoW *GetAddrInfoW;
+	fpl__win32_func_FreeAddrInfoW *FreeAddrInfoW;
+} fpl__Win32WinsockApi;
+
+typedef struct fpl__Win32IcmpApi {
+	HMODULE icmpLibrary;
+	fpl__win32_func_IcmpCreateFile *IcmpCreateFile;
+	fpl__win32_func_Icmp6CreateFile *Icmp6CreateFile;
+	fpl__win32_func_IcmpCloseHandle *IcmpCloseHandle;
+	fpl__win32_func_IcmpSendEcho2 *IcmpSendEcho2;
+	fpl__win32_func_Icmp6SendEcho2 *Icmp6SendEcho2;
+} fpl__Win32IcmpApi;
+
+// The headers declare some network functions slightly differently (e.g. the const of the select timeout), so the direct assignment without runtime linking casts like the POSIX loader
+#if !defined(FPL_NO_RUNTIME_LINKING)
+#	define FPL__WIN32_NETWORK_GET_FUNCTION_ADDRESS FPL__WIN32_GET_FUNCTION_ADDRESS_BREAK
+#	define FPL__WIN32_NETWORK_GET_OPTIONAL_FUNCTION_ADDRESS(mod, libHandle, libName, target, type, name) \
+		(target)->name = (type *)(void *)GetProcAddress(libHandle, #name); \
+		if ((target)->name == fpl_null) { \
+			FPL_LOG_INFO(mod, "Unable to get procedure address '%s' from library '%s'", #name, libName); \
+			break; \
+		}
+#else
+#	define FPL__WIN32_NETWORK_GET_FUNCTION_ADDRESS(mod, libHandle, libName, target, type, name) \
+		(target)->name = (type *)name
+#	define FPL__WIN32_NETWORK_GET_OPTIONAL_FUNCTION_ADDRESS(mod, libHandle, libName, target, type, name) \
+		(target)->name = (type *)name
+#endif
+
+fpl_internal void fpl__Win32UnloadWinsockApi(fpl__Win32WinsockApi *winsockApi) {
+	fplAssert(winsockApi != fpl_null);
+	if (winsockApi->winsockLibrary != fpl_null) {
+		FreeLibrary(winsockApi->winsockLibrary);
+	}
+	fplClearStruct(winsockApi);
+}
+
+// Loads ws2_32.dll, every function is required
+fpl_internal bool fpl__Win32LoadWinsockApi(fpl__Win32WinsockApi *winsockApi) {
+	fplAssert(winsockApi != fpl_null);
+	fplClearStruct(winsockApi);
+	bool result = false;
+	do {
+		const char *winsockLibraryName = "ws2_32.dll";
+		HMODULE winsockLibrary = fpl_null;
+		FPL__WIN32_LOAD_LIBRARY(FPL__MODULE_NETWORK, winsockLibrary, winsockLibraryName);
+		winsockApi->winsockLibrary = winsockLibrary;
+		FPL__WIN32_NETWORK_GET_FUNCTION_ADDRESS(FPL__MODULE_NETWORK, winsockLibrary, winsockLibraryName, winsockApi, fpl__win32_func_WSAStartup, WSAStartup);
+		FPL__WIN32_NETWORK_GET_FUNCTION_ADDRESS(FPL__MODULE_NETWORK, winsockLibrary, winsockLibraryName, winsockApi, fpl__win32_func_WSACleanup, WSACleanup);
+		FPL__WIN32_NETWORK_GET_FUNCTION_ADDRESS(FPL__MODULE_NETWORK, winsockLibrary, winsockLibraryName, winsockApi, fpl__win32_func_WSAGetLastError, WSAGetLastError);
+		FPL__WIN32_NETWORK_GET_FUNCTION_ADDRESS(FPL__MODULE_NETWORK, winsockLibrary, winsockLibraryName, winsockApi, fpl__win32_func_WSASetLastError, WSASetLastError);
+		FPL__WIN32_NETWORK_GET_FUNCTION_ADDRESS(FPL__MODULE_NETWORK, winsockLibrary, winsockLibraryName, winsockApi, fpl__win32_func_WSASocketW, WSASocketW);
+		FPL__WIN32_NETWORK_GET_FUNCTION_ADDRESS(FPL__MODULE_NETWORK, winsockLibrary, winsockLibraryName, winsockApi, fpl__win32_func_WSAIoctl, WSAIoctl);
+		FPL__WIN32_NETWORK_GET_FUNCTION_ADDRESS(FPL__MODULE_NETWORK, winsockLibrary, winsockLibraryName, winsockApi, fpl__win32_func_closesocket, closesocket);
+		FPL__WIN32_NETWORK_GET_FUNCTION_ADDRESS(FPL__MODULE_NETWORK, winsockLibrary, winsockLibraryName, winsockApi, fpl__win32_func_ioctlsocket, ioctlsocket);
+		FPL__WIN32_NETWORK_GET_FUNCTION_ADDRESS(FPL__MODULE_NETWORK, winsockLibrary, winsockLibraryName, winsockApi, fpl__win32_func_bind, bind);
+		FPL__WIN32_NETWORK_GET_FUNCTION_ADDRESS(FPL__MODULE_NETWORK, winsockLibrary, winsockLibraryName, winsockApi, fpl__win32_func_listen, listen);
+		FPL__WIN32_NETWORK_GET_FUNCTION_ADDRESS(FPL__MODULE_NETWORK, winsockLibrary, winsockLibraryName, winsockApi, fpl__win32_func_accept, accept);
+		FPL__WIN32_NETWORK_GET_FUNCTION_ADDRESS(FPL__MODULE_NETWORK, winsockLibrary, winsockLibraryName, winsockApi, fpl__win32_func_connect, connect);
+		FPL__WIN32_NETWORK_GET_FUNCTION_ADDRESS(FPL__MODULE_NETWORK, winsockLibrary, winsockLibraryName, winsockApi, fpl__win32_func_send, send);
+		FPL__WIN32_NETWORK_GET_FUNCTION_ADDRESS(FPL__MODULE_NETWORK, winsockLibrary, winsockLibraryName, winsockApi, fpl__win32_func_recv, recv);
+		FPL__WIN32_NETWORK_GET_FUNCTION_ADDRESS(FPL__MODULE_NETWORK, winsockLibrary, winsockLibraryName, winsockApi, fpl__win32_func_sendto, sendto);
+		FPL__WIN32_NETWORK_GET_FUNCTION_ADDRESS(FPL__MODULE_NETWORK, winsockLibrary, winsockLibraryName, winsockApi, fpl__win32_func_recvfrom, recvfrom);
+		FPL__WIN32_NETWORK_GET_FUNCTION_ADDRESS(FPL__MODULE_NETWORK, winsockLibrary, winsockLibraryName, winsockApi, fpl__win32_func_shutdown, shutdown);
+		FPL__WIN32_NETWORK_GET_FUNCTION_ADDRESS(FPL__MODULE_NETWORK, winsockLibrary, winsockLibraryName, winsockApi, fpl__win32_func_select, select);
+		FPL__WIN32_NETWORK_GET_FUNCTION_ADDRESS(FPL__MODULE_NETWORK, winsockLibrary, winsockLibraryName, winsockApi, fpl__win32_func_getsockopt, getsockopt);
+		FPL__WIN32_NETWORK_GET_FUNCTION_ADDRESS(FPL__MODULE_NETWORK, winsockLibrary, winsockLibraryName, winsockApi, fpl__win32_func_setsockopt, setsockopt);
+		FPL__WIN32_NETWORK_GET_FUNCTION_ADDRESS(FPL__MODULE_NETWORK, winsockLibrary, winsockLibraryName, winsockApi, fpl__win32_func_getsockname, getsockname);
+		FPL__WIN32_NETWORK_GET_FUNCTION_ADDRESS(FPL__MODULE_NETWORK, winsockLibrary, winsockLibraryName, winsockApi, fpl__win32_func_getpeername, getpeername);
+		FPL__WIN32_NETWORK_GET_FUNCTION_ADDRESS(FPL__MODULE_NETWORK, winsockLibrary, winsockLibraryName, winsockApi, fpl__win32_func_GetAddrInfoW, GetAddrInfoW);
+		FPL__WIN32_NETWORK_GET_FUNCTION_ADDRESS(FPL__MODULE_NETWORK, winsockLibrary, winsockLibraryName, winsockApi, fpl__win32_func_FreeAddrInfoW, FreeAddrInfoW);
+		result = true;
+	} while (0);
+	if (!result) {
+		fpl__Win32UnloadWinsockApi(winsockApi);
+	}
+	return(result);
+}
+
+fpl_internal void fpl__Win32UnloadIcmpApi(fpl__Win32IcmpApi *icmpApi) {
+	fplAssert(icmpApi != fpl_null);
+	if (icmpApi->icmpLibrary != fpl_null) {
+		FreeLibrary(icmpApi->icmpLibrary);
+	}
+	fplClearStruct(icmpApi);
+}
+
+// Loads the ICMP functions of iphlpapi.dll, which are optional: without them the ping reports fplNetworkResult_NotSupported
+fpl_internal bool fpl__Win32LoadIcmpApi(fpl__Win32IcmpApi *icmpApi) {
+	fplAssert(icmpApi != fpl_null);
+	fplClearStruct(icmpApi);
+	bool result = false;
+	do {
+		const char *icmpLibraryName = "iphlpapi.dll";
+		HMODULE icmpLibrary = fpl_null;
+#	if !defined(FPL_NO_RUNTIME_LINKING)
+		icmpLibrary = LoadLibraryA(icmpLibraryName);
+		if (icmpLibrary == fpl_null) {
+			FPL_LOG_INFO(FPL__MODULE_NETWORK, "Unable to load library '%s'", icmpLibraryName);
+			break;
+		}
+#	endif
+		icmpApi->icmpLibrary = icmpLibrary;
+		FPL__WIN32_NETWORK_GET_OPTIONAL_FUNCTION_ADDRESS(FPL__MODULE_NETWORK, icmpLibrary, icmpLibraryName, icmpApi, fpl__win32_func_IcmpCreateFile, IcmpCreateFile);
+		FPL__WIN32_NETWORK_GET_OPTIONAL_FUNCTION_ADDRESS(FPL__MODULE_NETWORK, icmpLibrary, icmpLibraryName, icmpApi, fpl__win32_func_Icmp6CreateFile, Icmp6CreateFile);
+		FPL__WIN32_NETWORK_GET_OPTIONAL_FUNCTION_ADDRESS(FPL__MODULE_NETWORK, icmpLibrary, icmpLibraryName, icmpApi, fpl__win32_func_IcmpCloseHandle, IcmpCloseHandle);
+		FPL__WIN32_NETWORK_GET_OPTIONAL_FUNCTION_ADDRESS(FPL__MODULE_NETWORK, icmpLibrary, icmpLibraryName, icmpApi, fpl__win32_func_IcmpSendEcho2, IcmpSendEcho2);
+		FPL__WIN32_NETWORK_GET_OPTIONAL_FUNCTION_ADDRESS(FPL__MODULE_NETWORK, icmpLibrary, icmpLibraryName, icmpApi, fpl__win32_func_Icmp6SendEcho2, Icmp6SendEcho2);
+		result = true;
+	} while (0);
+	if (!result) {
+		fpl__Win32UnloadIcmpApi(icmpApi);
+	}
+	return(result);
+}
+#endif // FPL__ENABLE_NETWORK
+
 // Win32 unicode dependend stuff
 #define FPL__WIN32_CLASSNAME L"FPLWindowClassW"
 // The class name of an additional window, with a number that counts up
@@ -14577,6 +14803,14 @@ typedef struct fpl__Win32WindowState {
 #	include <dirent.h> // DIR, dirent
 #	include <sys/wait.h> // waitpid, WIFEXITED
 #	include <poll.h> // poll, struct pollfd
+#	if defined(FPL__ENABLE_NETWORK)
+#		include <sys/socket.h> // socket, bind, connect, send, recv, setsockopt
+#		include <sys/un.h> // sockaddr_un
+#		include <netinet/in.h> // sockaddr_in, sockaddr_in6, IPPROTO_ICMP
+#		include <netinet/tcp.h> // TCP_NODELAY
+#		include <netdb.h> // getaddrinfo, freeaddrinfo
+#		include <errno.h> // ECONNREFUSED, EWOULDBLOCK
+#	endif // FPL__ENABLE_NETWORK
 #	if defined(FPL_PLATFORM_LINUX)
 #		include <sys/prctl.h> // prctl, PR_SET_PDEATHSIG
 #	endif
@@ -16370,6 +16604,19 @@ fpl_internal bool fpl__InputSystem_PollKeyboard(fpl__InputContext *ctx, fplKeybo
 fpl_internal bool fpl__InputSystem_PollMouse(fpl__InputContext *ctx, fplMouseState *outState);
 #endif // FPL__ENABLE_INPUT
 
+#if defined(FPL__ENABLE_NETWORK)
+// The state of the network subsystem, initialized by fplInitFlags_Network
+typedef struct fpl__NetworkState {
+#	if defined(FPL_PLATFORM_WINDOWS)
+	fpl__Win32WinsockApi winsockApi;
+	fpl__Win32IcmpApi icmpApi;
+	// WSAStartup has succeeded, so WSACleanup is due on release
+	fpl_b32 isWinsockStarted;
+#	endif
+	fpl_b32 isInitialized;
+} fpl__NetworkState;
+#endif // FPL__ENABLE_NETWORK
+
 typedef struct fpl__PlatformAppState fpl__PlatformAppState;
 struct fpl__PlatformAppState {
 	// Subplatforms
@@ -16401,6 +16648,9 @@ struct fpl__PlatformAppState {
 #endif
 #if defined(FPL__ENABLE_INPUT)
 	fpl__InputContext input;
+#endif
+#if defined(FPL__ENABLE_NETWORK)
+	fpl__NetworkState network;
 #endif
 
 	// Settings
@@ -21371,6 +21621,104 @@ fpl_common_api fplColor32 fplCreateColorRGBA(const uint8_t r, const uint8_t g, c
 }
 
 #endif // FPL__COMMON_DEFINED
+
+// ############################################################################
+//
+// > NETWORK_COMMON
+//
+// Platform independent parts of the network subsystem
+//
+// ############################################################################
+#if defined(FPL__ENABLE_NETWORK) && !defined(FPL__NETWORK_COMMON_DEFINED)
+#define FPL__NETWORK_COMMON_DEFINED
+
+// Platform parts, implemented in WIN32_NETWORK and POSIX_NETWORK
+fpl_internal int32_t fpl__NetworkGetNativeError(void);
+fpl_internal void fpl__NetworkSetNativeError(const int32_t nativeError);
+fpl_internal fplNetworkResult fpl__NetworkMapNativeError(const int32_t nativeError);
+fpl_internal bool fpl__NetworkInit(fpl__NetworkState *networkState);
+fpl_internal void fpl__NetworkRelease(fpl__NetworkState *networkState);
+
+#define FPL__NETWORKRESULT_COUNT FPL__ENUM_COUNT(fplNetworkResult_First, fplNetworkResult_Last)
+fplStaticAssert(fplNetworkResult_Unknown == fplNetworkResult_First);
+fplStaticAssert(fplNetworkResult_MessageTooLarge == fplNetworkResult_Last);
+fpl_globalvar const char *fpl__global_networkResultNameTable[] = {
+	FPL__ENUM_NAME("Unknown", fplNetworkResult_Unknown),
+	FPL__ENUM_NAME("Success", fplNetworkResult_Success),
+	FPL__ENUM_NAME("InvalidArguments", fplNetworkResult_InvalidArguments),
+	FPL__ENUM_NAME("NotInitialized", fplNetworkResult_NotInitialized),
+	FPL__ENUM_NAME("NotSupported", fplNetworkResult_NotSupported),
+	FPL__ENUM_NAME("NotImplemented", fplNetworkResult_NotImplemented),
+	FPL__ENUM_NAME("OutOfResources", fplNetworkResult_OutOfResources),
+	FPL__ENUM_NAME("AccessDenied", fplNetworkResult_AccessDenied),
+	FPL__ENUM_NAME("WouldBlock", fplNetworkResult_WouldBlock),
+	FPL__ENUM_NAME("InProgress", fplNetworkResult_InProgress),
+	FPL__ENUM_NAME("Timeout", fplNetworkResult_Timeout),
+	FPL__ENUM_NAME("Closed", fplNetworkResult_Closed),
+	FPL__ENUM_NAME("ConnectionRefused", fplNetworkResult_ConnectionRefused),
+	FPL__ENUM_NAME("ConnectionReset", fplNetworkResult_ConnectionReset),
+	FPL__ENUM_NAME("ConnectionAborted", fplNetworkResult_ConnectionAborted),
+	FPL__ENUM_NAME("NotConnected", fplNetworkResult_NotConnected),
+	FPL__ENUM_NAME("AlreadyConnected", fplNetworkResult_AlreadyConnected),
+	FPL__ENUM_NAME("AddressInUse", fplNetworkResult_AddressInUse),
+	FPL__ENUM_NAME("AddressNotAvailable", fplNetworkResult_AddressNotAvailable),
+	FPL__ENUM_NAME("NetworkUnreachable", fplNetworkResult_NetworkUnreachable),
+	FPL__ENUM_NAME("HostUnreachable", fplNetworkResult_HostUnreachable),
+	FPL__ENUM_NAME("HostNotFound", fplNetworkResult_HostNotFound),
+	FPL__ENUM_NAME("NotFound", fplNetworkResult_NotFound),
+	FPL__ENUM_NAME("MessageTruncated", fplNetworkResult_MessageTruncated),
+	FPL__ENUM_NAME("MessageTooLarge", fplNetworkResult_MessageTooLarge),
+};
+fplStaticAssert(fplArrayCount(fpl__global_networkResultNameTable) == FPL__NETWORKRESULT_COUNT);
+
+fpl_common_api const char *fplNetworkGetResultName(const fplNetworkResult result) {
+	uint32_t index = FPL__ENUM_VALUE_TO_ARRAY_INDEX(result, fplNetworkResult_First, fplNetworkResult_Last);
+	const char *name = fpl__global_networkResultNameTable[index];
+	return(name);
+}
+
+fpl_platform_api int32_t fplNetworkGetLastNativeError(void) {
+	int32_t result = fpl__NetworkGetNativeError();
+	return(result);
+}
+
+// Gets the network state when the subsystem is initialized, null otherwise
+fpl_internal fpl__NetworkState *fpl__NetworkGetInitializedState(void) {
+	fpl__PlatformAppState *appState = fpl__global__AppState;
+	if (appState == fpl_null) {
+		return(fpl_null);
+	}
+	fpl__NetworkState *networkState = &appState->network;
+	if (!networkState->isInitialized) {
+		return(fpl_null);
+	}
+	return(networkState);
+}
+
+// Results that describe the state of a socket and no failure, they are logged at trace level only
+fpl_internal bool fpl__NetworkIsExpectedResult(const fplNetworkResult result) {
+	bool isExpected = (result == fplNetworkResult_WouldBlock) || (result == fplNetworkResult_InProgress) || (result == fplNetworkResult_Timeout) || (result == fplNetworkResult_Closed);
+	return(isExpected);
+}
+
+// Turns the native error of a failed system call into a result and logs it: expected results at trace level, the others at info level, never into the error store (fplGetLastError).
+// The native error of the calling thread survives the logging, so fplNetworkGetLastNativeError() still reports it.
+fpl_internal fplNetworkResult fpl__NetworkHandleNativeFailure(const char *operationName) {
+	FPL__UNUSED(operationName);
+	int32_t nativeError = fpl__NetworkGetNativeError();
+	fplNetworkResult result = fpl__NetworkMapNativeError(nativeError);
+	const char *resultName = fplNetworkGetResultName(result);
+	bool isExpected = fpl__NetworkIsExpectedResult(result);
+	if (isExpected) {
+		FPL_LOG_TRACE(FPL__MODULE_NETWORK, "%s -> %s (native error %d)", operationName, resultName, (int)nativeError);
+	} else {
+		FPL_LOG_INFO(FPL__MODULE_NETWORK, "%s -> %s (native error %d)", operationName, resultName, (int)nativeError);
+	}
+	fpl__NetworkSetNativeError(nativeError);
+	return(result);
+}
+
+#endif // FPL__ENABLE_NETWORK && !FPL__NETWORK_COMMON_DEFINED
 
 // ############################################################################
 //
@@ -28708,6 +29056,160 @@ fpl_platform_api uint64_t fplProcessGetCurrentId(void) {
 
 // ############################################################################
 //
+// > WIN32_NETWORK
+//
+// ############################################################################
+#if defined(FPL_PLATFORM_WINDOWS) && defined(FPL__ENABLE_NETWORK)
+
+// Winsock 2.2, the version of every Windows since Windows 98 and NT 4
+#define FPL__WIN32_WINSOCK_VERSION_MAJOR 2
+#define FPL__WIN32_WINSOCK_VERSION_MINOR 2
+
+// WSAGetLastError() is the thread error of the system, so GetLastError() reads the same value while ws2_32.dll is not loaded
+fpl_internal int32_t fpl__NetworkGetNativeError(void) {
+	fpl__PlatformAppState *appState = fpl__global__AppState;
+	int nativeError;
+	if (appState != fpl_null && appState->network.winsockApi.WSAGetLastError != fpl_null) {
+		nativeError = appState->network.winsockApi.WSAGetLastError();
+	} else {
+		DWORD threadError = GetLastError();
+		nativeError = (int)threadError;
+	}
+	int32_t result = (int32_t)nativeError;
+	return(result);
+}
+
+fpl_internal void fpl__NetworkSetNativeError(const int32_t nativeError) {
+	fpl__PlatformAppState *appState = fpl__global__AppState;
+	if (appState != fpl_null && appState->network.winsockApi.WSASetLastError != fpl_null) {
+		appState->network.winsockApi.WSASetLastError((int)nativeError);
+	} else {
+		SetLastError((DWORD)nativeError);
+	}
+}
+
+fpl_internal fplNetworkResult fpl__NetworkMapNativeError(const int32_t nativeError) {
+	switch (nativeError) {
+		case 0:
+			return(fplNetworkResult_Success);
+		case WSAEINVAL:
+		case WSAEFAULT:
+		case WSAENOTSOCK:
+		case WSAEBADF:
+		case WSAEPROTOTYPE:
+		case WSA_INVALID_HANDLE:
+		case WSA_INVALID_PARAMETER:
+			return(fplNetworkResult_InvalidArguments);
+		case WSANOTINITIALISED:
+			return(fplNetworkResult_NotInitialized);
+		case WSAEAFNOSUPPORT:
+		case WSAEPFNOSUPPORT:
+		case WSAEPROTONOSUPPORT:
+		case WSAESOCKTNOSUPPORT:
+		case WSAEOPNOTSUPP:
+		case WSAENOPROTOOPT:
+		case WSAVERNOTSUPPORTED:
+			return(fplNetworkResult_NotSupported);
+		case WSAEMFILE:
+		case WSAENOBUFS:
+		case WSA_NOT_ENOUGH_MEMORY:
+			return(fplNetworkResult_OutOfResources);
+		case WSAEACCES:
+			return(fplNetworkResult_AccessDenied);
+		case WSAEWOULDBLOCK:
+			return(fplNetworkResult_WouldBlock);
+		case WSAEINPROGRESS:
+		case WSAEALREADY:
+			return(fplNetworkResult_InProgress);
+		case WSAETIMEDOUT:
+			return(fplNetworkResult_Timeout);
+		case WSAECONNREFUSED:
+			return(fplNetworkResult_ConnectionRefused);
+		case WSAECONNRESET:
+		case WSAESHUTDOWN:
+			return(fplNetworkResult_ConnectionReset);
+		case WSAECONNABORTED:
+		case WSAENETRESET:
+			return(fplNetworkResult_ConnectionAborted);
+		case WSAENOTCONN:
+		case WSAEDESTADDRREQ:
+			return(fplNetworkResult_NotConnected);
+		case WSAEISCONN:
+			return(fplNetworkResult_AlreadyConnected);
+		case WSAEADDRINUSE:
+			return(fplNetworkResult_AddressInUse);
+		case WSAEADDRNOTAVAIL:
+			return(fplNetworkResult_AddressNotAvailable);
+		case WSAENETUNREACH:
+		case WSAENETDOWN:
+			return(fplNetworkResult_NetworkUnreachable);
+		case WSAEHOSTUNREACH:
+		case WSAEHOSTDOWN:
+			return(fplNetworkResult_HostUnreachable);
+		case WSAHOST_NOT_FOUND:
+		case WSANO_DATA:
+			return(fplNetworkResult_HostNotFound);
+		case ERROR_FILE_NOT_FOUND:
+		case ERROR_PATH_NOT_FOUND:
+			return(fplNetworkResult_NotFound);
+		case WSAEMSGSIZE:
+			return(fplNetworkResult_MessageTooLarge);
+		default:
+			return(fplNetworkResult_Unknown);
+	}
+}
+
+fpl_internal void fpl__NetworkRelease(fpl__NetworkState *networkState) {
+	fplAssert(networkState != fpl_null);
+	fpl__Win32UnloadIcmpApi(&networkState->icmpApi);
+	if (networkState->isWinsockStarted) {
+		networkState->winsockApi.WSACleanup();
+	}
+	fpl__Win32UnloadWinsockApi(&networkState->winsockApi);
+	fplClearStruct(networkState);
+}
+
+fpl_internal bool fpl__NetworkInit(fpl__NetworkState *networkState) {
+	fplAssert(networkState != fpl_null);
+	fplClearStruct(networkState);
+
+	if (!fpl__Win32LoadWinsockApi(&networkState->winsockApi)) {
+		FPL__ERROR(FPL__MODULE_NETWORK, "Failed loading the Winsock API");
+		return(false);
+	}
+
+	WORD requestedVersion = MAKEWORD(FPL__WIN32_WINSOCK_VERSION_MAJOR, FPL__WIN32_WINSOCK_VERSION_MINOR);
+	WSADATA winsockData = fplZeroInit;
+	int startupError = networkState->winsockApi.WSAStartup(requestedVersion, &winsockData);
+	if (startupError != 0) {
+		FPL__ERROR(FPL__MODULE_NETWORK, "WSAStartup for Winsock %d.%d failed with error %d", FPL__WIN32_WINSOCK_VERSION_MAJOR, FPL__WIN32_WINSOCK_VERSION_MINOR, startupError);
+		fpl__NetworkRelease(networkState);
+		return(false);
+	}
+	networkState->isWinsockStarted = true;
+
+	// WSAStartup succeeds with a lower version when the system has nothing better
+	unsigned int startedMajorVersion = LOBYTE(winsockData.wVersion);
+	unsigned int startedMinorVersion = HIBYTE(winsockData.wVersion);
+	if (startedMajorVersion != FPL__WIN32_WINSOCK_VERSION_MAJOR || startedMinorVersion != FPL__WIN32_WINSOCK_VERSION_MINOR) {
+		FPL__ERROR(FPL__MODULE_NETWORK, "Winsock %d.%d is required, the system offers %u.%u only", FPL__WIN32_WINSOCK_VERSION_MAJOR, FPL__WIN32_WINSOCK_VERSION_MINOR, startedMajorVersion, startedMinorVersion);
+		fpl__NetworkRelease(networkState);
+		return(false);
+	}
+
+	if (!fpl__Win32LoadIcmpApi(&networkState->icmpApi)) {
+		FPL_LOG_INFO(FPL__MODULE_NETWORK, "The ICMP functions are not available, ping is not supported");
+	}
+
+	FPL_LOG_DEBUG(FPL__MODULE_NETWORK, "Started Winsock %u.%u (%s)", startedMajorVersion, startedMinorVersion, winsockData.szDescription);
+	networkState->isInitialized = true;
+	return(true);
+}
+
+#endif // FPL_PLATFORM_WINDOWS && FPL__ENABLE_NETWORK
+
+// ############################################################################
+//
 // > POSIX_SUBPLATFORM (Linux, Unix)
 //
 // ############################################################################
@@ -32083,6 +32585,113 @@ fpl_platform_api uint64_t fplProcessGetCurrentId(void) {
 	return(result);
 }
 #endif // FPL_SUBPLATFORM_POSIX
+
+// ############################################################################
+//
+// > POSIX_NETWORK
+//
+// ############################################################################
+#if defined(FPL_SUBPLATFORM_POSIX) && defined(FPL__ENABLE_NETWORK)
+
+fpl_internal int32_t fpl__NetworkGetNativeError(void) {
+	int32_t result = (int32_t)errno;
+	return(result);
+}
+
+fpl_internal void fpl__NetworkSetNativeError(const int32_t nativeError) {
+	errno = (int)nativeError;
+}
+
+fpl_internal fplNetworkResult fpl__NetworkMapNativeError(const int32_t nativeError) {
+	// EAGAIN/EWOULDBLOCK and ENOTSUP/EOPNOTSUPP share their values on some systems only, so they cannot be cases of one switch
+	if (nativeError == EAGAIN || nativeError == EWOULDBLOCK) {
+		return(fplNetworkResult_WouldBlock);
+	}
+	if (nativeError == ENOTSUP || nativeError == EOPNOTSUPP) {
+		return(fplNetworkResult_NotSupported);
+	}
+	switch (nativeError) {
+		case 0:
+			return(fplNetworkResult_Success);
+		case EINVAL:
+		case EBADF:
+		case ENOTSOCK:
+		case EFAULT:
+		case EPROTOTYPE:
+			return(fplNetworkResult_InvalidArguments);
+		case EAFNOSUPPORT:
+		case EPROTONOSUPPORT:
+		case ENOPROTOOPT:
+#	if defined(ESOCKTNOSUPPORT)
+		case ESOCKTNOSUPPORT:
+#	endif
+#	if defined(EPFNOSUPPORT)
+		case EPFNOSUPPORT:
+#	endif
+			return(fplNetworkResult_NotSupported);
+		case EMFILE:
+		case ENFILE:
+		case ENOBUFS:
+		case ENOMEM:
+			return(fplNetworkResult_OutOfResources);
+		case EACCES:
+		case EPERM:
+			return(fplNetworkResult_AccessDenied);
+		case EINPROGRESS:
+		case EALREADY:
+			return(fplNetworkResult_InProgress);
+		case ETIMEDOUT:
+			return(fplNetworkResult_Timeout);
+		case ECONNREFUSED:
+			return(fplNetworkResult_ConnectionRefused);
+		case ECONNRESET:
+		case EPIPE:
+			return(fplNetworkResult_ConnectionReset);
+		case ECONNABORTED:
+		case ENETRESET:
+			return(fplNetworkResult_ConnectionAborted);
+		case ENOTCONN:
+		case EDESTADDRREQ:
+			return(fplNetworkResult_NotConnected);
+		case EISCONN:
+			return(fplNetworkResult_AlreadyConnected);
+		case EADDRINUSE:
+			return(fplNetworkResult_AddressInUse);
+		case EADDRNOTAVAIL:
+			return(fplNetworkResult_AddressNotAvailable);
+		case ENETUNREACH:
+		case ENETDOWN:
+			return(fplNetworkResult_NetworkUnreachable);
+		case EHOSTUNREACH:
+#	if defined(EHOSTDOWN)
+		case EHOSTDOWN:
+#	endif
+			return(fplNetworkResult_HostUnreachable);
+		case ENOENT:
+		case ENOTDIR:
+			return(fplNetworkResult_NotFound);
+		case EMSGSIZE:
+			return(fplNetworkResult_MessageTooLarge);
+		default:
+			return(fplNetworkResult_Unknown);
+	}
+}
+
+// The sockets are part of the C library, so there is nothing to load.
+// SIGPIPE is avoided per call (MSG_NOSIGNAL, SO_NOSIGPIPE), the signal handlers of the application stay untouched.
+fpl_internal bool fpl__NetworkInit(fpl__NetworkState *networkState) {
+	fplAssert(networkState != fpl_null);
+	fplClearStruct(networkState);
+	networkState->isInitialized = true;
+	return(true);
+}
+
+fpl_internal void fpl__NetworkRelease(fpl__NetworkState *networkState) {
+	fplAssert(networkState != fpl_null);
+	fplClearStruct(networkState);
+}
+
+#endif // FPL_SUBPLATFORM_POSIX && FPL__ENABLE_NETWORK
 
 // ############################################################################
 //
@@ -50439,6 +51048,14 @@ fpl_internal void fpl__ReleasePlatformStates(fpl__PlatformInitState *initState, 
 		FPL__WARNING(FPL__MODULE_CORE, "%zu thread(s) still running after %u ms, their thread slots are kept and not freed", runningThreadCount, (unsigned int)FPL__RELEASE_THREADS_TIMEOUT_MILLISECONDS);
 	}
 
+	// Release network after the threads of the application, they may use sockets until they end
+#	if defined(FPL__ENABLE_NETWORK)
+	if (appState != fpl_null) {
+		FPL_LOG_DEBUG(FPL__MODULE_CORE, "Release Network");
+		fpl__NetworkRelease(&appState->network);
+	}
+#	endif
+
 	if (appState != fpl_null) {
 		// Release actual platform (There can only be one platform!)
 		{
@@ -50840,6 +51457,19 @@ fpl_common_api bool fplPlatformInit(const fplInitFlags initFlags, const fplSetti
 		}
 	}
 #	endif // FPL__ENABLE_INPUT
+
+	// Init Network
+#	if defined(FPL__ENABLE_NETWORK)
+	if (fplIsMaskSet(appState->initFlags, fplInitFlags_Network)) {
+		FPL_LOG_DEBUG(FPL__MODULE_CORE, "Init Network");
+		if (!fpl__NetworkInit(&appState->network)) {
+			FPL__CRITICAL(FPL__MODULE_CORE, "Failed initializing Network");
+			fpl__ReleasePlatformStates(initState, appState);
+			return(fpl__SetPlatformResult(fplPlatformResultType_FailedNetwork));
+		}
+		FPL_LOG_DEBUG(FPL__MODULE_CORE, "Successfully initialized Network");
+	}
+#	endif // FPL__ENABLE_NETWORK
 
 	initState->isInitialized = true;
 	return(fpl__SetPlatformResult(fplPlatformResultType_Success));
