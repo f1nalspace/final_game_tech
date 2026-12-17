@@ -12772,7 +12772,7 @@ typedef struct fplNetworkResolveHints {
 * @param[out] outEndpoints The target array or fpl_null for counting only.
 * @param[in] maxEndpointCount The number of entries of the target array.
 * @param[out] outEndpointCount Reference to the number of endpoints found, which can be larger than maxEndpointCount; only the first maxEndpointCount are written.
-* @return Returns @ref fplNetworkResult_Success when at least one endpoint was found, @ref fplNetworkResult_HostNotFound when the name does not exist, another result otherwise.
+* @return Returns @ref fplNetworkResult_Success when at least one endpoint was found, @ref fplNetworkResult_HostNotFound when the name does not exist, @ref fplNetworkResult_Timeout when the name server did not answer, another result otherwise.
 * @note Always blocks until the name server answers or gives up, which can take seconds. Call it from a thread of your own when the caller must not stall.
 * @note The endpoints keep the order of the operating system (RFC 6724) without duplicates, connecting to one after the other is the intended use.
 */
@@ -12844,23 +12844,23 @@ typedef struct fplNetworkSocket {
 typedef enum fplNetworkSocketOption {
 	//! No option.
 	fplNetworkSocketOption_None = 0,
-	//! Timeout in milliseconds for blocking receives, zero waits without limit (SO_RCVTIMEO). An expired receive returns @ref fplNetworkResult_Timeout.
+	//! Timeout in milliseconds for blocking receives, zero waits without limit (SO_RCVTIMEO). An expired receive returns @ref fplNetworkResult_Timeout. Linux reads it back rounded to its timer tick.
 	fplNetworkSocketOption_ReceiveTimeout,
-	//! Timeout in milliseconds for blocking sends, zero waits without limit (SO_SNDTIMEO). An expired send returns @ref fplNetworkResult_Timeout.
+	//! Timeout in milliseconds for blocking sends and a blocking connect, zero waits without limit (SO_SNDTIMEO). An expired send or connect returns @ref fplNetworkResult_Timeout. Linux reads it back rounded to its timer tick.
 	fplNetworkSocketOption_SendTimeout,
-	//! Size of the receive buffer of the operating system in bytes (SO_RCVBUF). Reads back the value that was set on every platform, although Linux reserves twice as much internally. Setting it turns off the automatic buffer tuning of Linux for this socket.
+	//! Size of the receive buffer of the operating system in bytes (SO_RCVBUF). Reads back the value that was set on every platform, within the limits of the system (Linux: about 1 KiB up to net.core.rmem_max), although Linux reserves twice as much internally. Setting it turns off the automatic buffer tuning of Linux for this socket.
 	fplNetworkSocketOption_ReceiveBufferSize,
-	//! Size of the send buffer of the operating system in bytes (SO_SNDBUF). Reads back the value that was set on every platform, although Linux reserves twice as much internally. Setting it turns off the automatic buffer tuning of Linux for this socket.
+	//! Size of the send buffer of the operating system in bytes (SO_SNDBUF). Reads back the value that was set on every platform, within the limits of the system (Linux: about 2 KiB up to net.core.wmem_max), although Linux reserves twice as much internally. Setting it turns off the automatic buffer tuning of Linux for this socket.
 	fplNetworkSocketOption_SendBufferSize,
 	//! 1 sends small writes at once instead of collecting them (TCP_NODELAY), IPv4/IPv6 stream sockets only.
 	fplNetworkSocketOption_NoDelay,
-	//! 1 sends keep-alive probes on an idle connection (SO_KEEPALIVE), stream sockets only.
+	//! 1 sends keep-alive probes on an idle connection (SO_KEEPALIVE), IPv4/IPv6 stream sockets only.
 	fplNetworkSocketOption_KeepAlive,
 	//! 1 allows sending to broadcast addresses (SO_BROADCAST), IPv4 datagram sockets only.
 	fplNetworkSocketOption_Broadcast,
-	//! Seconds a close waits for unsent data, -1 for the default close in the background (SO_LINGER). Zero resets the connection on close.
+	//! Seconds a close waits for unsent data, -1 for the default close in the background (SO_LINGER). Zero resets the connection on close. IPv4/IPv6 stream sockets only.
 	fplNetworkSocketOption_Linger,
-	//! Time-to-live (IPv4) or hop limit (IPv6) of outgoing unicast packets (IP_TTL, IPV6_UNICAST_HOPS).
+	//! Time-to-live (IPv4) or hop limit (IPv6) of outgoing unicast packets from 1 to 255 (IP_TTL, IPV6_UNICAST_HOPS).
 	fplNetworkSocketOption_TimeToLive,
 } fplNetworkSocketOption;
 
@@ -12908,6 +12908,7 @@ fpl_platform_api fplNetworkResult fplNetworkSocketCreate(const fplNetworkAddress
 * @param[in, out] networkSocket Reference to the @ref fplNetworkSocket.
 * @note Closing does not wake a thread that blocks on the socket, call @ref fplNetworkSocketShutdown() first.
 * @note The file of a bound local socket stays, delete it with @ref fplFileDelete().
+* @note Close every socket before @ref fplPlatformRelease().
 */
 fpl_platform_api void fplNetworkSocketClose(fplNetworkSocket *networkSocket);
 
@@ -13026,7 +13027,7 @@ typedef struct fplNetworkPollEntry {
 /**
 * @brief Waits until at least one of the sockets is ready or the timeout expires (poll on POSIX, select on Win32).
 * @param[in, out] entries The array of @ref fplNetworkPollEntry.
-* @param[in] entryCount The number of entries, there is no upper limit.
+* @param[in] entryCount The number of entries, at least one, there is no upper limit.
 * @param[in] timeout The timeout in milliseconds, zero only checks the states, @ref FPL_TIMEOUT_INFINITE waits without limit.
 * @param[out] outReadyCount Reference to the number of entries with returned flags or fpl_null.
 * @return Returns @ref fplNetworkResult_Success when at least one socket is ready, @ref fplNetworkResult_Timeout when none became ready in time, another result otherwise.
@@ -13091,7 +13092,7 @@ fpl_platform_api fplNetworkResult fplNetworkSocketSend(const fplNetworkSocket *n
 * @brief Receives data from a connected socket.
 * @param[in] networkSocket Reference to the connected @ref fplNetworkSocket.
 * @param[out] buffer Reference to the target buffer.
-* @param[in] maxBufferSize The size of the target buffer in bytes.
+* @param[in] maxBufferSize The size of the target buffer in bytes, at least one.
 * @param[in] flags The @ref fplNetworkReceiveFlags.
 * @param[out] outReceivedSize Reference to the number of bytes received.
 * @return Returns @ref fplNetworkResult_Success when at least one byte was received, @ref fplNetworkResult_Closed when the peer has closed the connection gracefully, @ref fplNetworkResult_WouldBlock when nothing waits on a non-blocking socket, @ref fplNetworkResult_Timeout when @ref fplNetworkSocketOption_ReceiveTimeout has expired, another result otherwise.
@@ -13107,6 +13108,7 @@ fpl_platform_api fplNetworkResult fplNetworkSocketReceive(const fplNetworkSocket
 * @details
 * Each datagram arrives whole or not at all, in no guaranteed order and possibly not at all.
 * Bind a socket to receive on a known port, @ref fplNetworkSocketConnect() a socket to talk to one peer with @ref fplNetworkSocketSend() and @ref fplNetworkSocketReceive().
+* An ICMP "port unreachable" caused by an earlier send is never reported, on any platform.
 * @{
 */
 // ----------------------------------------------------------------------------
@@ -13126,7 +13128,7 @@ fpl_platform_api fplNetworkResult fplNetworkSocketSendTo(const fplNetworkSocket 
 * @brief Receives one datagram and the endpoint it came from.
 * @param[in] networkSocket Reference to the datagram @ref fplNetworkSocket.
 * @param[out] buffer Reference to the target buffer.
-* @param[in] maxBufferSize The size of the target buffer in bytes.
+* @param[in] maxBufferSize The size of the target buffer in bytes, at least one.
 * @param[in] flags The @ref fplNetworkReceiveFlags, @ref fplNetworkReceiveFlags_WaitAll is not allowed.
 * @param[out] outRemoteEndpoint Reference to the @ref fplNetworkEndpoint of the sender or fpl_null.
 * @param[out] outReceivedSize Reference to the number of bytes received.
@@ -13163,7 +13165,7 @@ typedef struct fplNetworkPingResult {
 /**
 * @brief Sends one ICMP echo request (ping) to the address of an endpoint and waits for the reply.
 * @param[in] target Reference to the @ref fplNetworkEndpoint to ping, IPv4 or IPv6, the port is ignored.
-* @param[in] payloadSize The number of payload bytes or zero for the default of 32 bytes.
+* @param[in] payloadSize The number of payload bytes, at most 65500, or zero for the default of 32 bytes.
 * @param[in] timeout The timeout in milliseconds, @ref FPL_TIMEOUT_INFINITE waits without limit.
 * @param[out] outResult Reference to the @ref fplNetworkPingResult or fpl_null.
 * @return Returns @ref fplNetworkResult_Success when the reply has arrived, @ref fplNetworkResult_Timeout when no reply came in time, @ref fplNetworkResult_AccessDenied when the system does not allow ICMP for this user, another result otherwise.
