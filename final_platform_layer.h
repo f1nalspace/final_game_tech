@@ -33881,16 +33881,28 @@ fpl_internal fplNetworkResult fpl__PosixNetworkReceiveDatagram(const fplNetworkS
 	return(fplNetworkResult_Success);
 }
 
+// EAI_NODATA (no address of the family, also for an empty name) and EAI_ADDRFAMILY, which glibc and musl declare with _GNU_SOURCE only; FPL does not define it, the values are fixed in their ABI
+#if defined(EAI_NODATA)
+#	define FPL__POSIX_NETWORK_EAI_NODATA EAI_NODATA
+#elif defined(FPL_PLATFORM_LINUX)
+#	define FPL__POSIX_NETWORK_EAI_NODATA -5
+#endif
+#if defined(EAI_ADDRFAMILY)
+#	define FPL__POSIX_NETWORK_EAI_ADDRFAMILY EAI_ADDRFAMILY
+#elif defined(FPL_PLATFORM_LINUX)
+#	define FPL__POSIX_NETWORK_EAI_ADDRFAMILY -9
+#endif
+
 // Maps an error of getaddrinfo (EAI_*)
 fpl_internal fplNetworkResult fpl__PosixNetworkMapResolveError(const int resolveError) {
 	switch (resolveError) {
 		case EAI_NONAME:
 		case EAI_FAIL:
-#	if defined(EAI_NODATA) && (EAI_NODATA != EAI_NONAME)
-		case EAI_NODATA:
+#	if defined(FPL__POSIX_NETWORK_EAI_NODATA) && (FPL__POSIX_NETWORK_EAI_NODATA != EAI_NONAME)
+		case FPL__POSIX_NETWORK_EAI_NODATA:
 #	endif
-#	if defined(EAI_ADDRFAMILY)
-		case EAI_ADDRFAMILY:
+#	if defined(FPL__POSIX_NETWORK_EAI_ADDRFAMILY)
+		case FPL__POSIX_NETWORK_EAI_ADDRFAMILY:
 #	endif
 			return(fplNetworkResult_HostNotFound);
 		case EAI_AGAIN:
