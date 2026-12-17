@@ -83,6 +83,8 @@
 
 	@warning x86 needs an i586 or higher, i386/i486 are not supported!
 
+	@note Local network sockets need Windows 10 version 1803 or newer on Windows.
+
 	For more details see the page: @subpage page_support_status
 	
 	@subsection subsection_intro_supported_compilers Which compilers are supported by FPL?
@@ -194,6 +196,11 @@
 		- Capturing or redirecting the standard-output/error, merged or separated
 		- Feeding the standard-input from a text, a callback or the caller itself
 		- Running command lines through the default shell or a named interpreter
+	- Network
+		- TCP and UDP sockets over IPv4 and IPv6, local stream sockets (AF_UNIX)
+		- Blocking and non-blocking, polling of any number of sockets
+		- Byte order conversion, parsing and formatting of addresses and endpoints
+		- Name resolution and ping
 
 	@subsection section_intro_getstarted Getting started with FPL
 	- You download the latest <a href="https://github.com/f1nalspace/final_game_tech/blob/master/final_platform_layer.h">"final_platform_layer.h"</a> file.
@@ -346,6 +353,15 @@
 	@subpage page_category_process_basics <br>
 	@subpage page_category_process_streams <br>
 	@subpage page_category_process_shell <br>
+
+	@section section_category_network Network
+	@subpage page_category_network_basics <br>
+	@subpage page_category_network_addresses <br>
+	@subpage page_category_network_tcp <br>
+	@subpage page_category_network_udp <br>
+	@subpage page_category_network_poll <br>
+	@subpage page_category_network_ping <br>
+	@subpage page_category_network_qmp <br>
 
 	@section section_category_io File IO
 	@subpage page_category_io_binaryfiles <br>
@@ -3758,6 +3774,530 @@
 */
 
 /*!
+	@page page_category_network_basics Network Basics
+	@tableofcontents
+
+	FPL has a thin network layer over BSD sockets (POSIX) and Winsock 2 (Win32): TCP and UDP over IPv4 and IPv6, local stream sockets (AF_UNIX), polling of many sockets at once, name resolution and ping.<br>
+	Every socket function maps to one system call, so what is known about sockets applies as it is.<br>
+
+	@section section_category_network_basics_init Initialization
+
+	The network needs @ref fplInitFlags_Network, which is part of @ref fplInitFlags_All.<br>
+	Without it every socket function returns @ref fplNetworkResult_NotInitialized. The pure helpers - byte order, addresses and endpoints - work without any initialization.<br>
+
+	@code{.c}
+	if (fplPlatformInit(fplInitFlags_Console | fplInitFlags_Network, fpl_null)) {
+		// Sockets, polling, name resolution and ping can be used now
+		fplPlatformRelease();
+	}
+	@endcode
+
+	@note Define FPL_NO_NETWORK to compile the network subsystem out, the pure helpers stay.
+
+	@section section_category_network_basics_results Results and errors
+
+	Every call returns a @ref fplNetworkResult, @ref fplNetworkGetResultName() gives its name for a log line and @ref fplNetworkGetLastNativeError() the raw errno or WSAGetLastError() code of the calling thread.<br>
+	Results of the operating system are only returned and logged, they do not go into @ref fplGetLastError(): a connection that ends is no error of the program. Invalid arguments are, as everywhere in FPL.<br>
+
+	@code{.c}
+	fplNetworkResult result = fplNetworkSocketConnect(&clientSocket, &endpoint);
+	if (result != fplNetworkResult_Success) {
+		const char *resultName = fplNetworkGetResultName(result);
+		int32_t nativeError = fplNetworkGetLastNativeError();
+		fplConsoleFormatError("Connect failed: %s (native error %d)\n", resultName, nativeError);
+	}
+	@endcode
+
+	@section section_category_network_basics_blocking Blocking and non-blocking
+
+	Every socket starts blocking. @ref fplNetworkSocketFlags_NonBlocking at creation or @ref fplNetworkSocketSetBlocking() switches the mode.<br>
+	- A blocking call waits. @ref fplNetworkSocketOption_ReceiveTimeout and @ref fplNetworkSocketOption_SendTimeout limit the wait, an expired call returns @ref fplNetworkResult_Timeout. The send timeout limits a blocking connect too.
+	- A non-blocking call that cannot make progress returns @ref fplNetworkResult_WouldBlock, a non-blocking connect returns @ref fplNetworkResult_InProgress. @ref fplNetworkPoll() waits for any number of sockets, see @ref page_category_network_poll.
+
+	@ref fplNetworkResolve() and @ref fplNetworkPing() always block, there is no portable non-blocking variant of them.<br>
+
+	@section section_category_network_basics_threads Threads
+
+	FPL never creates a thread for networking. When a blocking call must not stall the caller, it belongs into a thread of your own, see @ref fplThreadCreate().<br>
+	One thread may send while another one receives on the same socket. To wake a thread that blocks in a receive, shut the socket down and close it only after that thread has returned:<br>
+
+	@code{.c}
+	// The receive in the other thread returns fplNetworkResult_Closed
+	fplNetworkSocketShutdown(&networkSocket, fplNetworkShutdownMode_Both);
+	fplThreadWaitForOne(receiveThread, FPL_TIMEOUT_INFINITE);
+	fplNetworkSocketClose(&networkSocket);
+	@endcode
+
+	@note Closing a socket that another thread still uses is a race on every platform, and Linux does not even wake the waiting thread.
+
+	@section section_category_network_basics_platforms Platform differences
+
+	FPL makes both platforms answer the same way, the rest is written down at the functions:<br>
+	- No send raises SIGPIPE, a connection the peer has dropped is @ref fplNetworkResult_ConnectionReset everywhere.
+	- An ICMP "port unreachable" never turns up as an error of a later UDP receive, on Windows neither.
+	- @ref fplNetworkSocketOption_ReceiveBufferSize and @ref fplNetworkSocketOption_SendBufferSize read back the value that was set, although Linux reserves twice as much.
+	- An IPv6 socket is IPv6-only unless @ref fplNetworkSocketFlags_DualStack is given, whatever the default of the system is.
+	- @ref fplNetworkPollFlags_HangUp comes from POSIX only, Win32 reports @ref fplNetworkPollFlags_Read and the receive returns the outcome.
+	- Win32: local sockets need Windows 10 version 1803 or newer and are stream sockets only, Windows XP has no dual-stack sockets, and waking a blocked receive needs Windows Vista or newer.
+
+	@section section_category_network_basics_linking Linking
+
+	FPL loads Winsock and the ICMP functions at runtime. A Win32 build with FPL_NO_RUNTIME_LINKING links <b>ws2_32</b> and <b>iphlpapi</b>, POSIX needs nothing extra.<br>
+
+	@note On Win32, FPL includes winsock2.h before windows.h. A program that includes windows.h on its own before FPL has to define WIN32_LEAN_AND_MEAN first, otherwise the old Winsock 1 header collides with Winsock 2: MSVC fails with redefinitions, MinGW warns.
+*/
+
+/*!
+	@page page_category_network_addresses Addresses, Endpoints & Name Resolution
+	@tableofcontents
+
+	@section section_category_network_addresses_byteorder Byte order
+
+	Addresses are stored as bytes in network byte order and ports as numbers in host byte order, so nobody swaps anything for the socket functions.<br>
+	The conversion functions are for binary protocols of your own, e.g. a length prefix in front of every message:<br>
+
+	@code{.c}
+	uint16_t messageLength = 42;
+	uint16_t networkLength = fplNetworkHostToNetU16(messageLength);
+	// ... send the two bytes of networkLength, the receiver turns them back with fplNetworkNetToHostU16()
+	@endcode
+
+	The same exists for 32 and 64 bits: @ref fplNetworkHostToNetU32(), @ref fplNetworkHostToNetU64() and their counterparts.<br>
+
+	@section section_category_network_addresses_ipv4 IPv4 addresses
+
+	@code{.c}
+	fplNetworkAddressIPv4 loopback = fplNetworkMakeAddressIPv4Loopback();
+	fplNetworkAddressIPv4 router = fplNetworkMakeAddressIPv4(192, 168, 1, 1);
+
+	fplNetworkAddressIPv4 parsed;
+	if (fplNetworkParseAddressIPv4("10.0.0.42", 0, &parsed)) {
+		char text[FPL_NETWORK_IPV4_STRING_MAX_LENGTH];
+		fplNetworkFormatAddressIPv4(&parsed, text, sizeof(text));
+	}
+	@endcode
+
+	The parser is strict and the same on every platform: exactly four decimal numbers from 0 to 255 without leading zeros. Short forms like "127.1", octal and hexadecimal numbers are refused.<br>
+
+	@section section_category_network_addresses_ipv6 IPv6 addresses
+
+	@ref fplNetworkParseAddressIPv6() takes every form of RFC 4291, including "::" and an IPv4 address in the last 32 bits. @ref fplNetworkFormatAddressIPv6() writes the canonical form of RFC 5952, lower case and with the longest run of zero groups as "::".<br>
+	IPv4-mapped addresses ("::ffff:192.168.1.42") are made with @ref fplNetworkMakeAddressIPv6MappedIPv4() and read with @ref fplNetworkTryGetMappedIPv4().<br>
+
+	@section section_category_network_addresses_endpoints Endpoints
+
+	A @ref fplNetworkEndpoint is what a socket binds to or connects to: an address with a port, or the path of a local socket.<br>
+
+	@code{.c}
+	fplNetworkAddressIPv4 loopback = fplNetworkMakeAddressIPv4Loopback();
+	fplNetworkEndpoint server = fplNetworkMakeEndpointIPv4(loopback, 4444);
+
+	// Numeric endpoints as text: "a.b.c.d:port", "[ipv6]:port" or "[ipv6%scope]:port"
+	fplNetworkEndpoint parsed;
+	bool isValid = fplNetworkParseEndpoint("[::1]:4444", 0, &parsed);
+
+	// The QMP socket of QEMU, started with -qmp unix:/tmp/qmp.sock,server=on,wait=off
+	fplNetworkEndpoint qmp;
+	bool fits = fplNetworkMakeEndpointLocal("/tmp/qmp.sock", &qmp);
+	@endcode
+
+	@ref fplNetworkFormatEndpoint() writes an endpoint back as text and @ref fplNetworkIsEndpointEqual() compares two of them. An IPv4 endpoint and its IPv4-mapped IPv6 endpoint are not equal.<br>
+
+	@note The text functions follow the output buffer convention of FPL: fpl_null as the buffer queries the length, a buffer that is too small returns zero and is an argument error. FPL_NETWORK_ENDPOINT_STRING_MAX_LENGTH fits every endpoint.
+
+	@section section_category_network_addresses_resolve Name resolution
+
+	@ref fplNetworkResolve() turns a host name into endpoints, numeric addresses work too and need no name server.<br>
+	The endpoints come in the order of the operating system (RFC 6724) and without duplicates, connecting to one after the other until one answers is the intended use:<br>
+
+	@code{.c}
+	fplNetworkEndpoint endpoints[8];
+	size_t endpointCount = 0;
+	fplNetworkResolveHints hints = fplZeroInit;
+	hints.family = fplNetworkAddressFamily_None; // IPv4 and IPv6
+	if (fplNetworkResolve("localhost", 4444, &hints, endpoints, fplArrayCount(endpoints), &endpointCount) == fplNetworkResult_Success) {
+		size_t usableCount = fplMin(endpointCount, fplArrayCount(endpoints));
+		for (size_t endpointIndex = 0; endpointIndex < usableCount; ++endpointIndex) {
+			// Create a socket of endpoints[endpointIndex].family and try to connect
+		}
+	}
+	@endcode
+
+	The hints choose the family and the flags: @ref fplNetworkResolveFlags_NumericOnly never asks a name server, @ref fplNetworkResolveFlags_Passive gives the wildcard address for a server when the name is fpl_null, @ref fplNetworkResolveFlags_ConfiguredOnly leaves out families the system has no address of.<br>
+
+	@note The resolution always blocks until the name server answers or gives up, which can take seconds. A program that must not stall calls it from a thread of its own.
+*/
+
+/*!
+	@page page_category_network_tcp TCP & Local Stream Sockets
+	@tableofcontents
+
+	TCP sockets and local stream sockets work the same way, they only differ in their endpoints. A stream has no message boundaries: one send can arrive in many receives and many sends in one receive.<br>
+
+	@section section_category_network_tcp_server A server
+
+	@code{.c}
+	fplNetworkSocket listenSocket;
+	fplNetworkSocketCreate(fplNetworkAddressFamily_IPv4, fplNetworkSocketType_Stream, fplNetworkSocketFlags_ReuseAddress, &listenSocket);
+
+	fplNetworkAddressIPv4 loopback = fplNetworkMakeAddressIPv4Loopback();
+	fplNetworkEndpoint bindEndpoint = fplNetworkMakeEndpointIPv4(loopback, 7777);
+	fplNetworkSocketBind(&listenSocket, &bindEndpoint);
+	fplNetworkSocketListen(&listenSocket, 0); // 0 is the default backlog of the system
+
+	for (;;) {
+		fplNetworkSocket clientSocket;
+		fplNetworkEndpoint clientEndpoint;
+		if (fplNetworkSocketAccept(&listenSocket, fplNetworkSocketFlags_None, &clientSocket, &clientEndpoint) == fplNetworkResult_Success) {
+			// Serve the client, in a thread of its own or with fplNetworkPoll()
+			fplNetworkSocketClose(&clientSocket);
+		}
+	}
+	@endcode
+
+	- Port zero lets the system choose a free port, @ref fplNetworkSocketGetLocalEndpoint() tells which one.
+	- @ref fplNetworkSocketFlags_ReuseAddress lets a restarted server bind its port again while connections of the old one still wait in TIME_WAIT. On POSIX the old server must have used the flag as well.
+	- An IPv6 server with @ref fplNetworkSocketFlags_DualStack bound to "[::]" serves IPv4 clients too, they show up with IPv4-mapped addresses.
+	- The accepted socket gets the flags given to @ref fplNetworkSocketAccept(), on every platform. Nothing is inherited from the listening socket.
+
+	@note Binding to the loopback address keeps a server unreachable from other machines. Bind to the wildcard address only when that is wanted.
+
+	@section section_category_network_tcp_client A client
+
+	A blocking connect waits until the connection stands or fails, at most for the send timeout when one is set:<br>
+
+	@code{.c}
+	fplNetworkSocket clientSocket;
+	fplNetworkSocketCreate(fplNetworkAddressFamily_IPv4, fplNetworkSocketType_Stream, fplNetworkSocketFlags_None, &clientSocket);
+	fplNetworkSocketSetOption(&clientSocket, fplNetworkSocketOption_SendTimeout, 5000);
+	fplNetworkResult connectResult = fplNetworkSocketConnect(&clientSocket, &serverEndpoint);
+	// fplNetworkResult_ConnectionRefused when nothing listens, fplNetworkResult_Timeout when no answer came
+	@endcode
+
+	A non-blocking connect returns @ref fplNetworkResult_InProgress at once. The socket becomes writable when the connect has finished, and its error tells the outcome:<br>
+
+	@code{.c}
+	fplNetworkResult connectResult = fplNetworkSocketConnect(&clientSocket, &serverEndpoint);
+	if (connectResult == fplNetworkResult_InProgress) {
+		fplNetworkPollEntry entry = fplZeroInit;
+		entry.networkSocket = &clientSocket;
+		entry.requestedFlags = fplNetworkPollFlags_Write;
+		if (fplNetworkPoll(&entry, 1, 5000, fpl_null) == fplNetworkResult_Success) {
+			connectResult = fplNetworkSocketGetError(&clientSocket);
+		}
+	}
+	@endcode
+
+	@note Windows cannot connect a socket again after its connect has failed, so a portable client closes it and creates a new one for the next attempt.
+
+	@section section_category_network_tcp_data Sending and receiving
+
+	A send may take only a part of the data, which is normal for a stream:<br>
+
+	@code{.c}
+	static bool SendAll(const fplNetworkSocket *networkSocket, const uint8_t *data, size_t size) {
+		while (size > 0) {
+			size_t sentSize = 0;
+			if (fplNetworkSocketSend(networkSocket, data, size, &sentSize) != fplNetworkResult_Success) {
+				return false;
+			}
+			data += sentSize;
+			size -= sentSize;
+		}
+		return true;
+	}
+	@endcode
+
+	@ref fplNetworkSocketReceive() returns what has arrived, at least one byte. @ref fplNetworkResult_Closed means the peer has closed gracefully and no more data will come.<br>
+	@ref fplNetworkReceiveFlags_WaitAll waits until the buffer is full (blocking sockets only), @ref fplNetworkReceiveFlags_Peek reads without removing the data.<br>
+	@ref fplNetworkSocketShutdown() with @ref fplNetworkShutdownMode_Send tells the peer that nothing more follows, while the socket can still receive its answer.<br>
+
+	@note @ref fplNetworkSocketOption_NoDelay sends small writes at once. A server that writes every answer completely in one send does not need it, a protocol of many small messages does.
+
+	@section section_category_network_tcp_local Local sockets
+
+	A local socket is a file of the file system, which makes it the usual way to talk to a service on the same machine - e.g. the QEMU machine protocol, see @ref page_category_network_qmp.<br>
+
+	@code{.c}
+	fplNetworkEndpoint endpoint;
+	fplNetworkMakeEndpointLocal("/tmp/myservice.sock", &endpoint);
+	fplNetworkSocket clientSocket;
+	fplNetworkSocketCreate(fplNetworkAddressFamily_Local, fplNetworkSocketType_Stream, fplNetworkSocketFlags_None, &clientSocket);
+	fplNetworkResult connectResult = fplNetworkSocketConnect(&clientSocket, &endpoint);
+	// fplNetworkResult_NotFound when the file does not exist, fplNetworkResult_ConnectionRefused when nobody listens on it
+	@endcode
+
+	- The socket file stays after the server closes its socket, FPL never deletes it. A server deletes it with @ref fplFileDelete() before it binds again, otherwise the bind returns @ref fplNetworkResult_AddressInUse.
+	- A file another server still listens on must not be deleted: a connect that returns @ref fplNetworkResult_ConnectionRefused tells that the file is a stale one.
+	- The path is limited to FPL_NETWORK_LOCAL_PATH_MAX_LENGTH characters (104 on BSD and macOS), @ref fplNetworkMakeEndpointLocal() checks the limit of the platform.
+	- Windows supports local stream sockets from Windows 10 version 1803 on, older versions return @ref fplNetworkResult_NotSupported.
+*/
+
+/*!
+	@page page_category_network_udp UDP
+	@tableofcontents
+
+	UDP sends single datagrams without a connection: each one arrives completely or not at all, in any order.<br>
+
+	@section section_category_network_udp_sendreceive Sending and receiving datagrams
+
+	@code{.c}
+	fplNetworkSocket udpSocket;
+	fplNetworkSocketCreate(fplNetworkAddressFamily_IPv4, fplNetworkSocketType_Datagram, fplNetworkSocketFlags_None, &udpSocket);
+	fplNetworkAddressIPv4 anyAddress = fplNetworkMakeAddressIPv4Any();
+	fplNetworkEndpoint bindEndpoint = fplNetworkMakeEndpointIPv4(anyAddress, 7777);
+	fplNetworkSocketBind(&udpSocket, &bindEndpoint);
+
+	uint8_t datagram[1500];
+	size_t receivedSize = 0;
+	fplNetworkEndpoint sender;
+	if (fplNetworkSocketReceiveFrom(&udpSocket, datagram, sizeof(datagram), fplNetworkReceiveFlags_None, &sender, &receivedSize) == fplNetworkResult_Success) {
+		// Answer the sender with the same data
+		size_t sentSize = 0;
+		fplNetworkSocketSendTo(&udpSocket, datagram, receivedSize, &sender, &sentSize);
+	}
+	@endcode
+
+	- A datagram larger than the buffer returns @ref fplNetworkResult_MessageTruncated, the buffer is full and the rest is lost.
+	- A datagram larger than the protocol allows returns @ref fplNetworkResult_MessageTooLarge.
+	- A datagram socket can be connected with @ref fplNetworkSocketConnect(), then @ref fplNetworkSocketSend() and @ref fplNetworkSocketReceive() talk to that one peer only.
+	- A datagram to a port nobody listens on is lost silently on every platform, no later receive reports it.
+
+	@section section_category_network_udp_broadcast Broadcasts
+
+	@code{.c}
+	fplNetworkSocketSetOption(&udpSocket, fplNetworkSocketOption_Broadcast, 1);
+	fplNetworkAddressIPv4 broadcastAddress = fplNetworkMakeAddressIPv4Broadcast();
+	fplNetworkEndpoint everyone = fplNetworkMakeEndpointIPv4(broadcastAddress, 7777);
+	size_t sentSize = 0;
+	fplNetworkSocketSendTo(&udpSocket, "who is there?", 13, &everyone, &sentSize);
+	@endcode
+
+	@note Without @ref fplNetworkSocketOption_Broadcast the system refuses a broadcast with @ref fplNetworkResult_AccessDenied. Broadcasts exist for IPv4 only.
+*/
+
+/*!
+	@page page_category_network_poll Polling Many Sockets
+	@tableofcontents
+
+	@ref fplNetworkPoll() waits until at least one of any number of sockets is ready, with a timeout. It works with blocking and non-blocking sockets alike and is what lets one thread serve many connections.<br>
+
+	@section section_category_network_poll_entries Poll entries
+
+	Every @ref fplNetworkPollEntry names one socket and the @ref fplNetworkPollFlags to wait for: @ref fplNetworkPollFlags_Read for data, a connection to accept or a closed peer, @ref fplNetworkPollFlags_Write for room in the send buffer or a finished connect.<br>
+	@ref fplNetworkPoll() writes the flags that occurred into @ref fplNetworkPollEntry.returnedFlags, which may also contain @ref fplNetworkPollFlags_Error, @ref fplNetworkPollFlags_HangUp (POSIX only) or @ref fplNetworkPollFlags_Invalid. An entry without a socket is skipped.<br>
+
+	@code{.c}
+	fplNetworkPollEntry entries[1 + MAX_CLIENTS];
+	entries[0].networkSocket = &listenSocket;
+	entries[0].requestedFlags = fplNetworkPollFlags_Read;
+	for (size_t clientIndex = 0; clientIndex < MAX_CLIENTS; ++clientIndex) {
+		entries[1 + clientIndex].networkSocket = clients[clientIndex].isConnected ? &clients[clientIndex].networkSocket : fpl_null;
+		entries[1 + clientIndex].requestedFlags = clients[clientIndex].hasPendingData ? (fplNetworkPollFlags_Read | fplNetworkPollFlags_Write) : fplNetworkPollFlags_Read;
+	}
+
+	size_t readyCount = 0;
+	fplNetworkResult pollResult = fplNetworkPoll(entries, fplArrayCount(entries), 250, &readyCount);
+	if (pollResult == fplNetworkResult_Success) {
+		if (entries[0].returnedFlags & fplNetworkPollFlags_Read) {
+			// Accept the new connection
+		}
+		// Receive from every client with fplNetworkPollFlags_Read, send to every client with fplNetworkPollFlags_Write
+	}
+	// fplNetworkResult_Timeout: nothing happened within 250 milliseconds
+	@endcode
+
+	@section section_category_network_poll_frameloop In a frame loop
+
+	A game or a window polls with a timeout of zero once per frame: the call only looks at the sockets and never waits, so the frame rate stays untouched and no thread is needed.<br>
+	The sockets are non-blocking then, and every receive is repeated until it returns @ref fplNetworkResult_WouldBlock.<br>
+
+	@note There is no upper limit for the number of entries. Win32 uses select() with sets of any size, POSIX uses poll().
+*/
+
+/*!
+	@page page_category_network_ping Ping
+	@tableofcontents
+
+	@ref fplNetworkPing() sends one ICMP echo request to an IPv4 or IPv6 address and waits for the reply.<br>
+
+	@code{.c}
+	fplNetworkAddressIPv4 loopback = fplNetworkMakeAddressIPv4Loopback();
+	fplNetworkEndpoint target = fplNetworkMakeEndpointIPv4(loopback, 0);
+	fplNetworkPingResult pingResult;
+	fplNetworkResult result = fplNetworkPing(&target, 0, 1000, &pingResult);
+	if (result == fplNetworkResult_Success) {
+		fplConsoleFormatOut("Reply after %llu us, ttl %u\n", (unsigned long long)pingResult.roundTripMicroseconds, (unsigned)pingResult.timeToLive);
+	}
+	@endcode
+
+	- The payload is 32 bytes by default and at most 65500 bytes, the time is measured by FPL around the request in microseconds.
+	- The time-to-live of the reply is zero when the platform does not report it, as Windows for IPv6.
+	- The call blocks until the reply arrives or the timeout expires.
+
+	@section section_category_network_ping_permissions Permissions
+
+	- Linux uses an unprivileged ICMP datagram socket. It needs the group of the process in the range of net.ipv4.ping_group_range, which is open on most desktop distributions, otherwise only root can ping.
+	- Windows uses IcmpSendEcho2() and Icmp6SendEcho2(), which work without administrator rights.
+	- BSD has no unprivileged ICMP sockets, a ping needs root there.
+
+	A ping the system does not allow returns @ref fplNetworkResult_AccessDenied.<br>
+*/
+
+/*!
+	@page page_category_network_qmp Example: QEMU Machine Protocol
+	@tableofcontents
+
+	The QEMU machine protocol (QMP) controls a running virtual machine: query its state, pause it, plug devices, quit it. QEMU offers it on a local socket or over TCP, e.g. with <b>-qmp unix:/tmp/qmp.sock,server=on,wait=off</b> or <b>-qmp tcp:127.0.0.1:4444,server=on,wait=off</b>.<br>
+	This example connects with retries while QEMU is still starting, reads the greeting, negotiates the capabilities and asks for the state of the machine.<br>
+
+	@section section_category_network_qmp_messages Messages
+
+	QMP messages are JSON objects without any other framing, QEMU ends them with "\r\n". The example splits the stream into objects by counting braces outside of strings, which is all a client needs to tell the messages apart:<br>
+	- The greeting has the key "QMP".
+	- A reply has "return" or "error".
+	- An event has "event" and can arrive at any time, also between a command and its reply.
+
+	@section section_category_network_qmp_code The code
+
+	@code{.c}
+	#define FPL_IMPLEMENTATION
+	#define FPL_NO_WINDOW
+	#define FPL_NO_VIDEO
+	#define FPL_NO_AUDIO
+	#include <final_platform_layer.h>
+
+	#include <string.h> // strstr
+
+	typedef struct QmpConnection {
+		fplNetworkSocket networkSocket;
+		char pending[4096];
+		size_t pendingSize;
+	} QmpConnection;
+
+	// Connects to the socket, retrying for a while because QEMU may still be starting
+	static bool QmpConnect(QmpConnection *qmp, const fplNetworkEndpoint *endpoint, const uint32_t retrySeconds) {
+		fplTimestamp startTime = fplTimestampQuery();
+		for (;;) {
+			// A socket whose connect has failed cannot connect again, every attempt gets a new one
+			fplNetworkSocketCreate(endpoint->family, fplNetworkSocketType_Stream, fplNetworkSocketFlags_None, &qmp->networkSocket);
+			if (fplNetworkSocketConnect(&qmp->networkSocket, endpoint) == fplNetworkResult_Success) {
+				fplNetworkSocketSetOption(&qmp->networkSocket, fplNetworkSocketOption_ReceiveTimeout, 5000);
+				return true;
+			}
+			fplNetworkSocketClose(&qmp->networkSocket);
+			fplTimestamp now = fplTimestampQuery();
+			if (fplTimestampElapsed(startTime, now) >= (double)retrySeconds) {
+				return false;
+			}
+			fplThreadSleep(250);
+		}
+	}
+
+	// Reads the next complete JSON object into the target, the bytes behind it stay for the next call
+	static bool QmpReadObject(QmpConnection *qmp, char *target, const size_t maxTargetSize) {
+		for (;;) {
+			int depth = 0;
+			bool inString = false;
+			bool isEscaped = false;
+			size_t objectStart = 0;
+			for (size_t index = 0; index < qmp->pendingSize; ++index) {
+				char c = qmp->pending[index];
+				if (inString) {
+					if (isEscaped) {
+						isEscaped = false;
+					} else if (c == '\\') {
+						isEscaped = true;
+					} else if (c == '"') {
+						inString = false;
+					}
+				} else if (c == '"') {
+					inString = true;
+				} else if (c == '{') {
+					if (depth++ == 0) {
+						objectStart = index;
+					}
+				} else if (c == '}' && --depth == 0) {
+					size_t objectSize = index + 1 - objectStart;
+					if (objectSize >= maxTargetSize) {
+						return false;
+					}
+					fplMemoryCopy(qmp->pending + objectStart, objectSize, target);
+					target[objectSize] = 0;
+					memmove(qmp->pending, qmp->pending + index + 1, qmp->pendingSize - index - 1);
+					qmp->pendingSize -= index + 1;
+					return true;
+				}
+			}
+			// No complete object yet, the stream delivers the rest in later receives
+			size_t receivedSize = 0;
+			size_t freeSize = sizeof(qmp->pending) - qmp->pendingSize;
+			if (freeSize == 0 || fplNetworkSocketReceive(&qmp->networkSocket, qmp->pending + qmp->pendingSize, freeSize, fplNetworkReceiveFlags_None, &receivedSize) != fplNetworkResult_Success) {
+				return false;
+			}
+			qmp->pendingSize += receivedSize;
+		}
+	}
+
+	static bool QmpSend(QmpConnection *qmp, const char *command) {
+		size_t length = fplGetStringLength(command);
+		size_t offset = 0;
+		while (offset < length) {
+			size_t sentSize = 0;
+			if (fplNetworkSocketSend(&qmp->networkSocket, command + offset, length - offset, &sentSize) != fplNetworkResult_Success) {
+				return false;
+			}
+			offset += sentSize;
+		}
+		return true;
+	}
+
+	// Sends a command and reads until its reply, events in between are printed
+	static bool QmpExecute(QmpConnection *qmp, const char *command, char *reply, const size_t maxReplySize) {
+		if (!QmpSend(qmp, command)) {
+			return false;
+		}
+		while (QmpReadObject(qmp, reply, maxReplySize)) {
+			if (strstr(reply, "\"event\"") != fpl_null) {
+				fplConsoleFormatOut("Event: %s\n", reply);
+				continue;
+			}
+			return true;
+		}
+		return false;
+	}
+
+	int main(int argc, char **argv) {
+		(void)argc;
+		(void)argv;
+		if (!fplPlatformInit(fplInitFlags_Console | fplInitFlags_Network, fpl_null)) {
+			return 1;
+		}
+		fplNetworkEndpoint endpoint;
+		fplNetworkMakeEndpointLocal("/tmp/qmp.sock", &endpoint);
+
+		QmpConnection qmp = fplZeroInit;
+		char message[4096];
+		if (QmpConnect(&qmp, &endpoint, 10) && QmpReadObject(&qmp, message, sizeof(message))) {
+			fplConsoleFormatOut("Greeting: %s\n", message);
+			// Nothing but qmp_capabilities is accepted before the negotiation
+			if (QmpExecute(&qmp, "{\"execute\": \"qmp_capabilities\"}\n", message, sizeof(message)) &&
+				QmpExecute(&qmp, "{\"execute\": \"query-status\"}\n", message, sizeof(message))) {
+				fplConsoleFormatOut("Status: %s\n", message);
+			}
+		}
+		fplNetworkSocketClose(&qmp.networkSocket);
+		fplPlatformRelease();
+		return 0;
+	}
+	@endcode
+
+	@note Over TCP the endpoint comes from @ref fplNetworkParseEndpoint() with "127.0.0.1:4444" instead, the rest stays the same.
+	@note After "quit", QEMU often ends the connection right after its SHUTDOWN event, before the reply has gone out. A client that sends "quit" should take a closed or reset connection as success.
+	@note The demos FPL_NetworkClient (option --qmp) and FPL_NetworkHost (option --mode qmp, an imitation of the QMP server) show the same in full.
+*/
+
+/*!
 	@page page_category_io_binaryfiles Using Binary Files
 	@tableofcontents
 
@@ -5298,6 +5838,7 @@
 			<td>FPL_NO_RUNTIME_LINKING</td>
 			<td>
 				Define this to disable runtime linking of libraries.<br>
+				The libraries have to be linked then, e.g. ws2_32 and iphlpapi for the network on Win32.
 			</td>
 			<td>Not set by default</td>
 		</tr>
@@ -5477,6 +6018,16 @@
 			<td>Input</td>
 			<td>FPL_NO_INPUT_LINUX_JOYSTICK</td>
 			<td>Define this to disable the /dev/input/jsX gamepad backend (Linux).</td>
+			<td>Not set by default</td>
+		</tr>
+
+		<tr>
+			<td>Network</td>
+			<td>FPL_NO_NETWORK</td>
+			<td>
+				Define this to disable the network subsystem entirely (sockets, polling, name resolution and ping).<br>
+				The pure helpers for byte order, addresses and endpoints stay available.
+			</td>
 			<td>Not set by default</td>
 		</tr>
 

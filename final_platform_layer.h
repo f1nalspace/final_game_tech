@@ -2203,6 +2203,10 @@ SOFTWARE.
 	- [Vulkan] The debug messenger message-type filter (GENERAL/VALIDATION/PERFORMANCE) is hardcoded to all types - fplVulkanSettings only exposes severity filtering, not message-type filtering
 	- [Vulkan] When FPL creates the Vulkan instance itself, fplVulkanSettings (appName/engineName/versions/apiVersion) are passed through without validation - invalid values surface later as a raw vkCreateInstance VkResult instead of an early FPL error
 	- [Window] The mouse grab, the relative mouse mode, the keyboard grab and the cursor warp work on the main window only, not on additional windows
+	- [Network] Local sockets need Windows 10 version 1803 or newer, and Windows supports local stream sockets only
+	- [Network] Windows XP has no dual-stack sockets, and waking a blocked receive with fplNetworkSocketShutdown() needs Windows Vista or newer
+	- [Network] A ping needs the group of the process in net.ipv4.ping_group_range on Linux, and root on BSD
+	- [Network] Name resolution and ping always block, there is no asynchronous variant
 
 	@section section_support_status_unsupported Not Supported
 
