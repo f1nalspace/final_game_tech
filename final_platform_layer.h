@@ -262,6 +262,7 @@ SOFTWARE.
 	- New: Added functions fplNetworkMakeAddressIPv4(), fplNetworkMakeAddressIPv4Any/Loopback/Broadcast(), fplNetworkParseAddressIPv4() and fplNetworkFormatAddressIPv4()
 	- New: Added functions fplNetworkMakeAddressIPv6(), fplNetworkMakeAddressIPv6Any/Loopback/MappedIPv4(), fplNetworkTryGetMappedIPv4(), fplNetworkParseAddressIPv6() and fplNetworkFormatAddressIPv6()
 	- New: Added functions fplNetworkMakeEndpointIPv4/IPv6/Local(), fplNetworkParseEndpoint(), fplNetworkFormatEndpoint() and fplNetworkIsEndpointEqual()
+	- New: [POSIX] Added sockets, polling, name resolution and ping: fplNetworkSocket*(), fplNetworkPoll(), fplNetworkResolve() and fplNetworkPing()
 
 	#### Threading
 	- Fixed: fplThreadWaitForOne waited on the native thread handle, which a thread closes/frees itself when it ends - the wait now runs on the thread state, like fplThreadWaitForAll/Any always did
