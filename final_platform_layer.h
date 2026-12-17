@@ -21800,12 +21800,10 @@ fpl_internal bool fpl__NetworkIsExpectedResult(const fplNetworkResult result) {
 	return(isExpected);
 }
 
-// Turns the native error of a failed system call into a result and logs it: expected results at trace level, the others at info level, never into the error store (fplGetLastError).
+// Logs the result of an operation: expected results at trace level, the others at info level, never into the error store (fplGetLastError).
 // The native error of the calling thread survives the logging, so fplNetworkGetLastNativeError() still reports it.
-fpl_internal fplNetworkResult fpl__NetworkHandleNativeFailure(const char *operationName) {
+fpl_internal void fpl__NetworkLogResult(const char *operationName, const fplNetworkResult result, const int32_t nativeError) {
 	FPL__UNUSED(operationName);
-	int32_t nativeError = fpl__NetworkGetNativeError();
-	fplNetworkResult result = fpl__NetworkMapNativeError(nativeError);
 	const char *resultName = fplNetworkGetResultName(result);
 	bool isExpected = fpl__NetworkIsExpectedResult(result);
 	if (isExpected) {
@@ -21814,7 +21812,84 @@ fpl_internal fplNetworkResult fpl__NetworkHandleNativeFailure(const char *operat
 		FPL_LOG_INFO(FPL__MODULE_NETWORK, "%s -> %s (native error %d)", operationName, resultName, (int)nativeError);
 	}
 	fpl__NetworkSetNativeError(nativeError);
+}
+
+// Turns the native error of a failed system call into a result and logs it
+fpl_internal fplNetworkResult fpl__NetworkHandleNativeFailure(const char *operationName) {
+	int32_t nativeError = fpl__NetworkGetNativeError();
+	fplNetworkResult result = fpl__NetworkMapNativeError(nativeError);
+	fpl__NetworkLogResult(operationName, result, nativeError);
 	return(result);
+}
+
+// Whether a socket is in blocking mode
+fpl_internal bool fpl__NetworkIsBlocking(const fplNetworkSocket *networkSocket) {
+	bool isNonBlocking = fplIsMaskSet(networkSocket->flags, fplNetworkSocketFlags_NonBlocking);
+	bool result = !isNonBlocking;
+	return(result);
+}
+
+// Like fpl__NetworkHandleNativeFailure for a call on a socket: a blocking socket can only run out of its send or receive timeout, so "would block" and "in progress" become a timeout there
+fpl_internal fplNetworkResult fpl__NetworkHandleSocketFailure(const fplNetworkSocket *networkSocket, const char *operationName) {
+	int32_t nativeError = fpl__NetworkGetNativeError();
+	fplNetworkResult result = fpl__NetworkMapNativeError(nativeError);
+	bool isBlocking = fpl__NetworkIsBlocking(networkSocket);
+	bool isPending = (result == fplNetworkResult_WouldBlock) || (result == fplNetworkResult_InProgress);
+	if (isBlocking && isPending) {
+		result = fplNetworkResult_Timeout;
+	}
+	fpl__NetworkLogResult(operationName, result, nativeError);
+	return(result);
+}
+
+// Returns fplNetworkResult_NotInitialized from the calling function when the network subsystem is not initialized, the warning is logged only, it is no error of the error store
+#define FPL__NetworkCheckInitialized() \
+	if (fpl__NetworkGetInitializedState() == fpl_null) { \
+		FPL_LOG_WARN(FPL__MODULE_NETWORK, "[%s] The network subsystem is not initialized, see fplInitFlags_Network", FPL_FUNCTION_NAME); \
+		return(fplNetworkResult_NotInitialized); \
+	}
+
+// Returns fplNetworkResult_InvalidArguments from the calling function when the socket is null or not valid, both are argument errors
+#define FPL__NetworkCheckSocket(networkSocket) \
+	FPL__CheckArgumentNull(networkSocket, fplNetworkResult_InvalidArguments); \
+	FPL__CheckArgumentInvalid(networkSocket, !(networkSocket)->isValid, fplNetworkResult_InvalidArguments)
+
+// Milliseconds per second for the timeouts
+#define FPL__NETWORK_MILLISECONDS_PER_SECOND 1000
+// Microseconds per second for the round trip time of a ping
+#define FPL__NETWORK_MICROSECONDS_PER_SECOND 1000000
+
+// The milliseconds left of a timeout that started at startTime, rounded up so a wait never ends before the timeout; FPL_TIMEOUT_INFINITE stays infinite
+fpl_internal fplTimeoutValue fpl__NetworkGetRemainingTimeout(const fplTimestamp startTime, const fplTimeoutValue timeout) {
+	if (timeout == FPL_TIMEOUT_INFINITE) {
+		return(timeout);
+	}
+	fplTimestamp currentTime = fplTimestampQuery();
+	fplSeconds elapsedSeconds = fplTimestampElapsed(startTime, currentTime);
+	double elapsedMilliseconds = elapsedSeconds * (double)FPL__NETWORK_MILLISECONDS_PER_SECOND;
+	double remainingMilliseconds = (double)timeout - elapsedMilliseconds;
+	if (remainingMilliseconds <= 0.0) {
+		return(0);
+	}
+	fplTimeoutValue result = (fplTimeoutValue)remainingMilliseconds;
+	if ((double)result < remainingMilliseconds) {
+		++result;
+	}
+	return(result);
+}
+
+// Payload size of a ping when none is given, and the largest payload every platform accepts (IcmpSendEcho2 has 65500)
+#define FPL__NETWORK_PING_DEFAULT_PAYLOAD_SIZE 32
+#define FPL__NETWORK_PING_MAX_PAYLOAD_SIZE 65500
+
+// Fills the payload of a ping with a repeating alphabet, like the ping tools do
+fpl_internal void fpl__NetworkFillPingPayload(uint8_t *payload, const size_t payloadSize) {
+	const char *alphabet = "abcdefghijklmnopqrstuvw";
+	size_t alphabetLength = fplGetStringLength(alphabet);
+	for (size_t byteIndex = 0; byteIndex < payloadSize; ++byteIndex) {
+		size_t alphabetIndex = byteIndex % alphabetLength;
+		payload[byteIndex] = (uint8_t)alphabet[alphabetIndex];
+	}
 }
 
 //
@@ -33506,6 +33581,1423 @@ fpl_internal bool fpl__NetworkInit(fpl__NetworkState *networkState) {
 fpl_internal void fpl__NetworkRelease(fpl__NetworkState *networkState) {
 	fplAssert(networkState != fpl_null);
 	fplClearStruct(networkState);
+}
+
+//
+// POSIX socket helpers
+//
+
+// Flags of every send: a closed connection returns EPIPE instead of raising SIGPIPE (Linux, FreeBSD); the other systems get SO_NOSIGPIPE on the socket
+#if defined(MSG_NOSIGNAL)
+#	define FPL__POSIX_NETWORK_SEND_FLAGS MSG_NOSIGNAL
+#else
+#	define FPL__POSIX_NETWORK_SEND_FLAGS 0
+#endif
+
+// A datagram socket that got an ICMP "port unreachable" reports ECONNREFUSED once on the next call (Linux, connected sockets only), Windows never does; such errors are skipped up to this many times per call
+#define FPL__POSIX_NETWORK_MAX_SKIPPED_PORT_UNREACHABLE 8
+
+// The poll entries that live on the stack, more entries use temporary memory
+#define FPL__POSIX_NETWORK_POLL_STACK_ENTRY_COUNT 64
+
+// Room for the address of every supported family
+typedef union fpl__PosixNetworkSockAddr {
+	struct sockaddr base;
+	struct sockaddr_in ipv4;
+	struct sockaddr_in6 ipv6;
+	struct sockaddr_un local;
+	struct sockaddr_storage storage;
+} fpl__PosixNetworkSockAddr;
+
+// Converts an endpoint into the address of the system, false for an unknown family or a path that does not fit sun_path
+fpl_internal bool fpl__NetworkEndpointToSockAddr(const fplNetworkEndpoint *endpoint, fpl__PosixNetworkSockAddr *outAddress, socklen_t *outAddressLength) {
+	fplClearStruct(outAddress);
+	switch (endpoint->family) {
+		case fplNetworkAddressFamily_IPv4:
+		{
+			struct sockaddr_in *address = &outAddress->ipv4;
+			address->sin_family = AF_INET;
+			address->sin_port = fplNetworkHostToNetU16(endpoint->port);
+			address->sin_addr.s_addr = endpoint->ipv4.value;
+#	if defined(SIN6_LEN)
+			address->sin_len = (uint8_t)sizeof(*address);
+#	endif
+			*outAddressLength = (socklen_t)sizeof(*address);
+			return(true);
+		}
+
+		case fplNetworkAddressFamily_IPv6:
+		{
+			struct sockaddr_in6 *address = &outAddress->ipv6;
+			address->sin6_family = AF_INET6;
+			address->sin6_port = fplNetworkHostToNetU16(endpoint->port);
+			fplMemoryCopy(endpoint->ipv6.bytes, sizeof(endpoint->ipv6.bytes), address->sin6_addr.s6_addr);
+			address->sin6_scope_id = endpoint->scopeId;
+#	if defined(SIN6_LEN)
+			address->sin6_len = (uint8_t)sizeof(*address);
+#	endif
+			*outAddressLength = (socklen_t)sizeof(*address);
+			return(true);
+		}
+
+		case fplNetworkAddressFamily_Local:
+		{
+			struct sockaddr_un *address = &outAddress->local;
+			size_t pathLength = fpl__NetworkGetLocalPathLength(endpoint);
+			size_t requiredPathSize = pathLength + 1;
+			if (pathLength == 0 || requiredPathSize > sizeof(address->sun_path)) {
+				return(false);
+			}
+			address->sun_family = AF_UNIX;
+			fplMemoryCopy(endpoint->localPath, requiredPathSize, address->sun_path);
+			size_t pathOffset = offsetof(struct sockaddr_un, sun_path);
+			size_t addressLength = pathOffset + requiredPathSize;
+#	if defined(SIN6_LEN)
+			address->sun_len = (uint8_t)addressLength;
+#	endif
+			*outAddressLength = (socklen_t)addressLength;
+			return(true);
+		}
+
+		default:
+			return(false);
+	}
+}
+
+// Converts an address of the system into an endpoint, false for an unknown family; unnamed and abstract local sockets get an empty path
+fpl_internal bool fpl__NetworkSockAddrToEndpoint(const fpl__PosixNetworkSockAddr *address, const socklen_t addressLength, fplNetworkEndpoint *outEndpoint) {
+	fplNetworkEndpoint endpoint = fplZeroInit;
+	switch (address->base.sa_family) {
+		case AF_INET:
+		{
+			endpoint.family = fplNetworkAddressFamily_IPv4;
+			endpoint.ipv4.value = address->ipv4.sin_addr.s_addr;
+			endpoint.port = fplNetworkNetToHostU16(address->ipv4.sin_port);
+		} break;
+
+		case AF_INET6:
+		{
+			endpoint.family = fplNetworkAddressFamily_IPv6;
+			fplMemoryCopy(address->ipv6.sin6_addr.s6_addr, sizeof(endpoint.ipv6.bytes), endpoint.ipv6.bytes);
+			endpoint.scopeId = address->ipv6.sin6_scope_id;
+			endpoint.port = fplNetworkNetToHostU16(address->ipv6.sin6_port);
+		} break;
+
+		case AF_UNIX:
+		{
+			endpoint.family = fplNetworkAddressFamily_Local;
+			size_t pathOffset = offsetof(struct sockaddr_un, sun_path);
+			size_t pathCapacity = ((size_t)addressLength > pathOffset) ? ((size_t)addressLength - pathOffset) : 0;
+			pathCapacity = fplMin(pathCapacity, sizeof(address->local.sun_path));
+			pathCapacity = fplMin(pathCapacity, (size_t)(FPL_NETWORK_LOCAL_PATH_MAX_LENGTH - 1));
+			size_t pathLength = 0;
+			while (pathLength < pathCapacity && address->local.sun_path[pathLength] != 0) {
+				endpoint.localPath[pathLength] = address->local.sun_path[pathLength];
+				++pathLength;
+			}
+		} break;
+
+		default:
+			return(false);
+	}
+	*outEndpoint = endpoint;
+	return(true);
+}
+
+// Copies an address the system has allocated (getaddrinfo) into the union, so only its own size is ever read
+fpl_internal void fpl__PosixNetworkCopySockAddr(const struct sockaddr *source, const socklen_t sourceLength, fpl__PosixNetworkSockAddr *outAddress) {
+	fplClearStruct(outAddress);
+	size_t copySize = fplMin((size_t)sourceLength, sizeof(*outAddress));
+	if (copySize > 0) {
+		fplMemoryCopy(source, copySize, outAddress);
+	}
+}
+
+// The endpoint of a socket the system has reported, a local socket without address gets a local endpoint with an empty path
+fpl_internal void fpl__PosixNetworkGetReportedEndpoint(const fplNetworkSocket *networkSocket, const fpl__PosixNetworkSockAddr *address, const socklen_t addressLength, fplNetworkEndpoint *outEndpoint) {
+	bool isConverted = fpl__NetworkSockAddrToEndpoint(address, addressLength, outEndpoint);
+	if (!isConverted) {
+		fplClearStruct(outEndpoint);
+		if (networkSocket->family == fplNetworkAddressFamily_Local) {
+			outEndpoint->family = fplNetworkAddressFamily_Local;
+		}
+	}
+}
+
+// Closes a file descriptor without changing errno, for cleaning up after a failure
+fpl_internal void fpl__PosixNetworkCloseKeepingError(const int fileDescriptor) {
+	int savedError = errno;
+	close(fileDescriptor);
+	errno = savedError;
+}
+
+// Sets FD_CLOEXEC, so no child process inherits the descriptor
+fpl_internal bool fpl__PosixNetworkSetCloseOnExec(const int fileDescriptor) {
+	int currentFlags = fcntl(fileDescriptor, F_GETFD, 0);
+	if (currentFlags < 0) {
+		return(false);
+	}
+	int setResult = fcntl(fileDescriptor, F_SETFD, currentFlags | FD_CLOEXEC);
+	bool result = (setResult == 0);
+	return(result);
+}
+
+// Switches O_NONBLOCK on or off
+fpl_internal bool fpl__PosixNetworkSetNonBlocking(const int fileDescriptor, const bool nonBlocking) {
+	int currentFlags = fcntl(fileDescriptor, F_GETFL, 0);
+	if (currentFlags < 0) {
+		return(false);
+	}
+	int newFlags = nonBlocking ? (currentFlags | O_NONBLOCK) : (currentFlags & ~O_NONBLOCK);
+	if (newFlags == currentFlags) {
+		return(true);
+	}
+	int setResult = fcntl(fileDescriptor, F_SETFL, newFlags);
+	bool result = (setResult == 0);
+	return(result);
+}
+
+// Sets an integer socket option
+fpl_internal bool fpl__PosixNetworkSetIntOption(const int fileDescriptor, const int level, const int name, const int value) {
+	int setResult = setsockopt(fileDescriptor, level, name, &value, (socklen_t)sizeof(value));
+	bool result = (setResult == 0);
+	return(result);
+}
+
+// Prepares a new descriptor the system did not set up atomically: close-on-exec, the blocking mode and no SIGPIPE where MSG_NOSIGNAL is missing
+fpl_internal bool fpl__PosixNetworkPrepareDescriptor(const int fileDescriptor, const bool setCloseOnExec, const bool setBlockingMode, const bool nonBlocking) {
+	if (setCloseOnExec) {
+		bool isCloseOnExecSet = fpl__PosixNetworkSetCloseOnExec(fileDescriptor);
+		if (!isCloseOnExecSet) {
+			return(false);
+		}
+	}
+	if (setBlockingMode) {
+		bool isModeSet = fpl__PosixNetworkSetNonBlocking(fileDescriptor, nonBlocking);
+		if (!isModeSet) {
+			return(false);
+		}
+	}
+#	if defined(SO_NOSIGPIPE)
+	bool isNoSigPipeSet = fpl__PosixNetworkSetIntOption(fileDescriptor, SOL_SOCKET, SO_NOSIGPIPE, 1);
+	if (!isNoSigPipeSet) {
+		return(false);
+	}
+#	endif
+	return(true);
+}
+
+// The poll timeout of the system for a timeout in milliseconds: -1 waits without limit
+fpl_internal int fpl__PosixNetworkGetPollTimeout(const fplTimeoutValue timeout) {
+	if (timeout == FPL_TIMEOUT_INFINITE) {
+		return(-1);
+	}
+	fplTimeoutValue clampedTimeout = fplMin(timeout, (fplTimeoutValue)INT32_MAX);
+	int result = (int)clampedTimeout;
+	return(result);
+}
+
+// Waits for a connect that a signal has interrupted, it goes on in the background; returns 0 on success, -1 with errno otherwise
+fpl_internal int fpl__PosixNetworkWaitForConnect(const int fileDescriptor) {
+	struct pollfd pollEntry = fplZeroInit;
+	pollEntry.fd = fileDescriptor;
+	pollEntry.events = POLLOUT;
+	int pollResult = 0;
+	do {
+		pollResult = poll(&pollEntry, 1, -1);
+	} while (pollResult < 0 && errno == EINTR);
+	if (pollResult < 0) {
+		return(-1);
+	}
+	int socketError = 0;
+	socklen_t socketErrorSize = (socklen_t)sizeof(socketError);
+	int getResult = getsockopt(fileDescriptor, SOL_SOCKET, SO_ERROR, &socketError, &socketErrorSize);
+	if (getResult != 0) {
+		return(-1);
+	}
+	if (socketError != 0) {
+		errno = socketError;
+		return(-1);
+	}
+	return(0);
+}
+
+// Whether an error of a datagram socket is an ICMP "port unreachable" of an earlier send, which FPL never reports (see FPL__POSIX_NETWORK_MAX_SKIPPED_PORT_UNREACHABLE)
+fpl_internal bool fpl__PosixNetworkIsSkippedDatagramError(const fplNetworkSocket *networkSocket, const int nativeError, const uint32_t skippedCount) {
+	bool isDatagram = (networkSocket->type == fplNetworkSocketType_Datagram);
+	bool isPortUnreachable = (nativeError == ECONNREFUSED);
+	bool hasSkipsLeft = (skippedCount < FPL__POSIX_NETWORK_MAX_SKIPPED_PORT_UNREACHABLE);
+	bool result = isDatagram && isPortUnreachable && hasSkipsLeft;
+	return(result);
+}
+
+// Receives one datagram with recvmsg, which reports a truncated datagram on every system (MSG_TRUNC in msg_flags)
+fpl_internal fplNetworkResult fpl__PosixNetworkReceiveDatagram(const fplNetworkSocket *networkSocket, void *buffer, const size_t maxBufferSize, const int receiveFlags, fplNetworkEndpoint *outRemoteEndpoint, size_t *outReceivedSize) {
+	int fileDescriptor = networkSocket->internalHandle.posixSocket;
+	fpl__PosixNetworkSockAddr remoteAddress;
+	struct iovec bufferVector = fplZeroInit;
+	bufferVector.iov_base = buffer;
+	bufferVector.iov_len = maxBufferSize;
+	struct msghdr message;
+	ssize_t receivedSize = -1;
+	uint32_t skippedCount = 0;
+	for (;;) {
+		fplClearStruct(&remoteAddress);
+		fplClearStruct(&message);
+		message.msg_name = &remoteAddress;
+		message.msg_namelen = (socklen_t)sizeof(remoteAddress);
+		message.msg_iov = &bufferVector;
+		message.msg_iovlen = 1;
+		receivedSize = recvmsg(fileDescriptor, &message, receiveFlags);
+		if (receivedSize >= 0) {
+			break;
+		}
+		int nativeError = errno;
+		if (nativeError == EINTR) {
+			continue;
+		}
+		bool isSkipped = fpl__PosixNetworkIsSkippedDatagramError(networkSocket, nativeError, skippedCount);
+		if (!isSkipped) {
+			break;
+		}
+		++skippedCount;
+	}
+	if (receivedSize < 0) {
+		fplNetworkResult result = fpl__NetworkHandleSocketFailure(networkSocket, "recvmsg");
+		return(result);
+	}
+	size_t receivedByteCount = fplMin((size_t)receivedSize, maxBufferSize);
+	*outReceivedSize = receivedByteCount;
+	if (outRemoteEndpoint != fpl_null) {
+		fpl__PosixNetworkGetReportedEndpoint(networkSocket, &remoteAddress, message.msg_namelen, outRemoteEndpoint);
+	}
+	bool isTruncated = (message.msg_flags & MSG_TRUNC) != 0;
+	if (isTruncated) {
+		fpl__NetworkLogResult("recvmsg", fplNetworkResult_MessageTruncated, 0);
+		return(fplNetworkResult_MessageTruncated);
+	}
+	return(fplNetworkResult_Success);
+}
+
+// Maps an error of getaddrinfo (EAI_*)
+fpl_internal fplNetworkResult fpl__PosixNetworkMapResolveError(const int resolveError) {
+	switch (resolveError) {
+		case EAI_NONAME:
+		case EAI_FAIL:
+#	if defined(EAI_NODATA) && (EAI_NODATA != EAI_NONAME)
+		case EAI_NODATA:
+#	endif
+#	if defined(EAI_ADDRFAMILY)
+		case EAI_ADDRFAMILY:
+#	endif
+			return(fplNetworkResult_HostNotFound);
+		case EAI_AGAIN:
+			return(fplNetworkResult_Timeout);
+		case EAI_FAMILY:
+			return(fplNetworkResult_NotSupported);
+		case EAI_MEMORY:
+			return(fplNetworkResult_OutOfResources);
+		case EAI_BADFLAGS:
+		case EAI_SERVICE:
+		case EAI_SOCKTYPE:
+			return(fplNetworkResult_InvalidArguments);
+		case EAI_SYSTEM:
+		{
+			int nativeError = errno;
+			fplNetworkResult result = fpl__NetworkMapNativeError(nativeError);
+			return(result);
+		}
+		default:
+			return(fplNetworkResult_Unknown);
+	}
+}
+
+//
+// POSIX resolve
+//
+fpl_platform_api fplNetworkResult fplNetworkResolve(const char *hostName, const uint16_t port, const fplNetworkResolveHints *hints, fplNetworkEndpoint *outEndpoints, const size_t maxEndpointCount, size_t *outEndpointCount) {
+	FPL__NetworkCheckInitialized();
+	FPL__CheckArgumentNull(outEndpointCount, fplNetworkResult_InvalidArguments);
+	*outEndpointCount = 0;
+	fplNetworkAddressFamily family = fplNetworkAddressFamily_None;
+	fplNetworkResolveFlags flags = fplNetworkResolveFlags_None;
+	if (hints != fpl_null) {
+		family = hints->family;
+		flags = hints->flags;
+	}
+	bool isValidFamily = (family == fplNetworkAddressFamily_None) || (family == fplNetworkAddressFamily_IPv4) || (family == fplNetworkAddressFamily_IPv6);
+	FPL__CheckArgumentInvalid(hints, !isValidFamily, fplNetworkResult_InvalidArguments);
+
+	struct addrinfo addressHints = fplZeroInit;
+	addressHints.ai_family = AF_UNSPEC;
+	if (family == fplNetworkAddressFamily_IPv4) {
+		addressHints.ai_family = AF_INET;
+	} else if (family == fplNetworkAddressFamily_IPv6) {
+		addressHints.ai_family = AF_INET6;
+	}
+	// One socket type only, otherwise every address comes once per type
+	addressHints.ai_socktype = SOCK_STREAM;
+#	if defined(AI_NUMERICSERV)
+	addressHints.ai_flags |= AI_NUMERICSERV;
+#	endif
+	if (fplIsMaskSet(flags, fplNetworkResolveFlags_NumericOnly)) {
+		addressHints.ai_flags |= AI_NUMERICHOST;
+	}
+	if (fplIsMaskSet(flags, fplNetworkResolveFlags_Passive)) {
+		addressHints.ai_flags |= AI_PASSIVE;
+	}
+	if (fplIsMaskSet(flags, fplNetworkResolveFlags_ConfiguredOnly)) {
+		addressHints.ai_flags |= AI_ADDRCONFIG;
+	}
+
+	// The port goes in as numeric service, so a null host name gives the loopback or wildcard address
+	char serviceText[FPL__NETWORK_MAX_NUMBER_DIGITS + 1];
+	size_t serviceLength = fpl__NetworkWriteNumber(port, FPL__NETWORK_DECIMAL_BASE, serviceText);
+	serviceText[serviceLength] = 0;
+
+	const char *hostNameText = (hostName != fpl_null) ? hostName : "";
+	FPL__UNUSED(hostNameText);
+	struct addrinfo *addressList = fpl_null;
+	int resolveResult = getaddrinfo(hostName, serviceText, &addressHints, &addressList);
+	if (resolveResult != 0) {
+		// getaddrinfo sets errno for EAI_SYSTEM only, a stale errno must not look like the cause
+		if (resolveResult != EAI_SYSTEM) {
+			errno = 0;
+		}
+		int32_t nativeError = fpl__NetworkGetNativeError();
+		fplNetworkResult result = fpl__PosixNetworkMapResolveError(resolveResult);
+		const char *resolveErrorText = gai_strerror(resolveResult);
+		FPL__UNUSED(resolveErrorText);
+		FPL_LOG_INFO(FPL__MODULE_NETWORK, "getaddrinfo('%s') failed with %d: %s", hostNameText, resolveResult, resolveErrorText);
+		fpl__NetworkLogResult("getaddrinfo", result, nativeError);
+		return(result);
+	}
+
+	size_t endpointCount = 0;
+	for (const struct addrinfo *current = addressList; current != fpl_null; current = current->ai_next) {
+		fpl__PosixNetworkSockAddr currentAddress;
+		fpl__PosixNetworkCopySockAddr(current->ai_addr, current->ai_addrlen, &currentAddress);
+		fplNetworkEndpoint endpoint = fplZeroInit;
+		bool isConverted = fpl__NetworkSockAddrToEndpoint(&currentAddress, current->ai_addrlen, &endpoint);
+		bool isIPAddress = (endpoint.family == fplNetworkAddressFamily_IPv4) || (endpoint.family == fplNetworkAddressFamily_IPv6);
+		if (!isConverted || !isIPAddress) {
+			continue;
+		}
+		endpoint.port = port;
+
+		// Duplicates are found by comparing with the earlier list entries, the output array may be too small to hold them
+		bool isDuplicate = false;
+		for (const struct addrinfo *previous = addressList; previous != current; previous = previous->ai_next) {
+			fpl__PosixNetworkSockAddr previousAddress;
+			fpl__PosixNetworkCopySockAddr(previous->ai_addr, previous->ai_addrlen, &previousAddress);
+			fplNetworkEndpoint previousEndpoint = fplZeroInit;
+			bool isPreviousConverted = fpl__NetworkSockAddrToEndpoint(&previousAddress, previous->ai_addrlen, &previousEndpoint);
+			if (!isPreviousConverted) {
+				continue;
+			}
+			previousEndpoint.port = port;
+			bool isEqual = fplNetworkIsEndpointEqual(&previousEndpoint, &endpoint);
+			if (isEqual) {
+				isDuplicate = true;
+				break;
+			}
+		}
+		if (isDuplicate) {
+			continue;
+		}
+		if (outEndpoints != fpl_null && endpointCount < maxEndpointCount) {
+			outEndpoints[endpointCount] = endpoint;
+		}
+		++endpointCount;
+	}
+	freeaddrinfo(addressList);
+
+	*outEndpointCount = endpointCount;
+	if (endpointCount == 0) {
+		fpl__NetworkLogResult("getaddrinfo", fplNetworkResult_HostNotFound, 0);
+		return(fplNetworkResult_HostNotFound);
+	}
+	return(fplNetworkResult_Success);
+}
+
+//
+// POSIX sockets
+//
+fpl_platform_api fplNetworkResult fplNetworkSocketCreate(const fplNetworkAddressFamily family, const fplNetworkSocketType type, const fplNetworkSocketFlags flags, fplNetworkSocket *outSocket) {
+	FPL__NetworkCheckInitialized();
+	FPL__CheckArgumentNull(outSocket, fplNetworkResult_InvalidArguments);
+	int nativeFamily = -1;
+	if (family == fplNetworkAddressFamily_IPv4) {
+		nativeFamily = AF_INET;
+	} else if (family == fplNetworkAddressFamily_IPv6) {
+		nativeFamily = AF_INET6;
+	} else if (family == fplNetworkAddressFamily_Local) {
+		nativeFamily = AF_UNIX;
+	}
+	FPL__CheckArgumentInvalid(family, nativeFamily < 0, fplNetworkResult_InvalidArguments);
+	int nativeType = -1;
+	if (type == fplNetworkSocketType_Stream) {
+		nativeType = SOCK_STREAM;
+	} else if (type == fplNetworkSocketType_Datagram) {
+		nativeType = SOCK_DGRAM;
+	}
+	FPL__CheckArgumentInvalid(type, nativeType < 0, fplNetworkResult_InvalidArguments);
+	fplClearStruct(outSocket);
+
+	bool isNonBlocking = fplIsMaskSet(flags, fplNetworkSocketFlags_NonBlocking);
+	int typeFlags = 0;
+	bool setCloseOnExec = true;
+	bool setBlockingMode = isNonBlocking;
+#	if defined(SOCK_CLOEXEC)
+	typeFlags |= SOCK_CLOEXEC;
+	setCloseOnExec = false;
+#	endif
+#	if defined(SOCK_NONBLOCK)
+	if (isNonBlocking) {
+		typeFlags |= SOCK_NONBLOCK;
+		setBlockingMode = false;
+	}
+#	endif
+	int fileDescriptor = socket(nativeFamily, nativeType | typeFlags, 0);
+	if (fileDescriptor < 0) {
+		fplNetworkResult result = fpl__NetworkHandleNativeFailure("socket");
+		return(result);
+	}
+
+	bool isPrepared = fpl__PosixNetworkPrepareDescriptor(fileDescriptor, setCloseOnExec, setBlockingMode, isNonBlocking);
+	bool isIPFamily = (family == fplNetworkAddressFamily_IPv4) || (family == fplNetworkAddressFamily_IPv6);
+	if (isPrepared && isIPFamily && fplIsMaskSet(flags, fplNetworkSocketFlags_ReuseAddress)) {
+		isPrepared = fpl__PosixNetworkSetIntOption(fileDescriptor, SOL_SOCKET, SO_REUSEADDR, 1);
+	}
+	if (isPrepared && family == fplNetworkAddressFamily_IPv6) {
+		// The default of IPV6_V6ONLY depends on the system and on sysctl, so it is always set explicitly
+		bool isDualStack = fplIsMaskSet(flags, fplNetworkSocketFlags_DualStack);
+		int v6OnlyValue = isDualStack ? 0 : 1;
+		isPrepared = fpl__PosixNetworkSetIntOption(fileDescriptor, IPPROTO_IPV6, IPV6_V6ONLY, v6OnlyValue);
+	}
+	if (!isPrepared) {
+		fplNetworkResult result = fpl__NetworkHandleNativeFailure("setsockopt");
+		fpl__PosixNetworkCloseKeepingError(fileDescriptor);
+		return(result);
+	}
+
+	outSocket->internalHandle.posixSocket = fileDescriptor;
+	outSocket->family = family;
+	outSocket->type = type;
+	outSocket->flags = flags;
+	outSocket->isValid = true;
+	return(fplNetworkResult_Success);
+}
+
+fpl_platform_api void fplNetworkSocketClose(fplNetworkSocket *networkSocket) {
+	FPL__CheckArgumentNullNoRet(networkSocket);
+	if (!networkSocket->isValid) {
+		return;
+	}
+	// The descriptor is released even when close reports EINTR, so close is never repeated
+	close(networkSocket->internalHandle.posixSocket);
+	fplClearStruct(networkSocket);
+}
+
+fpl_platform_api fplNetworkResult fplNetworkSocketSetBlocking(fplNetworkSocket *networkSocket, const bool blocking) {
+	FPL__NetworkCheckInitialized();
+	FPL__NetworkCheckSocket(networkSocket);
+	bool isModeSet = fpl__PosixNetworkSetNonBlocking(networkSocket->internalHandle.posixSocket, !blocking);
+	if (!isModeSet) {
+		fplNetworkResult result = fpl__NetworkHandleNativeFailure("fcntl");
+		return(result);
+	}
+	if (blocking) {
+		networkSocket->flags = (fplNetworkSocketFlags)(networkSocket->flags & ~fplNetworkSocketFlags_NonBlocking);
+	} else {
+		networkSocket->flags = (fplNetworkSocketFlags)(networkSocket->flags | fplNetworkSocketFlags_NonBlocking);
+	}
+	return(fplNetworkResult_Success);
+}
+
+fpl_platform_api fplNetworkResult fplNetworkSocketBind(const fplNetworkSocket *networkSocket, const fplNetworkEndpoint *localEndpoint) {
+	FPL__NetworkCheckInitialized();
+	FPL__NetworkCheckSocket(networkSocket);
+	FPL__CheckArgumentNull(localEndpoint, fplNetworkResult_InvalidArguments);
+	FPL__CheckArgumentInvalid(localEndpoint, localEndpoint->family != networkSocket->family, fplNetworkResult_InvalidArguments);
+	fpl__PosixNetworkSockAddr localAddress;
+	socklen_t localAddressLength = 0;
+	bool isConverted = fpl__NetworkEndpointToSockAddr(localEndpoint, &localAddress, &localAddressLength);
+	FPL__CheckArgumentInvalid(localEndpoint, !isConverted, fplNetworkResult_InvalidArguments);
+	int bindResult = bind(networkSocket->internalHandle.posixSocket, &localAddress.base, localAddressLength);
+	if (bindResult != 0) {
+		fplNetworkResult result = fpl__NetworkHandleNativeFailure("bind");
+		return(result);
+	}
+	return(fplNetworkResult_Success);
+}
+
+// The level and name of an option for the family and type of a socket, false when the option does not apply to it
+fpl_internal bool fpl__PosixNetworkGetOptionName(const fplNetworkSocket *networkSocket, const fplNetworkSocketOption option, int *outLevel, int *outName) {
+	bool isIPv4 = (networkSocket->family == fplNetworkAddressFamily_IPv4);
+	bool isIPv6 = (networkSocket->family == fplNetworkAddressFamily_IPv6);
+	bool isIPFamily = isIPv4 || isIPv6;
+	bool isStream = (networkSocket->type == fplNetworkSocketType_Stream);
+	bool isDatagram = (networkSocket->type == fplNetworkSocketType_Datagram);
+	*outLevel = SOL_SOCKET;
+	switch (option) {
+		case fplNetworkSocketOption_ReceiveTimeout:
+			*outName = SO_RCVTIMEO;
+			return(true);
+		case fplNetworkSocketOption_SendTimeout:
+			*outName = SO_SNDTIMEO;
+			return(true);
+		case fplNetworkSocketOption_ReceiveBufferSize:
+			*outName = SO_RCVBUF;
+			return(true);
+		case fplNetworkSocketOption_SendBufferSize:
+			*outName = SO_SNDBUF;
+			return(true);
+		case fplNetworkSocketOption_NoDelay:
+			*outLevel = IPPROTO_TCP;
+			*outName = TCP_NODELAY;
+			return(isIPFamily && isStream);
+		case fplNetworkSocketOption_KeepAlive:
+			*outName = SO_KEEPALIVE;
+			return(isIPFamily && isStream);
+		case fplNetworkSocketOption_Broadcast:
+			*outName = SO_BROADCAST;
+			return(isIPv4 && isDatagram);
+		case fplNetworkSocketOption_Linger:
+			*outName = SO_LINGER;
+			return(isIPFamily && isStream);
+		case fplNetworkSocketOption_TimeToLive:
+			*outLevel = isIPv6 ? IPPROTO_IPV6 : IPPROTO_IP;
+			*outName = isIPv6 ? IPV6_UNICAST_HOPS : IP_TTL;
+			return(isIPFamily);
+		default:
+			return(false);
+	}
+}
+
+// Whether a value fits an option, everything else is an argument error
+fpl_internal bool fpl__NetworkIsValidOptionValue(const fplNetworkSocketOption option, const int32_t value) {
+	const int32_t maxTimeToLive = UINT8_MAX;
+	const int32_t defaultLinger = -1;
+	switch (option) {
+		case fplNetworkSocketOption_ReceiveTimeout:
+		case fplNetworkSocketOption_SendTimeout:
+			return(value >= 0);
+		case fplNetworkSocketOption_ReceiveBufferSize:
+		case fplNetworkSocketOption_SendBufferSize:
+			return(value > 0);
+		case fplNetworkSocketOption_Linger:
+			return(value >= defaultLinger);
+		case fplNetworkSocketOption_TimeToLive:
+			return(value >= 1 && value <= maxTimeToLive);
+		default:
+			return(true);
+	}
+}
+
+fpl_platform_api fplNetworkResult fplNetworkSocketSetOption(const fplNetworkSocket *networkSocket, const fplNetworkSocketOption option, const int32_t value) {
+	FPL__NetworkCheckInitialized();
+	FPL__NetworkCheckSocket(networkSocket);
+	bool isKnownOption = (option > fplNetworkSocketOption_None) && (option <= fplNetworkSocketOption_TimeToLive);
+	FPL__CheckArgumentInvalid(option, !isKnownOption, fplNetworkResult_InvalidArguments);
+	bool isValidValue = fpl__NetworkIsValidOptionValue(option, value);
+	FPL__CheckArgumentInvalid(value, !isValidValue, fplNetworkResult_InvalidArguments);
+	int optionLevel = 0;
+	int optionName = 0;
+	bool isApplicable = fpl__PosixNetworkGetOptionName(networkSocket, option, &optionLevel, &optionName);
+	if (!isApplicable) {
+		fpl__NetworkLogResult("setsockopt", fplNetworkResult_NotSupported, 0);
+		return(fplNetworkResult_NotSupported);
+	}
+	int fileDescriptor = networkSocket->internalHandle.posixSocket;
+	int setResult = 0;
+	switch (option) {
+		case fplNetworkSocketOption_ReceiveTimeout:
+		case fplNetworkSocketOption_SendTimeout:
+		{
+			const int32_t microsecondsPerMillisecond = FPL__NETWORK_MICROSECONDS_PER_SECOND / FPL__NETWORK_MILLISECONDS_PER_SECOND;
+			struct timeval timeoutValue = fplZeroInit;
+			timeoutValue.tv_sec = (time_t)(value / FPL__NETWORK_MILLISECONDS_PER_SECOND);
+			timeoutValue.tv_usec = (suseconds_t)((value % FPL__NETWORK_MILLISECONDS_PER_SECOND) * microsecondsPerMillisecond);
+			setResult = setsockopt(fileDescriptor, optionLevel, optionName, &timeoutValue, (socklen_t)sizeof(timeoutValue));
+		} break;
+
+		case fplNetworkSocketOption_Linger:
+		{
+			struct linger lingerValue = fplZeroInit;
+			lingerValue.l_onoff = (value >= 0) ? 1 : 0;
+			lingerValue.l_linger = (value >= 0) ? (int)value : 0;
+			setResult = setsockopt(fileDescriptor, optionLevel, optionName, &lingerValue, (socklen_t)sizeof(lingerValue));
+		} break;
+
+		case fplNetworkSocketOption_NoDelay:
+		case fplNetworkSocketOption_KeepAlive:
+		case fplNetworkSocketOption_Broadcast:
+		{
+			int switchValue = (value != 0) ? 1 : 0;
+			setResult = setsockopt(fileDescriptor, optionLevel, optionName, &switchValue, (socklen_t)sizeof(switchValue));
+		} break;
+
+		default:
+		{
+			int intValue = (int)value;
+			setResult = setsockopt(fileDescriptor, optionLevel, optionName, &intValue, (socklen_t)sizeof(intValue));
+		} break;
+	}
+	if (setResult != 0) {
+		fplNetworkResult result = fpl__NetworkHandleNativeFailure("setsockopt");
+		return(result);
+	}
+	return(fplNetworkResult_Success);
+}
+
+fpl_platform_api fplNetworkResult fplNetworkSocketGetOption(const fplNetworkSocket *networkSocket, const fplNetworkSocketOption option, int32_t *outValue) {
+	FPL__NetworkCheckInitialized();
+	FPL__NetworkCheckSocket(networkSocket);
+	FPL__CheckArgumentNull(outValue, fplNetworkResult_InvalidArguments);
+	bool isKnownOption = (option > fplNetworkSocketOption_None) && (option <= fplNetworkSocketOption_TimeToLive);
+	FPL__CheckArgumentInvalid(option, !isKnownOption, fplNetworkResult_InvalidArguments);
+	*outValue = 0;
+	int optionLevel = 0;
+	int optionName = 0;
+	bool isApplicable = fpl__PosixNetworkGetOptionName(networkSocket, option, &optionLevel, &optionName);
+	if (!isApplicable) {
+		fpl__NetworkLogResult("getsockopt", fplNetworkResult_NotSupported, 0);
+		return(fplNetworkResult_NotSupported);
+	}
+	int fileDescriptor = networkSocket->internalHandle.posixSocket;
+	int getResult = 0;
+	int64_t optionValue = 0;
+	switch (option) {
+		case fplNetworkSocketOption_ReceiveTimeout:
+		case fplNetworkSocketOption_SendTimeout:
+		{
+			const int64_t microsecondsPerMillisecond = FPL__NETWORK_MICROSECONDS_PER_SECOND / FPL__NETWORK_MILLISECONDS_PER_SECOND;
+			struct timeval timeoutValue = fplZeroInit;
+			socklen_t timeoutSize = (socklen_t)sizeof(timeoutValue);
+			getResult = getsockopt(fileDescriptor, optionLevel, optionName, &timeoutValue, &timeoutSize);
+			int64_t secondsInMilliseconds = (int64_t)timeoutValue.tv_sec * FPL__NETWORK_MILLISECONDS_PER_SECOND;
+			int64_t microsecondsInMilliseconds = (int64_t)timeoutValue.tv_usec / microsecondsPerMillisecond;
+			optionValue = secondsInMilliseconds + microsecondsInMilliseconds;
+		} break;
+
+		case fplNetworkSocketOption_Linger:
+		{
+			const int64_t defaultLinger = -1;
+			struct linger lingerValue = fplZeroInit;
+			socklen_t lingerSize = (socklen_t)sizeof(lingerValue);
+			getResult = getsockopt(fileDescriptor, optionLevel, optionName, &lingerValue, &lingerSize);
+			optionValue = (lingerValue.l_onoff != 0) ? (int64_t)lingerValue.l_linger : defaultLinger;
+		} break;
+
+		default:
+		{
+			int intValue = 0;
+			socklen_t intSize = (socklen_t)sizeof(intValue);
+			getResult = getsockopt(fileDescriptor, optionLevel, optionName, &intValue, &intSize);
+			optionValue = intValue;
+			bool isSwitch = (option == fplNetworkSocketOption_NoDelay) || (option == fplNetworkSocketOption_KeepAlive) || (option == fplNetworkSocketOption_Broadcast);
+			if (isSwitch) {
+				optionValue = (intValue != 0) ? 1 : 0;
+			}
+#	if defined(FPL_PLATFORM_LINUX)
+			// Linux reserves and reports twice the buffer size that was set (Decision: every platform reads back the set value)
+			bool isBufferSize = (option == fplNetworkSocketOption_ReceiveBufferSize) || (option == fplNetworkSocketOption_SendBufferSize);
+			if (isBufferSize) {
+				const int64_t linuxBufferFactor = 2;
+				optionValue = intValue / linuxBufferFactor;
+			}
+#	endif
+		} break;
+	}
+	if (getResult != 0) {
+		fplNetworkResult result = fpl__NetworkHandleNativeFailure("getsockopt");
+		return(result);
+	}
+	*outValue = (int32_t)fplMin(optionValue, (int64_t)INT32_MAX);
+	return(fplNetworkResult_Success);
+}
+
+fpl_platform_api fplNetworkResult fplNetworkSocketGetLocalEndpoint(const fplNetworkSocket *networkSocket, fplNetworkEndpoint *outEndpoint) {
+	FPL__NetworkCheckInitialized();
+	FPL__NetworkCheckSocket(networkSocket);
+	FPL__CheckArgumentNull(outEndpoint, fplNetworkResult_InvalidArguments);
+	fplClearStruct(outEndpoint);
+	fpl__PosixNetworkSockAddr localAddress;
+	fplClearStruct(&localAddress);
+	socklen_t localAddressLength = (socklen_t)sizeof(localAddress);
+	int nameResult = getsockname(networkSocket->internalHandle.posixSocket, &localAddress.base, &localAddressLength);
+	if (nameResult != 0) {
+		fplNetworkResult result = fpl__NetworkHandleNativeFailure("getsockname");
+		return(result);
+	}
+	fpl__PosixNetworkGetReportedEndpoint(networkSocket, &localAddress, localAddressLength, outEndpoint);
+	return(fplNetworkResult_Success);
+}
+
+fpl_platform_api fplNetworkResult fplNetworkSocketGetRemoteEndpoint(const fplNetworkSocket *networkSocket, fplNetworkEndpoint *outEndpoint) {
+	FPL__NetworkCheckInitialized();
+	FPL__NetworkCheckSocket(networkSocket);
+	FPL__CheckArgumentNull(outEndpoint, fplNetworkResult_InvalidArguments);
+	fplClearStruct(outEndpoint);
+	fpl__PosixNetworkSockAddr remoteAddress;
+	fplClearStruct(&remoteAddress);
+	socklen_t remoteAddressLength = (socklen_t)sizeof(remoteAddress);
+	int nameResult = getpeername(networkSocket->internalHandle.posixSocket, &remoteAddress.base, &remoteAddressLength);
+	if (nameResult != 0) {
+		fplNetworkResult result = fpl__NetworkHandleNativeFailure("getpeername");
+		return(result);
+	}
+	fpl__PosixNetworkGetReportedEndpoint(networkSocket, &remoteAddress, remoteAddressLength, outEndpoint);
+	return(fplNetworkResult_Success);
+}
+
+fpl_platform_api fplNetworkResult fplNetworkSocketGetError(const fplNetworkSocket *networkSocket) {
+	FPL__NetworkCheckInitialized();
+	FPL__NetworkCheckSocket(networkSocket);
+	int socketError = 0;
+	socklen_t socketErrorSize = (socklen_t)sizeof(socketError);
+	int getResult = getsockopt(networkSocket->internalHandle.posixSocket, SOL_SOCKET, SO_ERROR, &socketError, &socketErrorSize);
+	if (getResult != 0) {
+		fplNetworkResult result = fpl__NetworkHandleNativeFailure("getsockopt");
+		return(result);
+	}
+	if (socketError == 0) {
+		return(fplNetworkResult_Success);
+	}
+	fpl__NetworkSetNativeError(socketError);
+	fplNetworkResult result = fpl__NetworkHandleNativeFailure("SO_ERROR");
+	return(result);
+}
+
+fpl_platform_api fplNetworkResult fplNetworkSocketShutdown(const fplNetworkSocket *networkSocket, const fplNetworkShutdownMode mode) {
+	FPL__NetworkCheckInitialized();
+	FPL__NetworkCheckSocket(networkSocket);
+	int nativeMode = -1;
+	if (mode == fplNetworkShutdownMode_Receive) {
+		nativeMode = SHUT_RD;
+	} else if (mode == fplNetworkShutdownMode_Send) {
+		nativeMode = SHUT_WR;
+	} else if (mode == fplNetworkShutdownMode_Both) {
+		nativeMode = SHUT_RDWR;
+	}
+	FPL__CheckArgumentInvalid(mode, nativeMode < 0, fplNetworkResult_InvalidArguments);
+	int shutdownResult = shutdown(networkSocket->internalHandle.posixSocket, nativeMode);
+	if (shutdownResult != 0) {
+		fplNetworkResult result = fpl__NetworkHandleNativeFailure("shutdown");
+		return(result);
+	}
+	return(fplNetworkResult_Success);
+}
+
+//
+// POSIX poll
+//
+fpl_platform_api fplNetworkResult fplNetworkPoll(fplNetworkPollEntry *entries, const size_t entryCount, const fplTimeoutValue timeout, size_t *outReadyCount) {
+	FPL__NetworkCheckInitialized();
+	FPL__CheckArgumentNull(entries, fplNetworkResult_InvalidArguments);
+	FPL__CheckArgumentZero(entryCount, fplNetworkResult_InvalidArguments);
+	if (outReadyCount != fpl_null) {
+		*outReadyCount = 0;
+	}
+
+	struct pollfd stackPollEntries[FPL__POSIX_NETWORK_POLL_STACK_ENTRY_COUNT];
+	struct pollfd *pollEntries = stackPollEntries;
+	if (entryCount > FPL__POSIX_NETWORK_POLL_STACK_ENTRY_COUNT) {
+		size_t pollEntriesSize = sizeof(struct pollfd) * entryCount;
+		pollEntries = (struct pollfd *)fpl__AllocateTemporaryMemory(pollEntriesSize, sizeof(void *));
+		if (pollEntries == fpl_null) {
+			fpl__NetworkLogResult("poll", fplNetworkResult_OutOfResources, 0);
+			return(fplNetworkResult_OutOfResources);
+		}
+	}
+
+	// A socket that is not valid is ready at once, like POLLNVAL of a closed descriptor, the other sockets are then only checked
+	size_t invalidCount = 0;
+	for (size_t entryIndex = 0; entryIndex < entryCount; ++entryIndex) {
+		fplNetworkPollEntry *entry = &entries[entryIndex];
+		struct pollfd *pollEntry = &pollEntries[entryIndex];
+		entry->returnedFlags = fplNetworkPollFlags_None;
+		pollEntry->fd = -1;
+		pollEntry->events = 0;
+		pollEntry->revents = 0;
+		const fplNetworkSocket *networkSocket = entry->networkSocket;
+		if (networkSocket == fpl_null) {
+			continue;
+		}
+		if (!networkSocket->isValid) {
+			entry->returnedFlags = fplNetworkPollFlags_Invalid;
+			++invalidCount;
+			continue;
+		}
+		pollEntry->fd = networkSocket->internalHandle.posixSocket;
+		if (fplIsMaskSet(entry->requestedFlags, fplNetworkPollFlags_Read)) {
+			pollEntry->events |= POLLIN;
+		}
+		if (fplIsMaskSet(entry->requestedFlags, fplNetworkPollFlags_Write)) {
+			pollEntry->events |= POLLOUT;
+		}
+	}
+
+	fplTimeoutValue effectiveTimeout = (invalidCount > 0) ? 0 : timeout;
+	fplTimestamp startTime = fplTimestampQuery();
+	fplTimeoutValue remainingTimeout = effectiveTimeout;
+	int pollResult = 0;
+	for (;;) {
+		int pollTimeout = fpl__PosixNetworkGetPollTimeout(remainingTimeout);
+		pollResult = poll(pollEntries, (nfds_t)entryCount, pollTimeout);
+		if (pollResult >= 0 || errno != EINTR) {
+			break;
+		}
+		remainingTimeout = fpl__NetworkGetRemainingTimeout(startTime, effectiveTimeout);
+	}
+
+	fplNetworkResult result = fplNetworkResult_Success;
+	if (pollResult < 0) {
+		result = fpl__NetworkHandleNativeFailure("poll");
+	} else {
+		size_t readyCount = invalidCount;
+		for (size_t entryIndex = 0; entryIndex < entryCount; ++entryIndex) {
+			const struct pollfd *pollEntry = &pollEntries[entryIndex];
+			if (pollEntry->fd < 0) {
+				continue;
+			}
+			int returnedEvents = pollEntry->revents;
+			fplNetworkPollFlags returnedFlags = fplNetworkPollFlags_None;
+			if ((returnedEvents & POLLIN) != 0) {
+				returnedFlags = (fplNetworkPollFlags)(returnedFlags | fplNetworkPollFlags_Read);
+			}
+			if ((returnedEvents & POLLOUT) != 0) {
+				returnedFlags = (fplNetworkPollFlags)(returnedFlags | fplNetworkPollFlags_Write);
+			}
+			if ((returnedEvents & POLLERR) != 0) {
+				returnedFlags = (fplNetworkPollFlags)(returnedFlags | fplNetworkPollFlags_Error);
+			}
+			if ((returnedEvents & POLLHUP) != 0) {
+				returnedFlags = (fplNetworkPollFlags)(returnedFlags | fplNetworkPollFlags_HangUp);
+			}
+			if ((returnedEvents & POLLNVAL) != 0) {
+				returnedFlags = (fplNetworkPollFlags)(returnedFlags | fplNetworkPollFlags_Invalid);
+			}
+			if (returnedFlags != fplNetworkPollFlags_None) {
+				entries[entryIndex].returnedFlags = returnedFlags;
+				++readyCount;
+			}
+		}
+		if (outReadyCount != fpl_null) {
+			*outReadyCount = readyCount;
+		}
+		result = (readyCount > 0) ? fplNetworkResult_Success : fplNetworkResult_Timeout;
+	}
+
+	if (pollEntries != stackPollEntries) {
+		int32_t nativeError = fpl__NetworkGetNativeError();
+		fpl__ReleaseTemporaryMemory(pollEntries);
+		fpl__NetworkSetNativeError(nativeError);
+	}
+	return(result);
+}
+
+//
+// POSIX TCP (stream sockets)
+//
+fpl_platform_api fplNetworkResult fplNetworkSocketListen(const fplNetworkSocket *networkSocket, const uint32_t backlog) {
+	FPL__NetworkCheckInitialized();
+	FPL__NetworkCheckSocket(networkSocket);
+	int nativeBacklog = SOMAXCONN;
+	if (backlog > 0) {
+		uint32_t clampedBacklog = fplMin(backlog, (uint32_t)INT32_MAX);
+		nativeBacklog = (int)clampedBacklog;
+	}
+	int listenResult = listen(networkSocket->internalHandle.posixSocket, nativeBacklog);
+	if (listenResult != 0) {
+		fplNetworkResult result = fpl__NetworkHandleNativeFailure("listen");
+		return(result);
+	}
+	return(fplNetworkResult_Success);
+}
+
+fpl_platform_api fplNetworkResult fplNetworkSocketAccept(const fplNetworkSocket *listenSocket, const fplNetworkSocketFlags flags, fplNetworkSocket *outSocket, fplNetworkEndpoint *outRemoteEndpoint) {
+	FPL__NetworkCheckInitialized();
+	FPL__NetworkCheckSocket(listenSocket);
+	FPL__CheckArgumentNull(outSocket, fplNetworkResult_InvalidArguments);
+	fplClearStruct(outSocket);
+	if (outRemoteEndpoint != fpl_null) {
+		fplClearStruct(outRemoteEndpoint);
+	}
+	fpl__PosixNetworkSockAddr remoteAddress;
+	socklen_t remoteAddressLength = 0;
+	int fileDescriptor = -1;
+	do {
+		fplClearStruct(&remoteAddress);
+		remoteAddressLength = (socklen_t)sizeof(remoteAddress);
+		fileDescriptor = accept(listenSocket->internalHandle.posixSocket, &remoteAddress.base, &remoteAddressLength);
+	} while (fileDescriptor < 0 && errno == EINTR);
+	if (fileDescriptor < 0) {
+		fplNetworkResult result = fpl__NetworkHandleSocketFailure(listenSocket, "accept");
+		return(result);
+	}
+
+	// The blocking mode is always set, because BSD and macOS hand it down from the listening socket and Linux does not
+	bool isNonBlocking = fplIsMaskSet(flags, fplNetworkSocketFlags_NonBlocking);
+	bool isPrepared = fpl__PosixNetworkPrepareDescriptor(fileDescriptor, true, true, isNonBlocking);
+	if (!isPrepared) {
+		fplNetworkResult result = fpl__NetworkHandleNativeFailure("fcntl");
+		fpl__PosixNetworkCloseKeepingError(fileDescriptor);
+		return(result);
+	}
+
+	outSocket->internalHandle.posixSocket = fileDescriptor;
+	outSocket->family = listenSocket->family;
+	outSocket->type = listenSocket->type;
+	outSocket->flags = isNonBlocking ? fplNetworkSocketFlags_NonBlocking : fplNetworkSocketFlags_None;
+	outSocket->isValid = true;
+	if (outRemoteEndpoint != fpl_null) {
+		fpl__PosixNetworkGetReportedEndpoint(listenSocket, &remoteAddress, remoteAddressLength, outRemoteEndpoint);
+	}
+	return(fplNetworkResult_Success);
+}
+
+fpl_platform_api fplNetworkResult fplNetworkSocketConnect(const fplNetworkSocket *networkSocket, const fplNetworkEndpoint *remoteEndpoint) {
+	FPL__NetworkCheckInitialized();
+	FPL__NetworkCheckSocket(networkSocket);
+	FPL__CheckArgumentNull(remoteEndpoint, fplNetworkResult_InvalidArguments);
+	FPL__CheckArgumentInvalid(remoteEndpoint, remoteEndpoint->family != networkSocket->family, fplNetworkResult_InvalidArguments);
+	fpl__PosixNetworkSockAddr remoteAddress;
+	socklen_t remoteAddressLength = 0;
+	bool isConverted = fpl__NetworkEndpointToSockAddr(remoteEndpoint, &remoteAddress, &remoteAddressLength);
+	FPL__CheckArgumentInvalid(remoteEndpoint, !isConverted, fplNetworkResult_InvalidArguments);
+	int fileDescriptor = networkSocket->internalHandle.posixSocket;
+	int connectResult = connect(fileDescriptor, &remoteAddress.base, remoteAddressLength);
+	if (connectResult != 0 && errno == EINTR) {
+		// An interrupted connect goes on in the background, repeating it would fail with EALREADY
+		connectResult = fpl__PosixNetworkWaitForConnect(fileDescriptor);
+	}
+	if (connectResult != 0) {
+		// Linux reports the expired SO_SNDTIMEO of a blocking connect as EINPROGRESS, it becomes a timeout there
+		fplNetworkResult result = fpl__NetworkHandleSocketFailure(networkSocket, "connect");
+		return(result);
+	}
+	return(fplNetworkResult_Success);
+}
+
+fpl_platform_api fplNetworkResult fplNetworkSocketSend(const fplNetworkSocket *networkSocket, const void *data, const size_t dataSize, size_t *outSentSize) {
+	FPL__NetworkCheckInitialized();
+	FPL__NetworkCheckSocket(networkSocket);
+	FPL__CheckArgumentInvalid(data, data == fpl_null && dataSize > 0, fplNetworkResult_InvalidArguments);
+	FPL__CheckArgumentNull(outSentSize, fplNetworkResult_InvalidArguments);
+	*outSentSize = 0;
+	// Win32 takes int sizes, a larger stream send is a partial send on every platform; a datagram is sent whole or fails
+	size_t sendSize = dataSize;
+	if (networkSocket->type == fplNetworkSocketType_Stream) {
+		sendSize = fplMin(dataSize, (size_t)INT32_MAX);
+	}
+	int fileDescriptor = networkSocket->internalHandle.posixSocket;
+	ssize_t sentSize = -1;
+	uint32_t skippedCount = 0;
+	for (;;) {
+		sentSize = send(fileDescriptor, data, sendSize, FPL__POSIX_NETWORK_SEND_FLAGS);
+		if (sentSize >= 0) {
+			break;
+		}
+		int nativeError = errno;
+		if (nativeError == EINTR) {
+			continue;
+		}
+		bool isSkipped = fpl__PosixNetworkIsSkippedDatagramError(networkSocket, nativeError, skippedCount);
+		if (!isSkipped) {
+			break;
+		}
+		++skippedCount;
+	}
+	if (sentSize < 0) {
+		fplNetworkResult result = fpl__NetworkHandleSocketFailure(networkSocket, "send");
+		return(result);
+	}
+	*outSentSize = (size_t)sentSize;
+	return(fplNetworkResult_Success);
+}
+
+fpl_platform_api fplNetworkResult fplNetworkSocketReceive(const fplNetworkSocket *networkSocket, void *buffer, const size_t maxBufferSize, const fplNetworkReceiveFlags flags, size_t *outReceivedSize) {
+	FPL__NetworkCheckInitialized();
+	FPL__NetworkCheckSocket(networkSocket);
+	FPL__CheckArgumentNull(buffer, fplNetworkResult_InvalidArguments);
+	FPL__CheckArgumentZero(maxBufferSize, fplNetworkResult_InvalidArguments);
+	FPL__CheckArgumentNull(outReceivedSize, fplNetworkResult_InvalidArguments);
+	bool isWaitAll = fplIsMaskSet(flags, fplNetworkReceiveFlags_WaitAll);
+	bool isStream = (networkSocket->type == fplNetworkSocketType_Stream);
+	bool isBlocking = fpl__NetworkIsBlocking(networkSocket);
+	FPL__CheckArgumentInvalid(flags, isWaitAll && !(isStream && isBlocking), fplNetworkResult_InvalidArguments);
+	*outReceivedSize = 0;
+	int receiveFlags = 0;
+	if (fplIsMaskSet(flags, fplNetworkReceiveFlags_Peek)) {
+		receiveFlags |= MSG_PEEK;
+	}
+	if (isWaitAll) {
+		receiveFlags |= MSG_WAITALL;
+	}
+	if (!isStream) {
+		fplNetworkResult result = fpl__PosixNetworkReceiveDatagram(networkSocket, buffer, maxBufferSize, receiveFlags, fpl_null, outReceivedSize);
+		return(result);
+	}
+	size_t receiveSize = fplMin(maxBufferSize, (size_t)INT32_MAX);
+	int fileDescriptor = networkSocket->internalHandle.posixSocket;
+	ssize_t receivedSize = -1;
+	do {
+		receivedSize = recv(fileDescriptor, buffer, receiveSize, receiveFlags);
+	} while (receivedSize < 0 && errno == EINTR);
+	if (receivedSize < 0) {
+		fplNetworkResult result = fpl__NetworkHandleSocketFailure(networkSocket, "recv");
+		return(result);
+	}
+	if (receivedSize == 0) {
+		return(fplNetworkResult_Closed);
+	}
+	*outReceivedSize = (size_t)receivedSize;
+	return(fplNetworkResult_Success);
+}
+
+//
+// POSIX UDP (datagram sockets)
+//
+fpl_platform_api fplNetworkResult fplNetworkSocketSendTo(const fplNetworkSocket *networkSocket, const void *data, const size_t dataSize, const fplNetworkEndpoint *remoteEndpoint, size_t *outSentSize) {
+	FPL__NetworkCheckInitialized();
+	FPL__NetworkCheckSocket(networkSocket);
+	FPL__CheckArgumentInvalid(networkSocket, networkSocket->type != fplNetworkSocketType_Datagram, fplNetworkResult_InvalidArguments);
+	FPL__CheckArgumentInvalid(data, data == fpl_null && dataSize > 0, fplNetworkResult_InvalidArguments);
+	FPL__CheckArgumentNull(remoteEndpoint, fplNetworkResult_InvalidArguments);
+	FPL__CheckArgumentInvalid(remoteEndpoint, remoteEndpoint->family != networkSocket->family, fplNetworkResult_InvalidArguments);
+	FPL__CheckArgumentNull(outSentSize, fplNetworkResult_InvalidArguments);
+	*outSentSize = 0;
+	fpl__PosixNetworkSockAddr remoteAddress;
+	socklen_t remoteAddressLength = 0;
+	bool isConverted = fpl__NetworkEndpointToSockAddr(remoteEndpoint, &remoteAddress, &remoteAddressLength);
+	FPL__CheckArgumentInvalid(remoteEndpoint, !isConverted, fplNetworkResult_InvalidArguments);
+	int fileDescriptor = networkSocket->internalHandle.posixSocket;
+	ssize_t sentSize = -1;
+	uint32_t skippedCount = 0;
+	for (;;) {
+		sentSize = sendto(fileDescriptor, data, dataSize, FPL__POSIX_NETWORK_SEND_FLAGS, &remoteAddress.base, remoteAddressLength);
+		if (sentSize >= 0) {
+			break;
+		}
+		int nativeError = errno;
+		if (nativeError == EINTR) {
+			continue;
+		}
+		bool isSkipped = fpl__PosixNetworkIsSkippedDatagramError(networkSocket, nativeError, skippedCount);
+		if (!isSkipped) {
+			break;
+		}
+		++skippedCount;
+	}
+	if (sentSize < 0) {
+		fplNetworkResult result = fpl__NetworkHandleSocketFailure(networkSocket, "sendto");
+		return(result);
+	}
+	*outSentSize = (size_t)sentSize;
+	return(fplNetworkResult_Success);
+}
+
+fpl_platform_api fplNetworkResult fplNetworkSocketReceiveFrom(const fplNetworkSocket *networkSocket, void *buffer, const size_t maxBufferSize, const fplNetworkReceiveFlags flags, fplNetworkEndpoint *outRemoteEndpoint, size_t *outReceivedSize) {
+	FPL__NetworkCheckInitialized();
+	FPL__NetworkCheckSocket(networkSocket);
+	FPL__CheckArgumentInvalid(networkSocket, networkSocket->type != fplNetworkSocketType_Datagram, fplNetworkResult_InvalidArguments);
+	FPL__CheckArgumentNull(buffer, fplNetworkResult_InvalidArguments);
+	FPL__CheckArgumentZero(maxBufferSize, fplNetworkResult_InvalidArguments);
+	FPL__CheckArgumentNull(outReceivedSize, fplNetworkResult_InvalidArguments);
+	bool isWaitAll = fplIsMaskSet(flags, fplNetworkReceiveFlags_WaitAll);
+	FPL__CheckArgumentInvalid(flags, isWaitAll, fplNetworkResult_InvalidArguments);
+	*outReceivedSize = 0;
+	if (outRemoteEndpoint != fpl_null) {
+		fplClearStruct(outRemoteEndpoint);
+	}
+	int receiveFlags = 0;
+	if (fplIsMaskSet(flags, fplNetworkReceiveFlags_Peek)) {
+		receiveFlags |= MSG_PEEK;
+	}
+	fplNetworkResult result = fpl__PosixNetworkReceiveDatagram(networkSocket, buffer, maxBufferSize, receiveFlags, outRemoteEndpoint, outReceivedSize);
+	return(result);
+}
+
+//
+// POSIX ICMP (ping)
+//
+
+// ICMP echo header: type, code, checksum, identifier and sequence number
+#define FPL__POSIX_NETWORK_ICMP_HEADER_SIZE 8
+#define FPL__POSIX_NETWORK_ICMPV4_ECHO_REQUEST 8
+#define FPL__POSIX_NETWORK_ICMPV4_ECHO_REPLY 0
+#define FPL__POSIX_NETWORK_ICMPV6_ECHO_REQUEST 128
+#define FPL__POSIX_NETWORK_ICMPV6_ECHO_REPLY 129
+// Byte offsets inside the ICMP echo header
+#define FPL__POSIX_NETWORK_ICMP_TYPE_OFFSET 0
+#define FPL__POSIX_NETWORK_ICMP_CODE_OFFSET 1
+#define FPL__POSIX_NETWORK_ICMP_CHECKSUM_OFFSET 2
+#define FPL__POSIX_NETWORK_ICMP_IDENTIFIER_OFFSET 4
+#define FPL__POSIX_NETWORK_ICMP_SEQUENCE_OFFSET 6
+// A raw IPv4 socket receives the IPv4 header in front of the reply: its length in 32-bit words in the low nibble of the first byte, the time-to-live at byte 8, at most 60 bytes
+#define FPL__POSIX_NETWORK_IPV4_HEADER_LENGTH_MASK 0x0F
+#define FPL__POSIX_NETWORK_IPV4_HEADER_WORD_SIZE 4
+#define FPL__POSIX_NETWORK_IPV4_TTL_OFFSET 8
+#define FPL__POSIX_NETWORK_IPV4_MAX_HEADER_SIZE 60
+// Room for the control message that carries the time-to-live or hop limit
+#define FPL__POSIX_NETWORK_PING_CONTROL_SIZE 128
+
+// The sequence number of the next ping of this process
+fpl_globalvar volatile uint32_t fpl__global__PosixNetworkPingSequence = 0;
+
+// Writes a 16-bit value in network byte order
+fpl_internal void fpl__PosixNetworkWriteU16(uint8_t *target, const uint16_t value) {
+	target[0] = (uint8_t)(value >> FPL__NETWORK_BYTE_BIT_COUNT);
+	target[1] = (uint8_t)(value & FPL__NETWORK_BYTE_MASK);
+}
+
+// Reads a 16-bit value in network byte order
+fpl_internal uint16_t fpl__PosixNetworkReadU16(const uint8_t *source) {
+	uint32_t highByte = source[0];
+	uint32_t lowByte = source[1];
+	uint16_t result = (uint16_t)((highByte << FPL__NETWORK_BYTE_BIT_COUNT) | lowByte);
+	return(result);
+}
+
+// The internet checksum (RFC 1071) of the ICMPv4 message, raw sockets need it, ICMP datagram sockets and ICMPv6 get it from the kernel
+fpl_internal uint16_t fpl__PosixNetworkComputeChecksum(const uint8_t *data, const size_t size) {
+	const uint32_t lowHalfMask = UINT16_MAX;
+	const uint32_t halfBitCount = 16;
+	uint32_t sum = 0;
+	size_t byteIndex = 0;
+	for (; byteIndex + 1 < size; byteIndex += 2) {
+		uint16_t word = fpl__PosixNetworkReadU16(data + byteIndex);
+		sum += word;
+	}
+	if (byteIndex < size) {
+		uint32_t lastByte = data[byteIndex];
+		sum += lastByte << FPL__NETWORK_BYTE_BIT_COUNT;
+	}
+	while ((sum >> halfBitCount) != 0) {
+		sum = (sum & lowHalfMask) + (sum >> halfBitCount);
+	}
+	uint16_t result = (uint16_t)(~sum & lowHalfMask);
+	return(result);
+}
+
+// Reads the time-to-live (IP_TTL, or IP_RECVTTL with one byte on BSD) or hop limit (IPV6_HOPLIMIT) out of the control messages of a reply, zero without one
+fpl_internal uint8_t fpl__PosixNetworkGetReplyTimeToLive(struct msghdr *message) {
+	uint8_t result = 0;
+	for (struct cmsghdr *controlMessage = CMSG_FIRSTHDR(message); controlMessage != fpl_null; controlMessage = CMSG_NXTHDR(message, controlMessage)) {
+		bool isIPv4TimeToLive = (controlMessage->cmsg_level == IPPROTO_IP) && ((controlMessage->cmsg_type == IP_TTL) || (controlMessage->cmsg_type == IP_RECVTTL));
+		bool isIPv6HopLimit = (controlMessage->cmsg_level == IPPROTO_IPV6) && (controlMessage->cmsg_type == IPV6_HOPLIMIT);
+		if (!isIPv4TimeToLive && !isIPv6HopLimit) {
+			continue;
+		}
+		const unsigned char *controlData = CMSG_DATA(controlMessage);
+		size_t controlHeaderSize = (size_t)(controlData - (const unsigned char *)controlMessage);
+		size_t controlDataSize = (size_t)controlMessage->cmsg_len - controlHeaderSize;
+		if (controlDataSize >= sizeof(int)) {
+			int intValue = 0;
+			fplMemoryCopy(controlData, sizeof(intValue), &intValue);
+			result = (uint8_t)intValue;
+		} else if (controlDataSize > 0) {
+			result = controlData[0];
+		}
+	}
+	return(result);
+}
+
+fpl_platform_api fplNetworkResult fplNetworkPing(const fplNetworkEndpoint *target, const uint32_t payloadSize, const fplTimeoutValue timeout, fplNetworkPingResult *outResult) {
+	FPL__NetworkCheckInitialized();
+	FPL__CheckArgumentNull(target, fplNetworkResult_InvalidArguments);
+	bool isIPv6 = (target->family == fplNetworkAddressFamily_IPv6);
+	bool isIPFamily = (target->family == fplNetworkAddressFamily_IPv4) || isIPv6;
+	FPL__CheckArgumentInvalid(target, !isIPFamily, fplNetworkResult_InvalidArguments);
+	FPL__CheckArgumentMax(payloadSize, FPL__NETWORK_PING_MAX_PAYLOAD_SIZE, fplNetworkResult_InvalidArguments);
+	if (outResult != fpl_null) {
+		fplClearStruct(outResult);
+	}
+
+	size_t requestPayloadSize = (payloadSize > 0) ? payloadSize : FPL__NETWORK_PING_DEFAULT_PAYLOAD_SIZE;
+	size_t requestSize = FPL__POSIX_NETWORK_ICMP_HEADER_SIZE + requestPayloadSize;
+	size_t replyCapacity = FPL__POSIX_NETWORK_IPV4_MAX_HEADER_SIZE + requestSize;
+	size_t memorySize = requestSize + replyCapacity;
+	uint8_t *memory = (uint8_t *)fpl__AllocateTemporaryMemory(memorySize, sizeof(void *));
+	if (memory == fpl_null) {
+		fpl__NetworkLogResult("ping", fplNetworkResult_OutOfResources, 0);
+		return(fplNetworkResult_OutOfResources);
+	}
+	uint8_t *request = memory;
+	uint8_t *reply = memory + requestSize;
+
+	// An ICMP datagram socket works without root (Linux: net.ipv4.ping_group_range, macOS), a raw socket needs root
+	int nativeFamily = isIPv6 ? AF_INET6 : AF_INET;
+	// IPPROTO_ICMP and IPPROTO_ICMPV6 are values of different enums in glibc, the conditional must not mix them
+	int protocol = (int)IPPROTO_ICMP;
+	if (isIPv6) {
+		protocol = (int)IPPROTO_ICMPV6;
+	}
+	int typeFlags = 0;
+#	if defined(SOCK_CLOEXEC)
+	typeFlags |= SOCK_CLOEXEC;
+#	endif
+	bool isRaw = false;
+	int fileDescriptor = socket(nativeFamily, SOCK_DGRAM | typeFlags, protocol);
+	if (fileDescriptor < 0) {
+		int datagramError = errno;
+		fileDescriptor = socket(nativeFamily, SOCK_RAW | typeFlags, protocol);
+		if (fileDescriptor < 0) {
+			// The error of the datagram socket tells the reason better, unless the raw socket was denied too
+			int rawError = errno;
+			bool isRawDenied = (rawError == EPERM) || (rawError == EACCES);
+			errno = isRawDenied ? rawError : datagramError;
+			fplNetworkResult result = fpl__NetworkHandleNativeFailure("socket");
+			int32_t nativeError = fpl__NetworkGetNativeError();
+			fpl__ReleaseTemporaryMemory(memory);
+			fpl__NetworkSetNativeError(nativeError);
+			return(result);
+		}
+		isRaw = true;
+	}
+#	if !defined(SOCK_CLOEXEC)
+	fpl__PosixNetworkSetCloseOnExec(fileDescriptor);
+#	endif
+	// Without the control message the time-to-live of the reply is reported as zero
+	int timeToLiveLevel = isIPv6 ? IPPROTO_IPV6 : IPPROTO_IP;
+	int timeToLiveName = isIPv6 ? IPV6_RECVHOPLIMIT : IP_RECVTTL;
+	fpl__PosixNetworkSetIntOption(fileDescriptor, timeToLiveLevel, timeToLiveName, 1);
+
+	// The kernel replaces the identifier of an ICMP datagram socket and delivers only the replies that match it
+	const uint32_t sequenceMask = UINT16_MAX;
+	uint32_t sequenceCounter = fplAtomicFetchAndAddU32(&fpl__global__PosixNetworkPingSequence, 1);
+	uint16_t sequence = (uint16_t)(sequenceCounter & sequenceMask);
+	pid_t processId = getpid();
+	uint16_t identifier = (uint16_t)((uint32_t)processId & sequenceMask);
+	uint8_t requestType = isIPv6 ? FPL__POSIX_NETWORK_ICMPV6_ECHO_REQUEST : FPL__POSIX_NETWORK_ICMPV4_ECHO_REQUEST;
+	uint8_t replyType = isIPv6 ? FPL__POSIX_NETWORK_ICMPV6_ECHO_REPLY : FPL__POSIX_NETWORK_ICMPV4_ECHO_REPLY;
+	request[FPL__POSIX_NETWORK_ICMP_TYPE_OFFSET] = requestType;
+	request[FPL__POSIX_NETWORK_ICMP_CODE_OFFSET] = 0;
+	fpl__PosixNetworkWriteU16(request + FPL__POSIX_NETWORK_ICMP_CHECKSUM_OFFSET, 0);
+	fpl__PosixNetworkWriteU16(request + FPL__POSIX_NETWORK_ICMP_IDENTIFIER_OFFSET, identifier);
+	fpl__PosixNetworkWriteU16(request + FPL__POSIX_NETWORK_ICMP_SEQUENCE_OFFSET, sequence);
+	fpl__NetworkFillPingPayload(request + FPL__POSIX_NETWORK_ICMP_HEADER_SIZE, requestPayloadSize);
+	if (isRaw && !isIPv6) {
+		uint16_t checksum = fpl__PosixNetworkComputeChecksum(request, requestSize);
+		fpl__PosixNetworkWriteU16(request + FPL__POSIX_NETWORK_ICMP_CHECKSUM_OFFSET, checksum);
+	}
+
+	fplNetworkEndpoint targetEndpoint = *target;
+	targetEndpoint.port = 0;
+	fpl__PosixNetworkSockAddr targetAddress;
+	socklen_t targetAddressLength = 0;
+	fpl__NetworkEndpointToSockAddr(&targetEndpoint, &targetAddress, &targetAddressLength);
+
+	fplNetworkResult result = fplNetworkResult_Success;
+	fplTimestamp startTime = fplTimestampQuery();
+	ssize_t sentSize = -1;
+	do {
+		sentSize = sendto(fileDescriptor, request, requestSize, 0, &targetAddress.base, targetAddressLength);
+	} while (sentSize < 0 && errno == EINTR);
+	if (sentSize < 0) {
+		result = fpl__NetworkHandleNativeFailure("sendto");
+	}
+
+	while (result == fplNetworkResult_Success) {
+		fplTimeoutValue remainingTimeout = fpl__NetworkGetRemainingTimeout(startTime, timeout);
+		struct pollfd pollEntry = fplZeroInit;
+		pollEntry.fd = fileDescriptor;
+		pollEntry.events = POLLIN;
+		int pollTimeout = fpl__PosixNetworkGetPollTimeout(remainingTimeout);
+		int pollResult = poll(&pollEntry, 1, pollTimeout);
+		if (pollResult < 0) {
+			if (errno == EINTR) {
+				continue;
+			}
+			result = fpl__NetworkHandleNativeFailure("poll");
+			break;
+		}
+		if (pollResult == 0) {
+			fpl__NetworkLogResult("ping", fplNetworkResult_Timeout, 0);
+			result = fplNetworkResult_Timeout;
+			break;
+		}
+
+		fpl__PosixNetworkSockAddr responderAddress;
+		fplClearStruct(&responderAddress);
+		union {
+			struct cmsghdr alignment;
+			uint8_t bytes[FPL__POSIX_NETWORK_PING_CONTROL_SIZE];
+		} controlBuffer;
+		fplClearStruct(&controlBuffer);
+		struct iovec replyVector = fplZeroInit;
+		replyVector.iov_base = reply;
+		replyVector.iov_len = replyCapacity;
+		struct msghdr message;
+		fplClearStruct(&message);
+		message.msg_name = &responderAddress;
+		message.msg_namelen = (socklen_t)sizeof(responderAddress);
+		message.msg_iov = &replyVector;
+		message.msg_iovlen = 1;
+		message.msg_control = controlBuffer.bytes;
+		message.msg_controllen = sizeof(controlBuffer.bytes);
+		ssize_t receivedSize = recvmsg(fileDescriptor, &message, 0);
+		if (receivedSize < 0) {
+			int nativeError = errno;
+			if (nativeError == EINTR || nativeError == EAGAIN || nativeError == EWOULDBLOCK) {
+				continue;
+			}
+			result = fpl__NetworkHandleNativeFailure("recvmsg");
+			break;
+		}
+		fplTimestamp replyTime = fplTimestampQuery();
+
+		// A raw IPv4 socket delivers the IPv4 header too, and every ICMP message of the system, also the own request on the loopback interface
+		const uint8_t *icmpMessage = reply;
+		size_t icmpSize = (size_t)receivedSize;
+		uint8_t headerTimeToLive = 0;
+		if (isRaw && !isIPv6) {
+			if (icmpSize == 0) {
+				continue;
+			}
+			size_t headerWordCount = (size_t)(reply[0] & FPL__POSIX_NETWORK_IPV4_HEADER_LENGTH_MASK);
+			size_t headerSize = headerWordCount * FPL__POSIX_NETWORK_IPV4_HEADER_WORD_SIZE;
+			if (icmpSize < headerSize + FPL__POSIX_NETWORK_ICMP_HEADER_SIZE) {
+				continue;
+			}
+			headerTimeToLive = reply[FPL__POSIX_NETWORK_IPV4_TTL_OFFSET];
+			icmpMessage = reply + headerSize;
+			icmpSize -= headerSize;
+		}
+		if (icmpSize < FPL__POSIX_NETWORK_ICMP_HEADER_SIZE) {
+			continue;
+		}
+		bool isEchoReply = (icmpMessage[FPL__POSIX_NETWORK_ICMP_TYPE_OFFSET] == replyType) && (icmpMessage[FPL__POSIX_NETWORK_ICMP_CODE_OFFSET] == 0);
+		uint16_t replyIdentifier = fpl__PosixNetworkReadU16(icmpMessage + FPL__POSIX_NETWORK_ICMP_IDENTIFIER_OFFSET);
+		uint16_t replySequence = fpl__PosixNetworkReadU16(icmpMessage + FPL__POSIX_NETWORK_ICMP_SEQUENCE_OFFSET);
+		bool isOwnIdentifier = !isRaw || (replyIdentifier == identifier);
+		if (!isEchoReply || !isOwnIdentifier || replySequence != sequence) {
+			continue;
+		}
+
+		if (outResult != fpl_null) {
+			fplSeconds roundTripSeconds = fplTimestampElapsed(startTime, replyTime);
+			double roundTripMicroseconds = roundTripSeconds * (double)FPL__NETWORK_MICROSECONDS_PER_SECOND;
+			uint8_t controlTimeToLive = fpl__PosixNetworkGetReplyTimeToLive(&message);
+			bool isResponderConverted = fpl__NetworkSockAddrToEndpoint(&responderAddress, message.msg_namelen, &outResult->responder);
+			if (!isResponderConverted) {
+				outResult->responder = targetEndpoint;
+			}
+			outResult->responder.port = 0;
+			outResult->roundTripMicroseconds = (roundTripMicroseconds > 0.0) ? (uint64_t)roundTripMicroseconds : 0;
+			outResult->replyPayloadSize = (uint32_t)(icmpSize - FPL__POSIX_NETWORK_ICMP_HEADER_SIZE);
+			outResult->timeToLive = (controlTimeToLive != 0) ? controlTimeToLive : headerTimeToLive;
+		}
+		break;
+	}
+
+	int32_t nativeError = fpl__NetworkGetNativeError();
+	close(fileDescriptor);
+	fpl__ReleaseTemporaryMemory(memory);
+	fpl__NetworkSetNativeError(nativeError);
+	return(result);
 }
 
 #endif // FPL_SUBPLATFORM_POSIX && FPL__ENABLE_NETWORK
