@@ -12859,7 +12859,7 @@ typedef enum fplNetworkSocketOption {
 	fplNetworkSocketOption_KeepAlive,
 	//! 1 allows sending to broadcast addresses (SO_BROADCAST), IPv4 datagram sockets only.
 	fplNetworkSocketOption_Broadcast,
-	//! Seconds a close waits for unsent data, -1 for the default close in the background (SO_LINGER). Zero resets the connection on close. IPv4/IPv6 stream sockets only.
+	//! Seconds a close waits for unsent data from 0 to 65535, -1 for the default close in the background (SO_LINGER). Zero resets the connection on close. IPv4/IPv6 stream sockets only.
 	fplNetworkSocketOption_Linger,
 	//! Time-to-live (IPv4) or hop limit (IPv6) of outgoing unicast packets from 1 to 255 (IP_TTL, IPV6_UNICAST_HOPS).
 	fplNetworkSocketOption_TimeToLive,
@@ -12870,7 +12870,7 @@ typedef enum fplNetworkSocketOption {
 * @brief An enumeration of socket shutdown modes.
 */
 typedef enum fplNetworkShutdownMode {
-	//! No more receives, a thread blocking in a receive wakes up.
+	//! No more receives, a thread blocking in a receive wakes up, a stream receive returns @ref fplNetworkResult_Closed.
 	fplNetworkShutdownMode_Receive = 0,
 	//! No more sends, the peer receives @ref fplNetworkResult_Closed once it has read everything.
 	fplNetworkShutdownMode_Send,
@@ -12967,6 +12967,7 @@ fpl_platform_api fplNetworkResult fplNetworkSocketGetRemoteEndpoint(const fplNet
 * @brief Gets and clears the pending error of a socket (SO_ERROR), e.g. the outcome of a non-blocking connect.
 * @param[in] networkSocket Reference to the @ref fplNetworkSocket.
 * @return Returns @ref fplNetworkResult_Success when no error is pending, the pending error otherwise.
+* @note Win32 keeps the error of a failed connect and reports it again, a socket whose connect has failed is closed anyway.
 */
 fpl_platform_api fplNetworkResult fplNetworkSocketGetError(const fplNetworkSocket *networkSocket);
 
@@ -12975,7 +12976,7 @@ fpl_platform_api fplNetworkResult fplNetworkSocketGetError(const fplNetworkSocke
 * @param[in] networkSocket Reference to the @ref fplNetworkSocket.
 * @param[in] mode The @ref fplNetworkShutdownMode.
 * @return Returns @ref fplNetworkResult_Success when the socket was shut down, another result otherwise.
-* @note This is the way to wake a thread that blocks in a receive on the same socket.
+* @note This is the way to wake a thread that blocks in a receive on the same socket. On Win32 this needs Windows Vista or higher and also aborts a send that blocks in another thread, which then returns @ref fplNetworkResult_ConnectionReset.
 */
 fpl_platform_api fplNetworkResult fplNetworkSocketShutdown(const fplNetworkSocket *networkSocket, const fplNetworkShutdownMode mode);
 
@@ -13002,7 +13003,7 @@ typedef enum fplNetworkPollFlags {
 	fplNetworkPollFlags_Write = 1 << 1,
 	//! Returned only: an error is pending, see @ref fplNetworkSocketGetError().
 	fplNetworkPollFlags_Error = 1 << 2,
-	//! Returned only: the connection was closed or reset.
+	//! Returned only: the connection was closed or reset. POSIX only, Win32 reports @ref fplNetworkPollFlags_Read and the receive returns the outcome.
 	fplNetworkPollFlags_HangUp = 1 << 3,
 	//! Returned only: the socket is not valid.
 	fplNetworkPollFlags_Invalid = 1 << 4,
