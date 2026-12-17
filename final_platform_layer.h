@@ -224,6 +224,7 @@ SOFTWARE.
 	- New: [Win32] fplLocaleFormat_ISO639 works on Windows XP
 	- Fixed: [Win32] fplGetSystemLocale(), fplGetUserLocale() and fplGetInputLocale() read an uninitialized buffer on failure
 	- Fixed: [Win32] fplTimestampElapsed() returned the system uptime for timestamps taken before and after fplPlatformInit()
+	- Fixed: fplTimestampElapsed() returned a huge value instead of a negative one when finish was taken before start
 	- Fixed: [MinGW] fpl_force_inline links with -O0, CPUID/XCR0/RDTSC work and the GCC warning pragmas apply
 	- Changed: [MinGW] fplAlignAs and fplMinAlignment take effect, aligned structs can change their layout
 	- Changed: Unused arguments and variables are marked with the internal macro FPL__UNUSED() instead of a (void) cast
@@ -5261,7 +5262,7 @@ fpl_platform_api fplMilliseconds fplMillisecondsQuery(void);
 * @brief Gets the delta value from two @ref fplTimestamp values in seconds.
 * @param[in] start The starting @ref fplTimestamp.
 * @param[in] finish The ending @ref fplTimestamp.
-* @return Returns the resulting elapsed time in seconds as @ref fplSeconds.
+* @return Returns the resulting elapsed time in seconds as @ref fplSeconds, negative when finish was taken before start.
 */
 fpl_platform_api fplSeconds fplTimestampElapsed(const fplTimestamp start, const fplTimestamp finish);
 
@@ -27745,7 +27746,8 @@ fpl_platform_api fplSeconds fplTimestampElapsed(const fplTimestamp start, const 
 	if (freq.QuadPart <= 0) {
 		return(0.0);
 	}
-	uint64_t delta = finish.win32.qpc.QuadPart - start.win32.qpc.QuadPart;
+	// Signed, a finish before the start gives a negative time instead of a wrapped one
+	int64_t delta = finish.win32.qpc.QuadPart - start.win32.qpc.QuadPart;
 	fplSeconds result = (fplSeconds)(delta / (double)freq.QuadPart);
 	return(result);
 }
@@ -31923,7 +31925,8 @@ fpl_platform_api fplTimestamp fplTimestampQuery(void) {
 }
 
 fpl_platform_api fplSeconds fplTimestampElapsed(const fplTimestamp start, const fplTimestamp finish) {
-	uint64_t deltaSeconds = finish.posix.seconds - start.posix.seconds;
+	// Signed, a finish before the start gives a negative time instead of a wrapped one
+	int64_t deltaSeconds = (int64_t)finish.posix.seconds - (int64_t)start.posix.seconds;
 	int64_t deltaNanos = finish.posix.nanoSeconds - start.posix.nanoSeconds;
 	if (deltaNanos < 0) {
 		--deltaSeconds;
