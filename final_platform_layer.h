@@ -3294,6 +3294,15 @@ typedef enum fplX86InstructionSetLevel {
 #endif // FPL__SUPPORT_INPUT
 
 //
+// Network preprocessor setup
+//
+// FPL_NO_NETWORK = Disable the network subsystem entirely (sockets, name resolution, ping)
+//
+#if !defined(FPL_NO_NETWORK)
+#	define FPL__SUPPORT_NETWORK
+#endif // !FPL_NO_NETWORK
+
+//
 // Drop subplatform X11, when neither window nor X11-input is supported
 //
 #if !defined(FPL__SUPPORT_WINDOW) && !defined(FPL__SUPPORT_INPUT_X11)
@@ -3368,6 +3377,10 @@ typedef enum fplX86InstructionSetLevel {
 #		define FPL__ENABLE_INPUT_UNIX_GAMEPAD
 #	endif
 #endif // FPL__SUPPORT_INPUT
+
+#if defined(FPL__SUPPORT_NETWORK)
+#	define FPL__ENABLE_NETWORK
+#endif // FPL__SUPPORT_NETWORK
 
 #if defined(FPL_LOGGING)
 #	define FPL__ENABLE_LOGGING
@@ -5057,6 +5070,16 @@ typedef int fpl__LinuxSignalHandle;
 #endif
 
 #if defined(FPL_PLATFORM_WINDOWS)
+//! A win32 SOCKET (UINT_PTR, same layout with and without platform includes, because winsock2.h is only included by the implementation).
+typedef uintptr_t fpl__Win32SocketHandle;
+#endif // FPL_PLATFORM_WINDOWS
+
+#if defined(FPL_SUBPLATFORM_POSIX)
+//! A POSIX socket file descriptor.
+typedef int fpl__POSIXSocketHandle;
+#endif // FPL_SUBPLATFORM_POSIX
+
+#if defined(FPL_PLATFORM_WINDOWS)
 //! A win32 condition variable, the native CONDITION_VARIABLE of Windows Vista or higher or the fallback for Windows XP (same layout with and without platform includes).
 typedef struct fpl__Win32ConditionVariable {
 	//! The native CONDITION_VARIABLE, a single pointer (Windows Vista or higher).
@@ -6316,6 +6339,8 @@ typedef enum fplInitFlags {
 	fplInitFlags_Keyboard = 1 << 5,
 	//! Enable the mouse input source. Initializes the input subsystem if not already requested.
 	fplInitFlags_Mouse = 1 << 6,
+	//! Initialize the network subsystem (sockets, name resolution, ping), see @ref NetworkBase. Not part of @ref fplInitFlags_All, request it explicitly.
+	fplInitFlags_Network = 1 << 7,
 	//! Convenience alias enabling keyboard, mouse and gamepad input sources together.
 	fplInitFlags_Input = fplInitFlags_Keyboard | fplInitFlags_Mouse | fplInitFlags_Gamepad,
 	//! All init flags.
@@ -6349,6 +6374,8 @@ typedef enum fplPlatformType {
 * @brief An enumeration of platform result types.
 */
 typedef enum fplPlatformResultType {
+	//! Network initialization failed.
+	fplPlatformResultType_FailedNetwork = -7,
 	//! Window creation failed.
 	fplPlatformResultType_FailedWindow = -6,
 	//! Audio initialization failed.
@@ -6367,7 +6394,7 @@ typedef enum fplPlatformResultType {
 	fplPlatformResultType_Success = 1,
 
 	//! First @ref fplPlatformResultType.
-	fplPlatformResultType_First = fplPlatformResultType_FailedWindow,
+	fplPlatformResultType_First = fplPlatformResultType_FailedNetwork,
 	//! Last @ref fplPlatformResultType.
 	fplPlatformResultType_Last = fplPlatformResultType_Success,
 } fplPlatformResultType;
@@ -12251,6 +12278,889 @@ fpl_platform_api size_t fplGetSystemLocale(const fplLocaleFormat targetFormat, c
 fpl_platform_api size_t fplGetInputLocale(const fplLocaleFormat targetFormat, char *buffer, const size_t maxBufferLen);
 
 /** @} */
+
+// ----------------------------------------------------------------------------
+/**
+* @defgroup NetworkByteOrder Network byte order conversion
+* @brief This category contains functions for converting values between the host byte order and the network byte order (big-endian).
+* @note These functions are pure: they need neither @ref fplPlatformInit() nor @ref fplInitFlags_Network and are available even with FPL_NO_NETWORK.
+* @{
+*/
+// ----------------------------------------------------------------------------
+
+/**
+* @brief Converts a 16-bit unsigned integer from the host byte order into the network byte order (big-endian).
+* @param[in] hostValue The value in host byte order.
+* @return Returns the value in network byte order.
+*/
+fpl_common_api uint16_t fplNetworkHostToNetU16(const uint16_t hostValue);
+
+/**
+* @brief Converts a 16-bit unsigned integer from the network byte order (big-endian) into the host byte order.
+* @param[in] networkValue The value in network byte order.
+* @return Returns the value in host byte order.
+*/
+fpl_common_api uint16_t fplNetworkNetToHostU16(const uint16_t networkValue);
+
+/**
+* @brief Converts a 32-bit unsigned integer from the host byte order into the network byte order (big-endian).
+* @param[in] hostValue The value in host byte order.
+* @return Returns the value in network byte order.
+*/
+fpl_common_api uint32_t fplNetworkHostToNetU32(const uint32_t hostValue);
+
+/**
+* @brief Converts a 32-bit unsigned integer from the network byte order (big-endian) into the host byte order.
+* @param[in] networkValue The value in network byte order.
+* @return Returns the value in host byte order.
+*/
+fpl_common_api uint32_t fplNetworkNetToHostU32(const uint32_t networkValue);
+
+/**
+* @brief Converts a 64-bit unsigned integer from the host byte order into the network byte order (big-endian).
+* @param[in] hostValue The value in host byte order.
+* @return Returns the value in network byte order.
+*/
+fpl_common_api uint64_t fplNetworkHostToNetU64(const uint64_t hostValue);
+
+/**
+* @brief Converts a 64-bit unsigned integer from the network byte order (big-endian) into the host byte order.
+* @param[in] networkValue The value in network byte order.
+* @return Returns the value in host byte order.
+*/
+fpl_common_api uint64_t fplNetworkNetToHostU64(const uint64_t networkValue);
+
+/** @} */
+
+#if defined(FPL__ENABLE_NETWORK)
+
+// ----------------------------------------------------------------------------
+/**
+* @defgroup NetworkBase Network basics
+* @brief This category contains the result codes, address families and socket types that every other network category builds on.
+* @details
+* The network subsystem is a thin layer over BSD sockets (POSIX) and Winsock 2 (Win32) and requires @ref fplInitFlags_Network.
+* Pure helpers (byte order, make/parse/format of addresses and endpoints) work without it.
+*
+* Blocking and non-blocking:
+* - Every socket is blocking by default, see @ref fplNetworkSocketFlags_NonBlocking and @ref fplNetworkSocketSetBlocking().
+* - A non-blocking call that cannot make progress returns @ref fplNetworkResult_WouldBlock, a non-blocking connect returns @ref fplNetworkResult_InProgress.
+* - @ref fplNetworkPoll() waits for any number of sockets at once, with a timeout.
+* - @ref fplNetworkResolve() and @ref fplNetworkPing() always block, the operating systems have no portable non-blocking variant.
+* - FPL never creates a thread for networking. Put blocking calls into a thread of your own (@ref fplThreadCreate()) when the caller must not stall.
+*
+* Threads: one thread may send while another thread receives on the same socket.
+* To wake a thread that blocks in a receive, call @ref fplNetworkSocketShutdown() and close the socket only after that thread has returned.
+*
+* Signals: no send raises SIGPIPE, a closed connection is reported as @ref fplNetworkResult_ConnectionReset.
+* Interrupted system calls (EINTR) are repeated internally.
+* @{
+*/
+// ----------------------------------------------------------------------------
+
+/**
+* @enum fplNetworkResult
+* @brief An enumeration of network result codes.
+*/
+typedef enum fplNetworkResult {
+	//! An error without a matching result code, see @ref fplNetworkGetLastNativeError().
+	fplNetworkResult_Unknown = -1,
+	//! The operation has succeeded.
+	fplNetworkResult_Success = 0,
+	//! An argument is invalid, e.g. a null pointer, an invalid socket or a family that does not match the socket.
+	fplNetworkResult_InvalidArguments,
+	//! The network subsystem is not initialized, see @ref fplInitFlags_Network.
+	fplNetworkResult_NotInitialized,
+	//! The operating system does not support the family, the socket type or the option (e.g. no IPv6 stack, local sockets before Windows 10 version 1803).
+	fplNetworkResult_NotSupported,
+	//! The function is not implemented on this platform.
+	fplNetworkResult_NotImplemented,
+	//! The system has no socket handles, buffers or memory left.
+	fplNetworkResult_OutOfResources,
+	//! The operation is not allowed, e.g. a privileged port, a broadcast without @ref fplNetworkSocketOption_Broadcast or ICMP for this user.
+	fplNetworkResult_AccessDenied,
+	//! The non-blocking socket cannot make any progress right now, try again later or wait with @ref fplNetworkPoll().
+	fplNetworkResult_WouldBlock,
+	//! The non-blocking connect has started, see @ref fplNetworkSocketConnect().
+	fplNetworkResult_InProgress,
+	//! The timeout has expired.
+	fplNetworkResult_Timeout,
+	//! The peer has closed the connection gracefully, no more data will arrive.
+	fplNetworkResult_Closed,
+	//! The peer has refused the connection, nothing listens on the endpoint.
+	fplNetworkResult_ConnectionRefused,
+	//! The peer has reset the connection, or a send hit a connection that is closed or shut down for sending.
+	fplNetworkResult_ConnectionReset,
+	//! The local system has aborted the connection.
+	fplNetworkResult_ConnectionAborted,
+	//! The socket is not connected.
+	fplNetworkResult_NotConnected,
+	//! The socket is connected already.
+	fplNetworkResult_AlreadyConnected,
+	//! The local endpoint is used by another socket already.
+	fplNetworkResult_AddressInUse,
+	//! The local endpoint does not belong to this system.
+	fplNetworkResult_AddressNotAvailable,
+	//! The network is down or cannot be reached from this system.
+	fplNetworkResult_NetworkUnreachable,
+	//! The host cannot be reached.
+	fplNetworkResult_HostUnreachable,
+	//! The host name does not exist or has no address of the requested family, see @ref fplNetworkResolve().
+	fplNetworkResult_HostNotFound,
+	//! The path of a local socket does not exist.
+	fplNetworkResult_NotFound,
+	//! The received datagram was larger than the buffer, its rest is lost.
+	fplNetworkResult_MessageTruncated,
+	//! The datagram is larger than the protocol allows.
+	fplNetworkResult_MessageTooLarge,
+
+	//! First @ref fplNetworkResult.
+	fplNetworkResult_First = fplNetworkResult_Unknown,
+	//! Last @ref fplNetworkResult.
+	fplNetworkResult_Last = fplNetworkResult_MessageTooLarge,
+} fplNetworkResult;
+
+/**
+* @enum fplNetworkAddressFamily
+* @brief An enumeration of network address families.
+*/
+typedef enum fplNetworkAddressFamily {
+	//! No address family.
+	fplNetworkAddressFamily_None = 0,
+	//! Internet Protocol version 4 (AF_INET).
+	fplNetworkAddressFamily_IPv4,
+	//! Internet Protocol version 6 (AF_INET6).
+	fplNetworkAddressFamily_IPv6,
+	//! Local socket addressed by a file system path (AF_UNIX), e.g. the QMP socket of QEMU. Requires Windows 10 version 1803 or newer, which supports stream sockets only.
+	fplNetworkAddressFamily_Local,
+} fplNetworkAddressFamily;
+
+/**
+* @enum fplNetworkSocketType
+* @brief An enumeration of network socket types.
+*/
+typedef enum fplNetworkSocketType {
+	//! No socket type.
+	fplNetworkSocketType_None = 0,
+	//! Connection-oriented byte stream: TCP for IPv4/IPv6, a local stream socket for @ref fplNetworkAddressFamily_Local.
+	fplNetworkSocketType_Stream,
+	//! Connectionless datagrams: UDP for IPv4/IPv6, a local datagram socket for @ref fplNetworkAddressFamily_Local (POSIX only).
+	fplNetworkSocketType_Datagram,
+} fplNetworkSocketType;
+
+/**
+* @brief Gets the string representation of a network result.
+* @param[in] result The @ref fplNetworkResult.
+* @return Returns the name of the result, e.g. "WouldBlock".
+*/
+fpl_common_api const char *fplNetworkGetResultName(const fplNetworkResult result);
+
+/**
+* @brief Gets the native error code of the last failed network call on the calling thread.
+* @return Returns errno on POSIX or WSAGetLastError() on Win32.
+* @note Call it right after the failing function, any other call can overwrite it.
+*/
+fpl_platform_api int32_t fplNetworkGetLastNativeError(void);
+
+/** @} */
+
+// ----------------------------------------------------------------------------
+/**
+* @defgroup NetworkIPv4 Network IPv4
+* @brief This category contains the IPv4 address type and its functions.
+* @{
+*/
+// ----------------------------------------------------------------------------
+
+/**
+* @def FPL_NETWORK_IPV4_STRING_MAX_LENGTH
+* @brief The maximum number of characters of an IPv4 address in text form ("255.255.255.255"), including the null-terminator.
+*/
+#define FPL_NETWORK_IPV4_STRING_MAX_LENGTH 16
+
+/**
+* @union fplNetworkAddressIPv4
+* @brief An IPv4 address in network byte order.
+*/
+typedef union fplNetworkAddressIPv4 {
+	//! The four numbers of the address, bytes[0] is the first number of the text form (127 for "127.0.0.1").
+	uint8_t bytes[4];
+	//! The same four bytes as one 32-bit value in network byte order, convert it with @ref fplNetworkNetToHostU32() before doing arithmetic.
+	uint32_t value;
+} fplNetworkAddressIPv4;
+
+/**
+* @brief Makes an IPv4 address from its four numbers, in the order of the text form.
+* @param[in] a The first number.
+* @param[in] b The second number.
+* @param[in] c The third number.
+* @param[in] d The fourth number.
+* @return Returns the @ref fplNetworkAddressIPv4.
+*/
+fpl_common_api fplNetworkAddressIPv4 fplNetworkMakeAddressIPv4(const uint8_t a, const uint8_t b, const uint8_t c, const uint8_t d);
+
+/**
+* @brief Makes the IPv4 wildcard address 0.0.0.0 (INADDR_ANY), which binds a socket to every local interface.
+* @return Returns the @ref fplNetworkAddressIPv4.
+*/
+fpl_common_api fplNetworkAddressIPv4 fplNetworkMakeAddressIPv4Any(void);
+
+/**
+* @brief Makes the IPv4 loopback address 127.0.0.1 (INADDR_LOOPBACK).
+* @return Returns the @ref fplNetworkAddressIPv4.
+*/
+fpl_common_api fplNetworkAddressIPv4 fplNetworkMakeAddressIPv4Loopback(void);
+
+/**
+* @brief Makes the IPv4 limited broadcast address 255.255.255.255 (INADDR_BROADCAST).
+* @return Returns the @ref fplNetworkAddressIPv4.
+*/
+fpl_common_api fplNetworkAddressIPv4 fplNetworkMakeAddressIPv4Broadcast(void);
+
+/**
+* @brief Parses an IPv4 address in dotted-decimal text form, e.g. "192.168.1.42".
+* @param[in] text The text to parse.
+* @param[in] textLen The number of characters or zero for computing the length automatically.
+* @param[out] outAddress Reference to the @ref fplNetworkAddressIPv4.
+* @return Returns true when the whole text is a valid address, false otherwise.
+* @note Strict: exactly four decimal numbers from 0 to 255, without leading zeros; shortened ("127.1"), octal and hexadecimal forms are rejected on every platform.
+*/
+fpl_common_api bool fplNetworkParseAddressIPv4(const char *text, const size_t textLen, fplNetworkAddressIPv4 *outAddress);
+
+/**
+* @brief Formats an IPv4 address in dotted-decimal text form.
+* @param[in] address Reference to the @ref fplNetworkAddressIPv4.
+* @param[out] buffer The target buffer or fpl_null for querying the required size.
+* @param[in] maxBufferLen The maximum number of characters of the buffer, including the null-terminator.
+* @return Returns the number of required/written characters, excluding the null-terminator, see the output buffer conventions.
+*/
+fpl_common_api size_t fplNetworkFormatAddressIPv4(const fplNetworkAddressIPv4 *address, char *buffer, const size_t maxBufferLen);
+
+/** @} */
+
+// ----------------------------------------------------------------------------
+/**
+* @defgroup NetworkIPv6 Network IPv6
+* @brief This category contains the IPv6 address type and its functions.
+* @{
+*/
+// ----------------------------------------------------------------------------
+
+/**
+* @def FPL_NETWORK_IPV6_STRING_MAX_LENGTH
+* @brief The maximum number of characters of an IPv6 address in text form ("ffff:ffff:ffff:ffff:ffff:ffff:255.255.255.255"), including the null-terminator, without a scope id.
+*/
+#define FPL_NETWORK_IPV6_STRING_MAX_LENGTH 46
+
+/**
+* @union fplNetworkAddressIPv6
+* @brief An IPv6 address in network byte order.
+*/
+typedef union fplNetworkAddressIPv6 {
+	//! The sixteen bytes of the address, bytes[0] is the highest byte of the first group.
+	uint8_t bytes[16];
+	//! The eight 16-bit groups in network byte order, convert them with @ref fplNetworkNetToHostU16() before reading them.
+	uint16_t groups[8];
+} fplNetworkAddressIPv6;
+
+/**
+* @brief Makes an IPv6 address from its eight 16-bit groups, in host byte order and in the order of the text form.
+* @param[in] a The first group.
+* @param[in] b The second group.
+* @param[in] c The third group.
+* @param[in] d The fourth group.
+* @param[in] e The fifth group.
+* @param[in] f The sixth group.
+* @param[in] g The seventh group.
+* @param[in] h The eighth group.
+* @return Returns the @ref fplNetworkAddressIPv6.
+*/
+fpl_common_api fplNetworkAddressIPv6 fplNetworkMakeAddressIPv6(const uint16_t a, const uint16_t b, const uint16_t c, const uint16_t d, const uint16_t e, const uint16_t f, const uint16_t g, const uint16_t h);
+
+/**
+* @brief Makes the IPv6 wildcard address "::" (in6addr_any), which binds a socket to every local interface.
+* @return Returns the @ref fplNetworkAddressIPv6.
+*/
+fpl_common_api fplNetworkAddressIPv6 fplNetworkMakeAddressIPv6Any(void);
+
+/**
+* @brief Makes the IPv6 loopback address "::1" (in6addr_loopback).
+* @return Returns the @ref fplNetworkAddressIPv6.
+*/
+fpl_common_api fplNetworkAddressIPv6 fplNetworkMakeAddressIPv6Loopback(void);
+
+/**
+* @brief Makes the IPv4-mapped IPv6 address "::ffff:a.b.c.d" of an IPv4 address, which a socket with @ref fplNetworkSocketFlags_DualStack uses for IPv4 peers.
+* @param[in] address The @ref fplNetworkAddressIPv4.
+* @return Returns the @ref fplNetworkAddressIPv6.
+*/
+fpl_common_api fplNetworkAddressIPv6 fplNetworkMakeAddressIPv6MappedIPv4(const fplNetworkAddressIPv4 address);
+
+/**
+* @brief Gets the IPv4 address out of an IPv4-mapped IPv6 address.
+* @param[in] address Reference to the @ref fplNetworkAddressIPv6.
+* @param[out] outAddress Reference to the @ref fplNetworkAddressIPv4.
+* @return Returns true when the address is IPv4-mapped and the IPv4 address was written, false otherwise.
+*/
+fpl_common_api bool fplNetworkTryGetMappedIPv4(const fplNetworkAddressIPv6 *address, fplNetworkAddressIPv4 *outAddress);
+
+/**
+* @brief Parses an IPv6 address in text form, e.g. "fe80::1" or "::ffff:192.168.1.42".
+* @param[in] text The text to parse.
+* @param[in] textLen The number of characters or zero for computing the length automatically.
+* @param[out] outAddress Reference to the @ref fplNetworkAddressIPv6.
+* @return Returns true when the whole text is a valid address, false otherwise.
+* @note Accepts every form of RFC 4291: hexadecimal groups in any case, one "::" and an embedded IPv4 address in the last 32 bits. Brackets and scope ids are rejected, see @ref fplNetworkParseEndpoint().
+*/
+fpl_common_api bool fplNetworkParseAddressIPv6(const char *text, const size_t textLen, fplNetworkAddressIPv6 *outAddress);
+
+/**
+* @brief Formats an IPv6 address in the canonical text form of RFC 5952.
+* @param[in] address Reference to the @ref fplNetworkAddressIPv6.
+* @param[out] buffer The target buffer or fpl_null for querying the required size.
+* @param[in] maxBufferLen The maximum number of characters of the buffer, including the null-terminator.
+* @return Returns the number of required/written characters, excluding the null-terminator, see the output buffer conventions.
+* @note Lower case without leading zeros, the longest run of two or more zero groups becomes "::" (the first one on a tie), IPv4-mapped addresses are written as "::ffff:a.b.c.d".
+*/
+fpl_common_api size_t fplNetworkFormatAddressIPv6(const fplNetworkAddressIPv6 *address, char *buffer, const size_t maxBufferLen);
+
+/** @} */
+
+// ----------------------------------------------------------------------------
+/**
+* @defgroup NetworkEndpoint Network endpoints and name resolution
+* @brief This category contains the endpoint type (an address with a port or the path of a local socket) and the name resolution.
+* @{
+*/
+// ----------------------------------------------------------------------------
+
+/**
+* @def FPL_NETWORK_LOCAL_PATH_MAX_LENGTH
+* @brief The maximum number of characters of a local socket path, including the null-terminator (sun_path of Linux and Windows).
+* @note BSD and macOS allow only 104 characters including the null-terminator, @ref fplNetworkMakeEndpointLocal() checks the limit of the platform.
+*/
+#define FPL_NETWORK_LOCAL_PATH_MAX_LENGTH 108
+
+/**
+* @def FPL_NETWORK_ENDPOINT_STRING_MAX_LENGTH
+* @brief The maximum number of characters of any endpoint in text form, including the null-terminator; covers "[address%scope]:port" and every local socket path.
+*/
+#define FPL_NETWORK_ENDPOINT_STRING_MAX_LENGTH 128
+
+/**
+* @struct fplNetworkEndpoint
+* @brief Stores an endpoint: an IPv4/IPv6 address with a port, or the path of a local socket.
+*/
+typedef struct fplNetworkEndpoint {
+	union {
+		//! The IPv4 address, valid for @ref fplNetworkAddressFamily_IPv4.
+		fplNetworkAddressIPv4 ipv4;
+		//! The IPv6 address, valid for @ref fplNetworkAddressFamily_IPv6.
+		fplNetworkAddressIPv6 ipv6;
+		//! The null-terminated file system path, valid for @ref fplNetworkAddressFamily_Local.
+		char localPath[FPL_NETWORK_LOCAL_PATH_MAX_LENGTH];
+	};
+	//! The IPv6 scope id (the index of the network interface) for link-local addresses, zero otherwise.
+	uint32_t scopeId;
+	//! The @ref fplNetworkAddressFamily.
+	fplNetworkAddressFamily family;
+	//! The port in host byte order, unused for @ref fplNetworkAddressFamily_Local.
+	uint16_t port;
+} fplNetworkEndpoint;
+
+/**
+* @brief Makes an IPv4 endpoint.
+* @param[in] address The @ref fplNetworkAddressIPv4.
+* @param[in] port The port in host byte order, zero lets the system choose one when binding.
+* @return Returns the @ref fplNetworkEndpoint.
+*/
+fpl_common_api fplNetworkEndpoint fplNetworkMakeEndpointIPv4(const fplNetworkAddressIPv4 address, const uint16_t port);
+
+/**
+* @brief Makes an IPv6 endpoint.
+* @param[in] address The @ref fplNetworkAddressIPv6.
+* @param[in] port The port in host byte order, zero lets the system choose one when binding.
+* @param[in] scopeId The index of the network interface for link-local addresses, zero otherwise.
+* @return Returns the @ref fplNetworkEndpoint.
+*/
+fpl_common_api fplNetworkEndpoint fplNetworkMakeEndpointIPv6(const fplNetworkAddressIPv6 address, const uint16_t port, const uint32_t scopeId);
+
+/**
+* @brief Makes a local socket endpoint from a file system path, e.g. "/tmp/qmp.sock".
+* @param[in] path The null-terminated path of the socket file.
+* @param[out] outEndpoint Reference to the @ref fplNetworkEndpoint.
+* @return Returns true when the path fits the limit of the platform, false when it is empty or too long.
+* @note The socket file stays after the listening socket is closed, delete it with @ref fplFileDelete() before binding again.
+*/
+fpl_common_api bool fplNetworkMakeEndpointLocal(const char *path, fplNetworkEndpoint *outEndpoint);
+
+/**
+* @brief Parses a numeric endpoint in text form: "a.b.c.d:port", "[ipv6]:port" or "[ipv6%scope]:port".
+* @param[in] text The text to parse.
+* @param[in] textLen The number of characters or zero for computing the length automatically.
+* @param[out] outEndpoint Reference to the @ref fplNetworkEndpoint.
+* @return Returns true when the whole text is a valid endpoint, false otherwise.
+* @note A missing port ("a.b.c.d" or a bare IPv6 address without brackets) gives port zero. The scope must be numeric. Host names are not resolved here, see @ref fplNetworkResolve(), and local paths are made with @ref fplNetworkMakeEndpointLocal().
+*/
+fpl_common_api bool fplNetworkParseEndpoint(const char *text, const size_t textLen, fplNetworkEndpoint *outEndpoint);
+
+/**
+* @brief Formats an endpoint in text form: "a.b.c.d:port", "[ipv6]:port", "[ipv6%scope]:port" or the path of a local socket.
+* @param[in] endpoint Reference to the @ref fplNetworkEndpoint.
+* @param[out] buffer The target buffer or fpl_null for querying the required size.
+* @param[in] maxBufferLen The maximum number of characters of the buffer, including the null-terminator.
+* @return Returns the number of required/written characters, excluding the null-terminator, see the output buffer conventions.
+*/
+fpl_common_api size_t fplNetworkFormatEndpoint(const fplNetworkEndpoint *endpoint, char *buffer, const size_t maxBufferLen);
+
+/**
+* @brief Compares two endpoints: family, address, port and scope id, or the path for local sockets.
+* @param[in] a Reference to the first @ref fplNetworkEndpoint.
+* @param[in] b Reference to the second @ref fplNetworkEndpoint.
+* @return Returns true when both endpoints are equal, false otherwise.
+* @note An IPv4 endpoint and its IPv4-mapped IPv6 endpoint are not equal.
+*/
+fpl_common_api bool fplNetworkIsEndpointEqual(const fplNetworkEndpoint *a, const fplNetworkEndpoint *b);
+
+/**
+* @enum fplNetworkResolveFlags
+* @brief An enumeration of name resolution flags.
+*/
+typedef enum fplNetworkResolveFlags {
+	//! No flags.
+	fplNetworkResolveFlags_None = 0,
+	//! Accept numeric addresses only and never ask a name server (AI_NUMERICHOST).
+	fplNetworkResolveFlags_NumericOnly = 1 << 0,
+	//! A null host name gives the wildcard address for binding a server instead of the loopback address (AI_PASSIVE).
+	fplNetworkResolveFlags_Passive = 1 << 1,
+	//! Return only the families that have a configured address on this system (AI_ADDRCONFIG).
+	fplNetworkResolveFlags_ConfiguredOnly = 1 << 2,
+} fplNetworkResolveFlags;
+//! fplNetworkResolveFlags operator overloads for C++
+FPL_ENUM_AS_FLAGS_OPERATORS(fplNetworkResolveFlags);
+
+/**
+* @struct fplNetworkResolveHints
+* @brief Stores the hints for @ref fplNetworkResolve().
+*/
+typedef struct fplNetworkResolveHints {
+	//! Only this family or @ref fplNetworkAddressFamily_None for IPv4 and IPv6, @ref fplNetworkAddressFamily_Local is not allowed.
+	fplNetworkAddressFamily family;
+	//! The @ref fplNetworkResolveFlags.
+	fplNetworkResolveFlags flags;
+} fplNetworkResolveHints;
+
+/**
+* @brief Resolves a host name or a numeric address into endpoints, using the name resolution of the operating system (getaddrinfo).
+* @param[in] hostName The host name (e.g. "localhost") or a numeric IPv4/IPv6 address, or fpl_null for the loopback address or, with @ref fplNetworkResolveFlags_Passive, the wildcard address.
+* @param[in] port The port written into every endpoint, in host byte order.
+* @param[in] hints Reference to the @ref fplNetworkResolveHints or fpl_null for both IP families without flags.
+* @param[out] outEndpoints The target array or fpl_null for counting only.
+* @param[in] maxEndpointCount The number of entries of the target array.
+* @param[out] outEndpointCount Reference to the number of endpoints found, which can be larger than maxEndpointCount; only the first maxEndpointCount are written.
+* @return Returns @ref fplNetworkResult_Success when at least one endpoint was found, @ref fplNetworkResult_HostNotFound when the name does not exist, another result otherwise.
+* @note Always blocks until the name server answers or gives up, which can take seconds. Call it from a thread of your own when the caller must not stall.
+* @note The endpoints keep the order of the operating system (RFC 6724) without duplicates, connecting to one after the other is the intended use.
+*/
+fpl_platform_api fplNetworkResult fplNetworkResolve(const char *hostName, const uint16_t port, const fplNetworkResolveHints *hints, fplNetworkEndpoint *outEndpoints, const size_t maxEndpointCount, size_t *outEndpointCount);
+
+/** @} */
+
+// ----------------------------------------------------------------------------
+/**
+* @defgroup NetworkSocket Network sockets
+* @brief This category contains the socket handle and the functions all socket types share: create, close, blocking mode, bind, options, endpoints, errors and shutdown.
+* @{
+*/
+// ----------------------------------------------------------------------------
+
+/**
+* @union fplInternalSocketHandle
+* @brief A union containing the internal socket handle for any platform.
+*/
+typedef union fplInternalSocketHandle {
+#if defined(FPL_PLATFORM_WINDOWS)
+	//! Win32 socket handle.
+	fpl__Win32SocketHandle win32Socket;
+#elif defined(FPL_SUBPLATFORM_POSIX)
+	//! POSIX socket file descriptor.
+	fpl__POSIXSocketHandle posixSocket;
+#endif
+} fplInternalSocketHandle;
+
+/**
+* @enum fplNetworkSocketFlags
+* @brief An enumeration of socket creation flags.
+*/
+typedef enum fplNetworkSocketFlags {
+	//! No flags, a blocking socket.
+	fplNetworkSocketFlags_None = 0,
+	//! Create the socket non-blocking, see @ref fplNetworkSocketSetBlocking().
+	fplNetworkSocketFlags_NonBlocking = 1 << 0,
+	//! A server can bind its port again right after a restart, while old connections still wait in TIME_WAIT. POSIX sets SO_REUSEADDR, Windows allows this already and never lets a second socket share the port.
+	fplNetworkSocketFlags_ReuseAddress = 1 << 1,
+	//! An IPv6 socket also serves IPv4 peers through IPv4-mapped addresses (IPV6_V6ONLY off). Ignored for other families, without it an IPv6 socket is IPv6-only on every platform.
+	fplNetworkSocketFlags_DualStack = 1 << 2,
+} fplNetworkSocketFlags;
+//! fplNetworkSocketFlags operator overloads for C++
+FPL_ENUM_AS_FLAGS_OPERATORS(fplNetworkSocketFlags);
+
+/**
+* @struct fplNetworkSocket
+* @brief The socket handle structure.
+* @note Sockets are never inherited by child processes started with @ref fplProcessStart().
+*/
+typedef struct fplNetworkSocket {
+	//! The internal socket handle.
+	fplInternalSocketHandle internalHandle;
+	//! The @ref fplNetworkAddressFamily the socket was created with.
+	fplNetworkAddressFamily family;
+	//! The @ref fplNetworkSocketType the socket was created with.
+	fplNetworkSocketType type;
+	//! The @ref fplNetworkSocketFlags, @ref fplNetworkSocketFlags_NonBlocking follows @ref fplNetworkSocketSetBlocking().
+	fplNetworkSocketFlags flags;
+	//! The socket is valid.
+	fpl_b32 isValid;
+} fplNetworkSocket;
+
+/**
+* @enum fplNetworkSocketOption
+* @brief An enumeration of socket options, all values are 32-bit integers.
+*/
+typedef enum fplNetworkSocketOption {
+	//! No option.
+	fplNetworkSocketOption_None = 0,
+	//! Timeout in milliseconds for blocking receives, zero waits without limit (SO_RCVTIMEO). An expired receive returns @ref fplNetworkResult_Timeout.
+	fplNetworkSocketOption_ReceiveTimeout,
+	//! Timeout in milliseconds for blocking sends, zero waits without limit (SO_SNDTIMEO). An expired send returns @ref fplNetworkResult_Timeout.
+	fplNetworkSocketOption_SendTimeout,
+	//! Size of the receive buffer of the operating system in bytes (SO_RCVBUF). Reads back the value that was set on every platform, although Linux reserves twice as much internally. Setting it turns off the automatic buffer tuning of Linux for this socket.
+	fplNetworkSocketOption_ReceiveBufferSize,
+	//! Size of the send buffer of the operating system in bytes (SO_SNDBUF). Reads back the value that was set on every platform, although Linux reserves twice as much internally. Setting it turns off the automatic buffer tuning of Linux for this socket.
+	fplNetworkSocketOption_SendBufferSize,
+	//! 1 sends small writes at once instead of collecting them (TCP_NODELAY), IPv4/IPv6 stream sockets only.
+	fplNetworkSocketOption_NoDelay,
+	//! 1 sends keep-alive probes on an idle connection (SO_KEEPALIVE), stream sockets only.
+	fplNetworkSocketOption_KeepAlive,
+	//! 1 allows sending to broadcast addresses (SO_BROADCAST), IPv4 datagram sockets only.
+	fplNetworkSocketOption_Broadcast,
+	//! Seconds a close waits for unsent data, -1 for the default close in the background (SO_LINGER). Zero resets the connection on close.
+	fplNetworkSocketOption_Linger,
+	//! Time-to-live (IPv4) or hop limit (IPv6) of outgoing unicast packets (IP_TTL, IPV6_UNICAST_HOPS).
+	fplNetworkSocketOption_TimeToLive,
+} fplNetworkSocketOption;
+
+/**
+* @enum fplNetworkShutdownMode
+* @brief An enumeration of socket shutdown modes.
+*/
+typedef enum fplNetworkShutdownMode {
+	//! No more receives, a thread blocking in a receive wakes up.
+	fplNetworkShutdownMode_Receive = 0,
+	//! No more sends, the peer receives @ref fplNetworkResult_Closed once it has read everything.
+	fplNetworkShutdownMode_Send,
+	//! No more receives and no more sends.
+	fplNetworkShutdownMode_Both,
+} fplNetworkShutdownMode;
+
+/**
+* @enum fplNetworkReceiveFlags
+* @brief An enumeration of receive flags.
+*/
+typedef enum fplNetworkReceiveFlags {
+	//! No flags.
+	fplNetworkReceiveFlags_None = 0,
+	//! Read the data without removing it from the receive queue (MSG_PEEK).
+	fplNetworkReceiveFlags_Peek = 1 << 0,
+	//! Block until the buffer is full, the connection is closed or an error occurs (MSG_WAITALL), blocking stream sockets only.
+	fplNetworkReceiveFlags_WaitAll = 1 << 1,
+} fplNetworkReceiveFlags;
+//! fplNetworkReceiveFlags operator overloads for C++
+FPL_ENUM_AS_FLAGS_OPERATORS(fplNetworkReceiveFlags);
+
+/**
+* @brief Creates a socket.
+* @param[in] family The @ref fplNetworkAddressFamily.
+* @param[in] type The @ref fplNetworkSocketType.
+* @param[in] flags The @ref fplNetworkSocketFlags.
+* @param[out] outSocket Reference to the @ref fplNetworkSocket.
+* @return Returns @ref fplNetworkResult_Success when the socket was created, another result otherwise.
+* @note The socket must be released with @ref fplNetworkSocketClose().
+*/
+fpl_platform_api fplNetworkResult fplNetworkSocketCreate(const fplNetworkAddressFamily family, const fplNetworkSocketType type, const fplNetworkSocketFlags flags, fplNetworkSocket *outSocket);
+
+/**
+* @brief Closes a socket and resets it to zero.
+* @param[in, out] networkSocket Reference to the @ref fplNetworkSocket.
+* @note Closing does not wake a thread that blocks on the socket, call @ref fplNetworkSocketShutdown() first.
+* @note The file of a bound local socket stays, delete it with @ref fplFileDelete().
+*/
+fpl_platform_api void fplNetworkSocketClose(fplNetworkSocket *networkSocket);
+
+/**
+* @brief Switches a socket between blocking and non-blocking mode.
+* @param[in, out] networkSocket Reference to the @ref fplNetworkSocket.
+* @param[in] blocking True for blocking, false for non-blocking.
+* @return Returns @ref fplNetworkResult_Success when the mode was changed, another result otherwise.
+*/
+fpl_platform_api fplNetworkResult fplNetworkSocketSetBlocking(fplNetworkSocket *networkSocket, const bool blocking);
+
+/**
+* @brief Binds a socket to a local endpoint.
+* @param[in] networkSocket Reference to the @ref fplNetworkSocket.
+* @param[in] localEndpoint Reference to the local @ref fplNetworkEndpoint, its family must match the socket. Port zero lets the system choose one, see @ref fplNetworkSocketGetLocalEndpoint().
+* @return Returns @ref fplNetworkResult_Success when the socket was bound, another result otherwise.
+*/
+fpl_platform_api fplNetworkResult fplNetworkSocketBind(const fplNetworkSocket *networkSocket, const fplNetworkEndpoint *localEndpoint);
+
+/**
+* @brief Sets a socket option.
+* @param[in] networkSocket Reference to the @ref fplNetworkSocket.
+* @param[in] option The @ref fplNetworkSocketOption.
+* @param[in] value The new value, see @ref fplNetworkSocketOption for the unit.
+* @return Returns @ref fplNetworkResult_Success when the option was set, @ref fplNetworkResult_NotSupported when the option does not apply to the socket, another result otherwise.
+*/
+fpl_platform_api fplNetworkResult fplNetworkSocketSetOption(const fplNetworkSocket *networkSocket, const fplNetworkSocketOption option, const int32_t value);
+
+/**
+* @brief Gets a socket option.
+* @param[in] networkSocket Reference to the @ref fplNetworkSocket.
+* @param[in] option The @ref fplNetworkSocketOption.
+* @param[out] outValue Reference to the value, see @ref fplNetworkSocketOption for the unit.
+* @return Returns @ref fplNetworkResult_Success when the option was read, another result otherwise.
+*/
+fpl_platform_api fplNetworkResult fplNetworkSocketGetOption(const fplNetworkSocket *networkSocket, const fplNetworkSocketOption option, int32_t *outValue);
+
+/**
+* @brief Gets the local endpoint a socket is bound to (getsockname), e.g. the port the system has chosen.
+* @param[in] networkSocket Reference to the @ref fplNetworkSocket.
+* @param[out] outEndpoint Reference to the @ref fplNetworkEndpoint.
+* @return Returns @ref fplNetworkResult_Success when the endpoint was written, another result otherwise.
+*/
+fpl_platform_api fplNetworkResult fplNetworkSocketGetLocalEndpoint(const fplNetworkSocket *networkSocket, fplNetworkEndpoint *outEndpoint);
+
+/**
+* @brief Gets the endpoint of the peer of a connected socket (getpeername).
+* @param[in] networkSocket Reference to the @ref fplNetworkSocket.
+* @param[out] outEndpoint Reference to the @ref fplNetworkEndpoint.
+* @return Returns @ref fplNetworkResult_Success when the endpoint was written, @ref fplNetworkResult_NotConnected when the socket has no peer, another result otherwise.
+*/
+fpl_platform_api fplNetworkResult fplNetworkSocketGetRemoteEndpoint(const fplNetworkSocket *networkSocket, fplNetworkEndpoint *outEndpoint);
+
+/**
+* @brief Gets and clears the pending error of a socket (SO_ERROR), e.g. the outcome of a non-blocking connect.
+* @param[in] networkSocket Reference to the @ref fplNetworkSocket.
+* @return Returns @ref fplNetworkResult_Success when no error is pending, the pending error otherwise.
+*/
+fpl_platform_api fplNetworkResult fplNetworkSocketGetError(const fplNetworkSocket *networkSocket);
+
+/**
+* @brief Shuts down the receiving, the sending or both directions of a socket.
+* @param[in] networkSocket Reference to the @ref fplNetworkSocket.
+* @param[in] mode The @ref fplNetworkShutdownMode.
+* @return Returns @ref fplNetworkResult_Success when the socket was shut down, another result otherwise.
+* @note This is the way to wake a thread that blocks in a receive on the same socket.
+*/
+fpl_platform_api fplNetworkResult fplNetworkSocketShutdown(const fplNetworkSocket *networkSocket, const fplNetworkShutdownMode mode);
+
+/** @} */
+
+// ----------------------------------------------------------------------------
+/**
+* @defgroup NetworkPoll Network polling
+* @brief This category contains the function that waits for several sockets at once.
+* @{
+*/
+// ----------------------------------------------------------------------------
+
+/**
+* @enum fplNetworkPollFlags
+* @brief An enumeration of poll flags, the states a socket can be waited for.
+*/
+typedef enum fplNetworkPollFlags {
+	//! No flags.
+	fplNetworkPollFlags_None = 0,
+	//! Data can be received without blocking, a listening socket has a connection to accept, or the peer has closed (the receive then returns @ref fplNetworkResult_Closed).
+	fplNetworkPollFlags_Read = 1 << 0,
+	//! Data can be sent without blocking, or a non-blocking connect has finished (read its outcome with @ref fplNetworkSocketGetError()).
+	fplNetworkPollFlags_Write = 1 << 1,
+	//! Returned only: an error is pending, see @ref fplNetworkSocketGetError().
+	fplNetworkPollFlags_Error = 1 << 2,
+	//! Returned only: the connection was closed or reset.
+	fplNetworkPollFlags_HangUp = 1 << 3,
+	//! Returned only: the socket is not valid.
+	fplNetworkPollFlags_Invalid = 1 << 4,
+} fplNetworkPollFlags;
+//! fplNetworkPollFlags operator overloads for C++
+FPL_ENUM_AS_FLAGS_OPERATORS(fplNetworkPollFlags);
+
+/**
+* @struct fplNetworkPollEntry
+* @brief Stores one socket for @ref fplNetworkPoll().
+*/
+typedef struct fplNetworkPollEntry {
+	//! Reference to the @ref fplNetworkSocket or fpl_null for an entry that is skipped.
+	const fplNetworkSocket *networkSocket;
+	//! Opaque user data, not touched by FPL.
+	void *userData;
+	//! The @ref fplNetworkPollFlags to wait for, only @ref fplNetworkPollFlags_Read and @ref fplNetworkPollFlags_Write are used.
+	fplNetworkPollFlags requestedFlags;
+	//! The @ref fplNetworkPollFlags that occurred, written by @ref fplNetworkPoll().
+	fplNetworkPollFlags returnedFlags;
+} fplNetworkPollEntry;
+
+/**
+* @brief Waits until at least one of the sockets is ready or the timeout expires (poll on POSIX, select on Win32).
+* @param[in, out] entries The array of @ref fplNetworkPollEntry.
+* @param[in] entryCount The number of entries, there is no upper limit.
+* @param[in] timeout The timeout in milliseconds, zero only checks the states, @ref FPL_TIMEOUT_INFINITE waits without limit.
+* @param[out] outReadyCount Reference to the number of entries with returned flags or fpl_null.
+* @return Returns @ref fplNetworkResult_Success when at least one socket is ready, @ref fplNetworkResult_Timeout when none became ready in time, another result otherwise.
+* @note Works with blocking and non-blocking sockets alike.
+*/
+fpl_platform_api fplNetworkResult fplNetworkPoll(fplNetworkPollEntry *entries, const size_t entryCount, const fplTimeoutValue timeout, size_t *outReadyCount);
+
+/** @} */
+
+// ----------------------------------------------------------------------------
+/**
+* @defgroup NetworkTCP Network TCP (stream sockets)
+* @brief This category contains the functions for connection-oriented stream sockets: TCP over IPv4/IPv6 and local stream sockets.
+* @details
+* Server: @ref fplNetworkSocketCreate(), @ref fplNetworkSocketBind(), @ref fplNetworkSocketListen(), then @ref fplNetworkSocketAccept() per client.
+* Client: @ref fplNetworkSocketCreate(), @ref fplNetworkSocketConnect(), then @ref fplNetworkSocketSend() and @ref fplNetworkSocketReceive().
+* A stream has no message boundaries: one send can arrive in several receives and several sends in one receive.
+* @{
+*/
+// ----------------------------------------------------------------------------
+
+/**
+* @brief Lets a bound stream socket listen for incoming connections.
+* @param[in] networkSocket Reference to the bound @ref fplNetworkSocket.
+* @param[in] backlog The maximum number of pending connections or zero for the maximum of the system (SOMAXCONN).
+* @return Returns @ref fplNetworkResult_Success when the socket listens, another result otherwise.
+*/
+fpl_platform_api fplNetworkResult fplNetworkSocketListen(const fplNetworkSocket *networkSocket, const uint32_t backlog);
+
+/**
+* @brief Accepts the next pending connection of a listening socket.
+* @param[in] listenSocket Reference to the listening @ref fplNetworkSocket.
+* @param[in] flags The @ref fplNetworkSocketFlags of the new socket, only @ref fplNetworkSocketFlags_NonBlocking is used.
+* @param[out] outSocket Reference to the new connected @ref fplNetworkSocket.
+* @param[out] outRemoteEndpoint Reference to the @ref fplNetworkEndpoint of the peer or fpl_null.
+* @return Returns @ref fplNetworkResult_Success when a connection was accepted, @ref fplNetworkResult_WouldBlock when a non-blocking listening socket has no pending connection, another result otherwise.
+* @note The new socket never inherits the blocking mode of the listening socket, on any platform; it follows the flags.
+*/
+fpl_platform_api fplNetworkResult fplNetworkSocketAccept(const fplNetworkSocket *listenSocket, const fplNetworkSocketFlags flags, fplNetworkSocket *outSocket, fplNetworkEndpoint *outRemoteEndpoint);
+
+/**
+* @brief Connects a socket to a remote endpoint.
+* @param[in] networkSocket Reference to the @ref fplNetworkSocket.
+* @param[in] remoteEndpoint Reference to the remote @ref fplNetworkEndpoint, its family must match the socket.
+* @return Returns @ref fplNetworkResult_Success when connected, another result otherwise. A non-blocking socket returns @ref fplNetworkResult_InProgress, then wait with @ref fplNetworkPoll() for @ref fplNetworkPollFlags_Write and read the outcome with @ref fplNetworkSocketGetError().
+* @note A blocking connect waits as long as the operating system decides, often more than a minute for an unreachable host. For a timeout of your own, connect non-blocking and poll.
+* @note On a datagram socket this only sets the default peer for @ref fplNetworkSocketSend() and lets @ref fplNetworkSocketReceive() take datagrams of that peer only, nothing is sent.
+*/
+fpl_platform_api fplNetworkResult fplNetworkSocketConnect(const fplNetworkSocket *networkSocket, const fplNetworkEndpoint *remoteEndpoint);
+
+/**
+* @brief Sends data on a connected socket.
+* @param[in] networkSocket Reference to the connected @ref fplNetworkSocket.
+* @param[in] data Reference to the data.
+* @param[in] dataSize The number of bytes to send.
+* @param[out] outSentSize Reference to the number of bytes sent, which can be less than dataSize; send the rest with a further call.
+* @return Returns @ref fplNetworkResult_Success when at least one byte was sent, @ref fplNetworkResult_WouldBlock when a non-blocking socket could not take a single byte, another result otherwise.
+*/
+fpl_platform_api fplNetworkResult fplNetworkSocketSend(const fplNetworkSocket *networkSocket, const void *data, const size_t dataSize, size_t *outSentSize);
+
+/**
+* @brief Receives data from a connected socket.
+* @param[in] networkSocket Reference to the connected @ref fplNetworkSocket.
+* @param[out] buffer Reference to the target buffer.
+* @param[in] maxBufferSize The size of the target buffer in bytes.
+* @param[in] flags The @ref fplNetworkReceiveFlags.
+* @param[out] outReceivedSize Reference to the number of bytes received.
+* @return Returns @ref fplNetworkResult_Success when at least one byte was received, @ref fplNetworkResult_Closed when the peer has closed the connection gracefully, @ref fplNetworkResult_WouldBlock when nothing waits on a non-blocking socket, @ref fplNetworkResult_Timeout when @ref fplNetworkSocketOption_ReceiveTimeout has expired, another result otherwise.
+*/
+fpl_platform_api fplNetworkResult fplNetworkSocketReceive(const fplNetworkSocket *networkSocket, void *buffer, const size_t maxBufferSize, const fplNetworkReceiveFlags flags, size_t *outReceivedSize);
+
+/** @} */
+
+// ----------------------------------------------------------------------------
+/**
+* @defgroup NetworkUDP Network UDP (datagram sockets)
+* @brief This category contains the functions for connectionless datagram sockets: UDP over IPv4/IPv6 and local datagram sockets (POSIX only).
+* @details
+* Each datagram arrives whole or not at all, in no guaranteed order and possibly not at all.
+* Bind a socket to receive on a known port, @ref fplNetworkSocketConnect() a socket to talk to one peer with @ref fplNetworkSocketSend() and @ref fplNetworkSocketReceive().
+* @{
+*/
+// ----------------------------------------------------------------------------
+
+/**
+* @brief Sends one datagram to a remote endpoint.
+* @param[in] networkSocket Reference to the datagram @ref fplNetworkSocket.
+* @param[in] data Reference to the data.
+* @param[in] dataSize The number of bytes of the datagram.
+* @param[in] remoteEndpoint Reference to the remote @ref fplNetworkEndpoint, its family must match the socket.
+* @param[out] outSentSize Reference to the number of bytes sent, always dataSize on success.
+* @return Returns @ref fplNetworkResult_Success when the datagram was sent, @ref fplNetworkResult_MessageTooLarge when it is larger than the protocol allows, @ref fplNetworkResult_WouldBlock when a non-blocking socket has no room, another result otherwise.
+*/
+fpl_platform_api fplNetworkResult fplNetworkSocketSendTo(const fplNetworkSocket *networkSocket, const void *data, const size_t dataSize, const fplNetworkEndpoint *remoteEndpoint, size_t *outSentSize);
+
+/**
+* @brief Receives one datagram and the endpoint it came from.
+* @param[in] networkSocket Reference to the datagram @ref fplNetworkSocket.
+* @param[out] buffer Reference to the target buffer.
+* @param[in] maxBufferSize The size of the target buffer in bytes.
+* @param[in] flags The @ref fplNetworkReceiveFlags, @ref fplNetworkReceiveFlags_WaitAll is not allowed.
+* @param[out] outRemoteEndpoint Reference to the @ref fplNetworkEndpoint of the sender or fpl_null.
+* @param[out] outReceivedSize Reference to the number of bytes received.
+* @return Returns @ref fplNetworkResult_Success when a datagram was received, @ref fplNetworkResult_MessageTruncated when it was larger than the buffer (outReceivedSize is maxBufferSize, the rest is lost), @ref fplNetworkResult_WouldBlock when nothing waits on a non-blocking socket, @ref fplNetworkResult_Timeout when @ref fplNetworkSocketOption_ReceiveTimeout has expired, another result otherwise.
+* @note An ICMP "port unreachable" caused by an earlier send is never reported here, on any platform.
+*/
+fpl_platform_api fplNetworkResult fplNetworkSocketReceiveFrom(const fplNetworkSocket *networkSocket, void *buffer, const size_t maxBufferSize, const fplNetworkReceiveFlags flags, fplNetworkEndpoint *outRemoteEndpoint, size_t *outReceivedSize);
+
+/** @} */
+
+// ----------------------------------------------------------------------------
+/**
+* @defgroup NetworkICMP Network ICMP (ping)
+* @brief This category contains the ICMP echo request (ping).
+* @{
+*/
+// ----------------------------------------------------------------------------
+
+/**
+* @struct fplNetworkPingResult
+* @brief Stores the reply of @ref fplNetworkPing().
+*/
+typedef struct fplNetworkPingResult {
+	//! The @ref fplNetworkEndpoint that has answered, the port is zero.
+	fplNetworkEndpoint responder;
+	//! The round trip time in microseconds, measured by FPL around the request.
+	uint64_t roundTripMicroseconds;
+	//! The number of payload bytes of the reply.
+	uint32_t replyPayloadSize;
+	//! The time-to-live (IPv4) or hop limit (IPv6) of the reply, zero when the platform does not report it.
+	uint8_t timeToLive;
+} fplNetworkPingResult;
+
+/**
+* @brief Sends one ICMP echo request (ping) to the address of an endpoint and waits for the reply.
+* @param[in] target Reference to the @ref fplNetworkEndpoint to ping, IPv4 or IPv6, the port is ignored.
+* @param[in] payloadSize The number of payload bytes or zero for the default of 32 bytes.
+* @param[in] timeout The timeout in milliseconds, @ref FPL_TIMEOUT_INFINITE waits without limit.
+* @param[out] outResult Reference to the @ref fplNetworkPingResult or fpl_null.
+* @return Returns @ref fplNetworkResult_Success when the reply has arrived, @ref fplNetworkResult_Timeout when no reply came in time, @ref fplNetworkResult_AccessDenied when the system does not allow ICMP for this user, another result otherwise.
+* @note Always blocks until the reply arrives or the timeout expires.
+* @note Linux uses an unprivileged ICMP datagram socket, which requires the group of the process in net.ipv4.ping_group_range (open on most desktop distributions), and falls back to a raw socket for root. Win32 uses IcmpSendEcho2/Icmp6SendEcho2, which work without administrator rights.
+*/
+fpl_platform_api fplNetworkResult fplNetworkPing(const fplNetworkEndpoint *target, const uint32_t payloadSize, const fplTimeoutValue timeout, fplNetworkPingResult *outResult);
+
+/** @} */
+
+#endif // FPL__ENABLE_NETWORK
 
 // Ignore any doxygen documentation from here
 /// @cond FPL_INTERNALS
@@ -19921,9 +20831,10 @@ fpl_common_api fplSettings fplMakeDefaultSettings(void) {
 }
 
 #define FPL__PLATFORMRESULTTYPE_COUNT FPL__ENUM_COUNT(fplPlatformResultType_First, fplPlatformResultType_Last)
-fplStaticAssert(fplPlatformResultType_FailedWindow == fplPlatformResultType_First);
+fplStaticAssert(fplPlatformResultType_FailedNetwork == fplPlatformResultType_First);
 fplStaticAssert(fplPlatformResultType_Success == fplPlatformResultType_Last);
 fpl_globalvar const char *fpl__global_platformResultTypeNameTable[] = {
+	FPL__ENUM_NAME("Failed Network", fplPlatformResultType_FailedNetwork),
 	FPL__ENUM_NAME("Failed Window", fplPlatformResultType_FailedWindow),
 	FPL__ENUM_NAME("Failed Audio", fplPlatformResultType_FailedAudio),
 	FPL__ENUM_NAME("Failed Video", fplPlatformResultType_FailedVideo),
