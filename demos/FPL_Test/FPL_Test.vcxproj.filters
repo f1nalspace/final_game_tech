@@ -7,6 +7,7 @@
     <ClInclude Include="final_test.h" />
     <ClInclude Include="security_tests.c" />
     <ClInclude Include="process_tests.c" />
+    <ClInclude Include="network_tests.c" />
     <ClInclude Include="..\..\final_platform_layer.h" />
   </ItemGroup>
 </Project>

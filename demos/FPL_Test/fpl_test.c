@@ -14,6 +14,9 @@ Author:
 	Torsten Spaete
 
 Changelog:
+	## 2026-12-17
+	- Added the network tests from network_tests.c, wired in through TestNetwork()
+
 	## 2026-10-21
 	- Added a timestamp test across fplPlatformInit and fplPlatformRelease
 
@@ -119,6 +122,7 @@ License:
 
 #include "security_tests.c"
 #include "process_tests.c"
+#include "network_tests.c"
 
 static void TestColdInit(void) {
 	ftMsg("Test Cold-Initialize of InitPlatform\n");
@@ -2181,6 +2185,24 @@ static void TestProcess(void) {
 	fplPlatformRelease();
 }
 
+static void TestNetwork(void) {
+	ftMsg("Network tests\n");
+	FPLNetworkTests_Helpers();
+	FPLNetworkTests_NotInitialized();
+	if (!fplPlatformInit(fplInitFlags_None, fpl_null)) {
+		ftFail("Failed to initialize platform");
+		return;
+	}
+	FPLNetworkTests_NotInitialized();
+	fplPlatformRelease();
+	if (!fplPlatformInit(fplInitFlags_Network, fpl_null)) {
+		ftFail("Failed to initialize platform with network");
+		return;
+	}
+	FPLNetworkTests_Sockets();
+	fplPlatformRelease();
+}
+
 static void TestSecurity(void) {
 	ftMsg("Security & stability tests\n");
 	if (!fplPlatformInit(fplInitFlags_None, fpl_null)) {
@@ -2221,6 +2243,7 @@ int main(int argc, char *args[]) {
 	TestAtomics();
 	TestThreading();
 	TestProcess();
+	TestNetwork();
 	TestGamepadPollMerge();
 	return 0;
 }

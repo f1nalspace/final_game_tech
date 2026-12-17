@@ -28,6 +28,7 @@ set(MY_HEADER_FILES
 	"final_test.h"
 	"security_tests.c"
 	"process_tests.c"
+	"network_tests.c"
 	)
 
 set(MY_TRANSLATION_UNITS
