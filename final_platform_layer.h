@@ -12812,7 +12812,7 @@ typedef enum fplNetworkSocketFlags {
 	fplNetworkSocketFlags_None = 0,
 	//! Create the socket non-blocking, see @ref fplNetworkSocketSetBlocking().
 	fplNetworkSocketFlags_NonBlocking = 1 << 0,
-	//! A server can bind its port again right after a restart, while old connections still wait in TIME_WAIT. POSIX sets SO_REUSEADDR, Windows allows this already and never lets a second socket share the port.
+	//! A server can bind its port again right after a restart, while old connections still wait in TIME_WAIT. POSIX sets SO_REUSEADDR and needs the flag on the old server too, its connections in TIME_WAIT keep the setting. Windows allows this already and never lets a second socket share the port.
 	fplNetworkSocketFlags_ReuseAddress = 1 << 1,
 	//! An IPv6 socket also serves IPv4 peers through IPv4-mapped addresses (IPV6_V6ONLY off). Ignored for other families, without it an IPv6 socket is IPv6-only on every platform.
 	fplNetworkSocketFlags_DualStack = 1 << 2,
