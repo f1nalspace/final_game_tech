@@ -25519,7 +25519,8 @@ fpl_platform_api fplSeconds fplTimestampElapsed(const fplTimestamp start, const 
 	if (freq.QuadPart <= 0) {
 		return(0.0);
 	}
-	uint64_t delta = finish.win32.qpc.QuadPart - start.win32.qpc.QuadPart;
+	// Signed, a finish before the start gives a negative time instead of a wrapped one
+	int64_t delta = finish.win32.qpc.QuadPart - start.win32.qpc.QuadPart;
 	fplSeconds result = (fplSeconds)(delta / (double)freq.QuadPart);
 	return(result);
 }
@@ -28158,7 +28159,8 @@ fpl_platform_api fplTimestamp fplTimestampQuery(void) {
 }
 
 fpl_platform_api fplSeconds fplTimestampElapsed(const fplTimestamp start, const fplTimestamp finish) {
-	uint64_t deltaSeconds = finish.posix.seconds - start.posix.seconds;
+	// Signed, a finish before the start gives a negative time instead of a wrapped one
+	int64_t deltaSeconds = (int64_t)finish.posix.seconds - (int64_t)start.posix.seconds;
 	int64_t deltaNanos = finish.posix.nanoSeconds - start.posix.nanoSeconds;
 	if (deltaNanos < 0) {
 		--deltaSeconds;
