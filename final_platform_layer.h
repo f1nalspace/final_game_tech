@@ -12698,7 +12698,7 @@ fpl_common_api fplNetworkEndpoint fplNetworkMakeEndpointIPv6(const fplNetworkAdd
 * @brief Makes a local socket endpoint from a file system path, e.g. "/tmp/qmp.sock".
 * @param[in] path The null-terminated path of the socket file.
 * @param[out] outEndpoint Reference to the @ref fplNetworkEndpoint.
-* @return Returns true when the path fits the limit of the platform, false when it is empty or too long.
+* @return Returns true when the path fits the limit of the platform, false when it is empty or too long, which are argument errors.
 * @note The socket file stays after the listening socket is closed, delete it with @ref fplFileDelete() before binding again.
 */
 fpl_common_api bool fplNetworkMakeEndpointLocal(const char *path, fplNetworkEndpoint *outEndpoint);
@@ -12709,7 +12709,7 @@ fpl_common_api bool fplNetworkMakeEndpointLocal(const char *path, fplNetworkEndp
 * @param[in] textLen The number of characters or zero for computing the length automatically.
 * @param[out] outEndpoint Reference to the @ref fplNetworkEndpoint.
 * @return Returns true when the whole text is a valid endpoint, false otherwise.
-* @note A missing port ("a.b.c.d" or a bare IPv6 address without brackets) gives port zero. The scope must be numeric. Host names are not resolved here, see @ref fplNetworkResolve(), and local paths are made with @ref fplNetworkMakeEndpointLocal().
+* @note A missing port ("a.b.c.d", "[ipv6]" or a bare IPv6 address without brackets) gives port zero. Port and scope are decimal numbers without leading zeros. Host names are not resolved here, see @ref fplNetworkResolve(), and local paths are made with @ref fplNetworkMakeEndpointLocal().
 */
 fpl_common_api bool fplNetworkParseEndpoint(const char *text, const size_t textLen, fplNetworkEndpoint *outEndpoint);
 
@@ -12719,6 +12719,7 @@ fpl_common_api bool fplNetworkParseEndpoint(const char *text, const size_t textL
 * @param[out] buffer The target buffer or fpl_null for querying the required size.
 * @param[in] maxBufferLen The maximum number of characters of the buffer, including the null-terminator.
 * @return Returns the number of required/written characters, excluding the null-terminator, see the output buffer conventions.
+* @note IPv4 and IPv6 endpoints always carry the port, the scope is written only when it is not zero.
 */
 fpl_common_api size_t fplNetworkFormatEndpoint(const fplNetworkEndpoint *endpoint, char *buffer, const size_t maxBufferLen);
 
