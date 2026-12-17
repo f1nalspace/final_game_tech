@@ -253,7 +253,7 @@ SOFTWARE.
 	- Changed: [Win32] On Windows XP a child inherits every inheritable handle, the handle list needs Windows Vista
 
 	#### Network
-	- New: Added init flag fplInitFlags_Network, which is not part of fplInitFlags_All
+	- New: Added init flag fplInitFlags_Network, which is part of fplInitFlags_All
 	- New: Added define FPL_NO_NETWORK that removes the network subsystem
 	- New: Added result fplPlatformResultType_FailedNetwork
 	- New: Added function fplNetworkGetResultName()
