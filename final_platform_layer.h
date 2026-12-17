@@ -160,7 +160,7 @@ SOFTWARE.
 
 /**
 	@file final_platform_layer.h
-	@version v1.0.1
+	@version v1.1.0
 	@author Torsten Spaete
 	@brief Final Platform Layer (FPL) - A C99 Single-Header-File Platform Abstraction Library
 */
@@ -172,10 +172,11 @@ SOFTWARE.
 	@page page_changelog Changelog
 	@tableofcontents
 
-	## v1.0.1
+	## v1.1.0
 
 	### Overview
 	- New process API for starting and controlling child processes and scripts (fplProcess*)
+	- New network API: sockets over IPv4, IPv6 and local paths, TCP, UDP, polling, name resolution and ping (fplNetwork*)
 	- Proper X11 input handling
 	- UTF8 decode and encode is now culture-invariant
 	- The clipboard has no size limit anymore, in neither direction
@@ -191,6 +192,7 @@ SOFTWARE.
 	- Changed: fplClipboardGetText is now returning the total number of characters required or returns zero on errors and takes a size_t as the destination length
 	- Changed: [X11] Builds with FPL_NO_RUNTIME_LINKING need libXi now (-lXi) for the relative mouse mode and the media keys, define FPL_NO_X11_XINPUT2 to build without it
 	- Changed: [Vulkan] fplVideoSurfaceVulkan.surfaceKHR is a uint64_t instead of a pointer, because VkSurfaceKHR is 64-bit on every platform
+	- Changed: [Win32] The implementation includes winsock2.h, a windows.h without WIN32_LEAN_AND_MEAN in front of it needs FPL_NO_NETWORK
 
 	### Details
 
@@ -249,6 +251,13 @@ SOFTWARE.
 	- New: Process creation flags for waiting, treating a non-zero exit code as an error, hiding the console window, detaching the child, stopping the whole process tree and killing the child when the own process exits
 	- New: Added flag fplProcessFlags_NoTerminal that starts a child without a controlling terminal, so a password or host key prompt on /dev/tty fails at once instead of hanging in the terminal the application was started from - [POSIX] a session of its own through setsid(), without detaching the child otherwise, [Win32] no effect
 	- Changed: [Win32] On Windows XP a child inherits every inheritable handle, the handle list needs Windows Vista
+
+	#### Network
+	- New: Added init flag fplInitFlags_Network, which is not part of fplInitFlags_All
+	- New: Added define FPL_NO_NETWORK that removes the network subsystem
+	- New: Added result fplPlatformResultType_FailedNetwork
+	- New: Added function fplNetworkGetResultName()
+	- New: Added function fplNetworkGetLastNativeError()
 
 	#### Threading
 	- Fixed: fplThreadWaitForOne waited on the native thread handle, which a thread closes/frees itself when it ends - the wait now runs on the thread state, like fplThreadWaitForAll/Any always did
@@ -2902,8 +2911,8 @@ SOFTWARE.
 
 //! Version of this library, so an application can report which build it was compiled against
 #define FPL_VERSION_MAJOR 1
-#define FPL_VERSION_MINOR 0
-#define FPL_VERSION_PATCH 1
+#define FPL_VERSION_MINOR 1
+#define FPL_VERSION_PATCH 0
 
 // Two expansion steps are required here, because the argument of the # operator is not macro-expanded, so the outer macro expands the version constant to its number first
 #define FPL__STRINGIFY_EXPANDED(value) #value
