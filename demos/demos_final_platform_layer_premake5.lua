@@ -352,6 +352,7 @@ group "Network"
 	include "FPL_NetworkHost/premake5";
 	include "FPL_NetworkClient/premake5";
 	include "FPL_Chat/premake5";
+	include "FPL_HTTPServer/premake5";
 
 group "Test"
 	include "FPL_Test/premake5";
