@@ -5220,7 +5220,7 @@ fpl_platform_api fplMilliseconds fplMillisecondsQuery(void);
 * @brief Gets the delta value from two @ref fplTimestamp values in seconds.
 * @param[in] start The starting @ref fplTimestamp.
 * @param[in] finish The ending @ref fplTimestamp.
-* @return Returns the resulting elapsed time in seconds as @ref fplSeconds.
+* @return Returns the resulting elapsed time in seconds as @ref fplSeconds, negative when finish was taken before start.
 */
 fpl_platform_api fplSeconds fplTimestampElapsed(const fplTimestamp start, const fplTimestamp finish);
 
