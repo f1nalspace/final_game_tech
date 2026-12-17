@@ -348,6 +348,10 @@ group "Window"
 	include "FPL_Window/premake5";
 	include "FPL_MultiWindow/premake5";
 	
+group "Network"
+	include "FPL_NetworkHost/premake5";
+	include "FPL_NetworkClient/premake5";
+
 group "Test"
 	include "FPL_Test/premake5";
 
