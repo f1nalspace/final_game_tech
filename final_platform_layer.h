@@ -21630,6 +21630,89 @@ fpl_common_api fplColor32 fplCreateColorRGBA(const uint8_t r, const uint8_t g, c
 	return(result);
 }
 
+//
+// Network byte order
+//
+// Swaps the two bytes of a 16-bit value, compilers turn the byte swaps into a single instruction
+fpl_internal uint16_t fpl__NetworkSwapBytesU16(const uint16_t value) {
+	const uint32_t byteBitCount = 8;
+	const uint32_t byteMask = UINT8_MAX;
+	uint32_t lowByte = (uint32_t)value & byteMask;
+	uint32_t highByte = ((uint32_t)value >> byteBitCount) & byteMask;
+	uint16_t result = (uint16_t)((lowByte << byteBitCount) | highByte);
+	return(result);
+}
+
+// Swaps the four bytes of a 32-bit value
+fpl_internal uint32_t fpl__NetworkSwapBytesU32(const uint32_t value) {
+	const uint32_t halfBitCount = 16;
+	uint16_t lowHalf = (uint16_t)(value & UINT16_MAX);
+	uint16_t highHalf = (uint16_t)(value >> halfBitCount);
+	uint32_t swappedLowHalf = fpl__NetworkSwapBytesU16(lowHalf);
+	uint32_t swappedHighHalf = fpl__NetworkSwapBytesU16(highHalf);
+	uint32_t result = (swappedLowHalf << halfBitCount) | swappedHighHalf;
+	return(result);
+}
+
+// Swaps the eight bytes of a 64-bit value
+fpl_internal uint64_t fpl__NetworkSwapBytesU64(const uint64_t value) {
+	const uint32_t halfBitCount = 32;
+	uint32_t lowHalf = (uint32_t)(value & UINT32_MAX);
+	uint32_t highHalf = (uint32_t)(value >> halfBitCount);
+	uint64_t swappedLowHalf = fpl__NetworkSwapBytesU32(lowHalf);
+	uint64_t swappedHighHalf = fpl__NetworkSwapBytesU32(highHalf);
+	uint64_t result = (swappedLowHalf << halfBitCount) | swappedHighHalf;
+	return(result);
+}
+
+fpl_common_api uint16_t fplNetworkHostToNetU16(const uint16_t hostValue) {
+	if (fplIsBigEndian()) {
+		return(hostValue);
+	}
+	uint16_t result = fpl__NetworkSwapBytesU16(hostValue);
+	return(result);
+}
+
+fpl_common_api uint16_t fplNetworkNetToHostU16(const uint16_t networkValue) {
+	if (fplIsBigEndian()) {
+		return(networkValue);
+	}
+	uint16_t result = fpl__NetworkSwapBytesU16(networkValue);
+	return(result);
+}
+
+fpl_common_api uint32_t fplNetworkHostToNetU32(const uint32_t hostValue) {
+	if (fplIsBigEndian()) {
+		return(hostValue);
+	}
+	uint32_t result = fpl__NetworkSwapBytesU32(hostValue);
+	return(result);
+}
+
+fpl_common_api uint32_t fplNetworkNetToHostU32(const uint32_t networkValue) {
+	if (fplIsBigEndian()) {
+		return(networkValue);
+	}
+	uint32_t result = fpl__NetworkSwapBytesU32(networkValue);
+	return(result);
+}
+
+fpl_common_api uint64_t fplNetworkHostToNetU64(const uint64_t hostValue) {
+	if (fplIsBigEndian()) {
+		return(hostValue);
+	}
+	uint64_t result = fpl__NetworkSwapBytesU64(hostValue);
+	return(result);
+}
+
+fpl_common_api uint64_t fplNetworkNetToHostU64(const uint64_t networkValue) {
+	if (fplIsBigEndian()) {
+		return(networkValue);
+	}
+	uint64_t result = fpl__NetworkSwapBytesU64(networkValue);
+	return(result);
+}
+
 #endif // FPL__COMMON_DEFINED
 
 // ############################################################################
@@ -21726,6 +21809,724 @@ fpl_internal fplNetworkResult fpl__NetworkHandleNativeFailure(const char *operat
 	}
 	fpl__NetworkSetNativeError(nativeError);
 	return(result);
+}
+
+//
+// Address and endpoint helpers
+//
+
+// Bits of one byte and the mask of its value
+#define FPL__NETWORK_BYTE_BIT_COUNT 8
+#define FPL__NETWORK_BYTE_MASK 0xFF
+// Number bases of the text forms and the bits of one hexadecimal digit
+#define FPL__NETWORK_DECIMAL_BASE 10
+#define FPL__NETWORK_HEXADECIMAL_BASE 16
+#define FPL__NETWORK_HEXADECIMAL_DIGIT_BIT_COUNT 4
+// Value of the hexadecimal digits 'a' and 'A'
+#define FPL__NETWORK_HEXADECIMAL_LETTER_START 10
+// Most digits of a decimal 32-bit number, also enough for a hexadecimal 16-bit group
+#define FPL__NETWORK_MAX_NUMBER_DIGITS 10
+// Bytes of an IPv4 address and the IPv6 groups an embedded IPv4 address takes
+#define FPL__NETWORK_IPV4_BYTE_COUNT 4
+#define FPL__NETWORK_IPV4_GROUP_COUNT 2
+// Groups of an IPv6 address, bytes per group and the most hexadecimal digits of a group
+#define FPL__NETWORK_IPV6_GROUP_COUNT 8
+#define FPL__NETWORK_IPV6_BYTES_PER_GROUP 2
+#define FPL__NETWORK_IPV6_MAX_GROUP_DIGITS 4
+// An IPv4-mapped IPv6 address (::ffff:0:0/96): ten zero bytes, two 0xFF bytes and the IPv4 address in the last four bytes
+#define FPL__NETWORK_IPV6_MAPPED_ZERO_BYTE_COUNT 10
+#define FPL__NETWORK_IPV6_MAPPED_IPV4_OFFSET 12
+// The shortest run of zero groups that is written as "::" (RFC 5952)
+#define FPL__NETWORK_IPV6_MIN_ZERO_RUN_LENGTH 2
+// Characters the text forms use
+#define FPL__NETWORK_IPV4_SEPARATOR '.'
+#define FPL__NETWORK_IPV6_SEPARATOR ':'
+#define FPL__NETWORK_SCOPE_SEPARATOR '%'
+#define FPL__NETWORK_PORT_SEPARATOR ':'
+#define FPL__NETWORK_BRACKET_OPEN '['
+#define FPL__NETWORK_BRACKET_CLOSE ']'
+
+// Longest local socket path of this platform including the null-terminator: sun_path is 104 characters on BSD and macOS, 108 on Linux and Windows
+#if defined(FPL_SUBPLATFORM_BSD) || defined(__APPLE__)
+#	define FPL__NETWORK_PLATFORM_LOCAL_PATH_MAX_LENGTH 104
+#else
+#	define FPL__NETWORK_PLATFORM_LOCAL_PATH_MAX_LENGTH FPL_NETWORK_LOCAL_PATH_MAX_LENGTH
+#endif
+fplStaticAssert(FPL__NETWORK_PLATFORM_LOCAL_PATH_MAX_LENGTH <= FPL_NETWORK_LOCAL_PATH_MAX_LENGTH);
+
+// The length of a text: the given length or, when it is zero, the length up to the null-terminator
+fpl_internal size_t fpl__NetworkGetTextLength(const char *text, const size_t textLen) {
+	if (textLen > 0) {
+		return(textLen);
+	}
+	size_t result = fplGetStringLength(text);
+	return(result);
+}
+
+// The value of a hexadecimal digit in any case, -1 for any other character
+fpl_internal int32_t fpl__NetworkGetHexadecimalDigitValue(const char c) {
+	if (c >= '0' && c <= '9') {
+		return((int32_t)(c - '0'));
+	}
+	if (c >= 'a' && c <= 'f') {
+		return((int32_t)(c - 'a') + FPL__NETWORK_HEXADECIMAL_LETTER_START);
+	}
+	if (c >= 'A' && c <= 'F') {
+		return((int32_t)(c - 'A') + FPL__NETWORK_HEXADECIMAL_LETTER_START);
+	}
+	return(-1);
+}
+
+// Parses a decimal number that fills the whole text, without sign and without leading zeros, and is not larger than maxValue
+fpl_internal bool fpl__NetworkParseDecimal(const char *text, const size_t textLen, const uint32_t maxValue, uint32_t *outValue) {
+	if (textLen == 0 || textLen > FPL__NETWORK_MAX_NUMBER_DIGITS) {
+		return(false);
+	}
+	bool hasLeadingZero = (textLen > 1) && (text[0] == '0');
+	if (hasLeadingZero) {
+		return(false);
+	}
+	uint64_t value = 0;
+	for (size_t charIndex = 0; charIndex < textLen; ++charIndex) {
+		char c = text[charIndex];
+		if (c < '0' || c > '9') {
+			return(false);
+		}
+		uint64_t digitValue = (uint64_t)(c - '0');
+		value = value * FPL__NETWORK_DECIMAL_BASE + digitValue;
+	}
+	if (value > maxValue) {
+		return(false);
+	}
+	*outValue = (uint32_t)value;
+	return(true);
+}
+
+// Writes a number in decimal or lower case hexadecimal form without leading zeros and without null-terminator, returns the number of characters
+fpl_internal size_t fpl__NetworkWriteNumber(const uint32_t value, const uint32_t numberBase, char *buffer) {
+	const char *digitChars = "0123456789abcdef";
+	char reversedDigits[FPL__NETWORK_MAX_NUMBER_DIGITS];
+	size_t digitCount = 0;
+	uint32_t remainingValue = value;
+	do {
+		uint32_t digitValue = remainingValue % numberBase;
+		reversedDigits[digitCount] = digitChars[digitValue];
+		++digitCount;
+		remainingValue /= numberBase;
+	} while (remainingValue != 0);
+	for (size_t digitIndex = 0; digitIndex < digitCount; ++digitIndex) {
+		size_t reversedIndex = digitCount - 1 - digitIndex;
+		buffer[digitIndex] = reversedDigits[reversedIndex];
+	}
+	return(digitCount);
+}
+
+// Writes a null-terminated text without its null-terminator, returns the number of characters
+fpl_internal size_t fpl__NetworkWriteText(const char *text, char *buffer) {
+	size_t length = 0;
+	while (text[length] != 0) {
+		buffer[length] = text[length];
+		++length;
+	}
+	return(length);
+}
+
+// Gets one 16-bit group of an IPv6 address in host byte order
+fpl_internal uint16_t fpl__NetworkGetIPv6Group(const fplNetworkAddressIPv6 *address, const size_t groupIndex) {
+	size_t highByteIndex = groupIndex * FPL__NETWORK_IPV6_BYTES_PER_GROUP;
+	uint32_t highByte = address->bytes[highByteIndex];
+	uint32_t lowByte = address->bytes[highByteIndex + 1];
+	uint16_t result = (uint16_t)((highByte << FPL__NETWORK_BYTE_BIT_COUNT) | lowByte);
+	return(result);
+}
+
+// Sets one 16-bit group of an IPv6 address from host byte order
+fpl_internal void fpl__NetworkSetIPv6Group(fplNetworkAddressIPv6 *address, const size_t groupIndex, const uint16_t value) {
+	size_t highByteIndex = groupIndex * FPL__NETWORK_IPV6_BYTES_PER_GROUP;
+	address->bytes[highByteIndex] = (uint8_t)(value >> FPL__NETWORK_BYTE_BIT_COUNT);
+	address->bytes[highByteIndex + 1] = (uint8_t)(value & FPL__NETWORK_BYTE_MASK);
+}
+
+// Gets the IPv4 address of an IPv4-mapped IPv6 address (::ffff:a.b.c.d), returns false for any other address
+fpl_internal bool fpl__NetworkGetMappedIPv4(const fplNetworkAddressIPv6 *address, fplNetworkAddressIPv4 *outAddress) {
+	for (size_t byteIndex = 0; byteIndex < FPL__NETWORK_IPV6_MAPPED_ZERO_BYTE_COUNT; ++byteIndex) {
+		if (address->bytes[byteIndex] != 0) {
+			return(false);
+		}
+	}
+	for (size_t byteIndex = FPL__NETWORK_IPV6_MAPPED_ZERO_BYTE_COUNT; byteIndex < FPL__NETWORK_IPV6_MAPPED_IPV4_OFFSET; ++byteIndex) {
+		if (address->bytes[byteIndex] != UINT8_MAX) {
+			return(false);
+		}
+	}
+	for (size_t byteIndex = 0; byteIndex < FPL__NETWORK_IPV4_BYTE_COUNT; ++byteIndex) {
+		outAddress->bytes[byteIndex] = address->bytes[FPL__NETWORK_IPV6_MAPPED_IPV4_OFFSET + byteIndex];
+	}
+	return(true);
+}
+
+// Parses exactly four decimal numbers from 0 to 255 separated by dots, the output is written on success only
+fpl_internal bool fpl__NetworkParseIPv4(const char *text, const size_t textLen, fplNetworkAddressIPv4 *outAddress) {
+	fplNetworkAddressIPv4 address = fplZeroInit;
+	size_t partStart = 0;
+	for (size_t partIndex = 0; partIndex < FPL__NETWORK_IPV4_BYTE_COUNT; ++partIndex) {
+		size_t partEnd = partStart;
+		while (partEnd < textLen && text[partEnd] != FPL__NETWORK_IPV4_SEPARATOR) {
+			++partEnd;
+		}
+		// The last part must end with the text, every other part with a dot
+		bool isLastPart = (partIndex == FPL__NETWORK_IPV4_BYTE_COUNT - 1);
+		bool endsWithText = (partEnd == textLen);
+		if (isLastPart != endsWithText) {
+			return(false);
+		}
+		uint32_t partValue = 0;
+		bool isValidPart = fpl__NetworkParseDecimal(text + partStart, partEnd - partStart, UINT8_MAX, &partValue);
+		if (!isValidPart) {
+			return(false);
+		}
+		address.bytes[partIndex] = (uint8_t)partValue;
+		partStart = partEnd + 1;
+	}
+	*outAddress = address;
+	return(true);
+}
+
+// Parses an IPv6 address after RFC 4291 without scope, the output is written on success only
+fpl_internal bool fpl__NetworkParseIPv6(const char *text, const size_t textLen, fplNetworkAddressIPv6 *outAddress) {
+	if (textLen == 0) {
+		return(false);
+	}
+	uint16_t groups[FPL__NETWORK_IPV6_GROUP_COUNT] = fplZeroInit;
+	size_t groupCount = 0;
+	bool hasZeroRun = false;
+	size_t zeroRunIndex = 0;
+	size_t position = 0;
+
+	// A leading colon is valid only as part of "::"
+	if (text[0] == FPL__NETWORK_IPV6_SEPARATOR) {
+		bool isDoubleColon = (textLen > 1) && (text[1] == FPL__NETWORK_IPV6_SEPARATOR);
+		if (!isDoubleColon) {
+			return(false);
+		}
+		hasZeroRun = true;
+		position = 2;
+	}
+
+	while (position < textLen) {
+		size_t tokenStart = position;
+		size_t tokenEnd = position;
+		uint32_t groupValue = 0;
+		while (tokenEnd < textLen && (tokenEnd - tokenStart) <= FPL__NETWORK_IPV6_MAX_GROUP_DIGITS) {
+			int32_t digitValue = fpl__NetworkGetHexadecimalDigitValue(text[tokenEnd]);
+			if (digitValue < 0) {
+				break;
+			}
+			groupValue = (groupValue << FPL__NETWORK_HEXADECIMAL_DIGIT_BIT_COUNT) | (uint32_t)digitValue;
+			++tokenEnd;
+		}
+
+		// An embedded IPv4 address takes the last 32 bits and ends the text
+		bool isIPv4Token = (tokenEnd < textLen) && (text[tokenEnd] == FPL__NETWORK_IPV4_SEPARATOR);
+		if (isIPv4Token) {
+			if (groupCount + FPL__NETWORK_IPV4_GROUP_COUNT > FPL__NETWORK_IPV6_GROUP_COUNT) {
+				return(false);
+			}
+			fplNetworkAddressIPv4 embeddedAddress = fplZeroInit;
+			bool isValidIPv4 = fpl__NetworkParseIPv4(text + tokenStart, textLen - tokenStart, &embeddedAddress);
+			if (!isValidIPv4) {
+				return(false);
+			}
+			uint32_t firstByte = embeddedAddress.bytes[0];
+			uint32_t secondByte = embeddedAddress.bytes[1];
+			uint32_t thirdByte = embeddedAddress.bytes[2];
+			uint32_t fourthByte = embeddedAddress.bytes[3];
+			groups[groupCount] = (uint16_t)((firstByte << FPL__NETWORK_BYTE_BIT_COUNT) | secondByte);
+			groups[groupCount + 1] = (uint16_t)((thirdByte << FPL__NETWORK_BYTE_BIT_COUNT) | fourthByte);
+			groupCount += FPL__NETWORK_IPV4_GROUP_COUNT;
+			break;
+		}
+
+		size_t digitCount = tokenEnd - tokenStart;
+		if (digitCount == 0 || digitCount > FPL__NETWORK_IPV6_MAX_GROUP_DIGITS) {
+			return(false);
+		}
+		if (groupCount == FPL__NETWORK_IPV6_GROUP_COUNT) {
+			return(false);
+		}
+		groups[groupCount] = (uint16_t)groupValue;
+		++groupCount;
+		position = tokenEnd;
+		if (position == textLen) {
+			break;
+		}
+
+		// A group is followed by one colon or by "::", a single colon must not end the text
+		if (text[position] != FPL__NETWORK_IPV6_SEPARATOR) {
+			return(false);
+		}
+		++position;
+		if (position == textLen) {
+			return(false);
+		}
+		if (text[position] == FPL__NETWORK_IPV6_SEPARATOR) {
+			if (hasZeroRun) {
+				return(false);
+			}
+			hasZeroRun = true;
+			zeroRunIndex = groupCount;
+			++position;
+		}
+	}
+
+	// "::" stands for one zero group at least, without it all groups must be given
+	if (hasZeroRun) {
+		if (groupCount == FPL__NETWORK_IPV6_GROUP_COUNT) {
+			return(false);
+		}
+	} else if (groupCount != FPL__NETWORK_IPV6_GROUP_COUNT) {
+		return(false);
+	}
+
+	fplNetworkAddressIPv6 address = fplZeroInit;
+	size_t zeroGroupCount = FPL__NETWORK_IPV6_GROUP_COUNT - groupCount;
+	for (size_t groupIndex = 0; groupIndex < groupCount; ++groupIndex) {
+		bool isAfterZeroRun = hasZeroRun && (groupIndex >= zeroRunIndex);
+		size_t targetIndex = isAfterZeroRun ? (groupIndex + zeroGroupCount) : groupIndex;
+		fpl__NetworkSetIPv6Group(&address, targetIndex, groups[groupIndex]);
+	}
+	*outAddress = address;
+	return(true);
+}
+
+// Parses an IPv6 address with an optional numeric scope ("fe80::1%3"), the outputs are written on success only
+fpl_internal bool fpl__NetworkParseIPv6WithScope(const char *text, const size_t textLen, fplNetworkAddressIPv6 *outAddress, uint32_t *outScopeId) {
+	size_t addressLength = 0;
+	while (addressLength < textLen && text[addressLength] != FPL__NETWORK_SCOPE_SEPARATOR) {
+		++addressLength;
+	}
+	uint32_t scopeId = 0;
+	bool hasScope = (addressLength < textLen);
+	if (hasScope) {
+		size_t scopeStart = addressLength + 1;
+		bool isValidScope = fpl__NetworkParseDecimal(text + scopeStart, textLen - scopeStart, UINT32_MAX, &scopeId);
+		if (!isValidScope) {
+			return(false);
+		}
+	}
+	fplNetworkAddressIPv6 address = fplZeroInit;
+	bool isValidAddress = fpl__NetworkParseIPv6(text, addressLength, &address);
+	if (!isValidAddress) {
+		return(false);
+	}
+	*outAddress = address;
+	*outScopeId = scopeId;
+	return(true);
+}
+
+// Writes an IPv4 address in dotted-decimal form with null-terminator, the buffer must hold FPL_NETWORK_IPV4_STRING_MAX_LENGTH characters
+fpl_internal size_t fpl__NetworkWriteIPv4(const fplNetworkAddressIPv4 *address, char *buffer) {
+	size_t length = 0;
+	for (size_t byteIndex = 0; byteIndex < FPL__NETWORK_IPV4_BYTE_COUNT; ++byteIndex) {
+		if (byteIndex > 0) {
+			buffer[length] = FPL__NETWORK_IPV4_SEPARATOR;
+			++length;
+		}
+		uint32_t byteValue = address->bytes[byteIndex];
+		length += fpl__NetworkWriteNumber(byteValue, FPL__NETWORK_DECIMAL_BASE, buffer + length);
+	}
+	buffer[length] = 0;
+	return(length);
+}
+
+// Writes an IPv6 address in the form of RFC 5952 with null-terminator, the buffer must hold FPL_NETWORK_IPV6_STRING_MAX_LENGTH characters
+fpl_internal size_t fpl__NetworkWriteIPv6(const fplNetworkAddressIPv6 *address, char *buffer) {
+	size_t length = 0;
+
+	// IPv4-mapped addresses end with the dotted-decimal form (RFC 5952, section 5)
+	fplNetworkAddressIPv4 mappedAddress = fplZeroInit;
+	bool isMapped = fpl__NetworkGetMappedIPv4(address, &mappedAddress);
+	if (isMapped) {
+		length += fpl__NetworkWriteText("::ffff:", buffer);
+		length += fpl__NetworkWriteIPv4(&mappedAddress, buffer + length);
+		return(length);
+	}
+
+	// The longest run of zero groups becomes "::", the first one on a tie
+	size_t bestRunStart = 0;
+	size_t bestRunLength = 0;
+	size_t currentRunStart = 0;
+	size_t currentRunLength = 0;
+	for (size_t groupIndex = 0; groupIndex < FPL__NETWORK_IPV6_GROUP_COUNT; ++groupIndex) {
+		uint16_t groupValue = fpl__NetworkGetIPv6Group(address, groupIndex);
+		if (groupValue != 0) {
+			currentRunLength = 0;
+			continue;
+		}
+		if (currentRunLength == 0) {
+			currentRunStart = groupIndex;
+		}
+		++currentRunLength;
+		if (currentRunLength > bestRunLength) {
+			bestRunStart = currentRunStart;
+			bestRunLength = currentRunLength;
+		}
+	}
+	bool hasZeroRun = (bestRunLength >= FPL__NETWORK_IPV6_MIN_ZERO_RUN_LENGTH);
+	size_t bestRunEnd = bestRunStart + bestRunLength;
+
+	size_t groupIndex = 0;
+	while (groupIndex < FPL__NETWORK_IPV6_GROUP_COUNT) {
+		if (hasZeroRun && groupIndex == bestRunStart) {
+			buffer[length] = FPL__NETWORK_IPV6_SEPARATOR;
+			buffer[length + 1] = FPL__NETWORK_IPV6_SEPARATOR;
+			length += 2;
+			groupIndex = bestRunEnd;
+			continue;
+		}
+		bool followsZeroRun = hasZeroRun && (groupIndex == bestRunEnd);
+		if (groupIndex > 0 && !followsZeroRun) {
+			buffer[length] = FPL__NETWORK_IPV6_SEPARATOR;
+			++length;
+		}
+		uint16_t groupValue = fpl__NetworkGetIPv6Group(address, groupIndex);
+		length += fpl__NetworkWriteNumber(groupValue, FPL__NETWORK_HEXADECIMAL_BASE, buffer + length);
+		++groupIndex;
+	}
+	buffer[length] = 0;
+	return(length);
+}
+
+// The length of the path of a local endpoint, FPL_NETWORK_LOCAL_PATH_MAX_LENGTH when the path has no null-terminator
+fpl_internal size_t fpl__NetworkGetLocalPathLength(const fplNetworkEndpoint *endpoint) {
+	size_t length = 0;
+	while (length < FPL_NETWORK_LOCAL_PATH_MAX_LENGTH && endpoint->localPath[length] != 0) {
+		++length;
+	}
+	return(length);
+}
+
+// Writes an endpoint in text form with null-terminator, the buffer must hold FPL_NETWORK_ENDPOINT_STRING_MAX_LENGTH characters and the path of a local endpoint must be null-terminated
+fpl_internal size_t fpl__NetworkWriteEndpoint(const fplNetworkEndpoint *endpoint, char *buffer) {
+	size_t length = 0;
+	if (endpoint->family == fplNetworkAddressFamily_Local) {
+		length += fpl__NetworkWriteText(endpoint->localPath, buffer);
+		buffer[length] = 0;
+		return(length);
+	}
+	if (endpoint->family == fplNetworkAddressFamily_IPv4) {
+		length += fpl__NetworkWriteIPv4(&endpoint->ipv4, buffer);
+	} else {
+		buffer[length] = FPL__NETWORK_BRACKET_OPEN;
+		++length;
+		length += fpl__NetworkWriteIPv6(&endpoint->ipv6, buffer + length);
+		if (endpoint->scopeId != 0) {
+			buffer[length] = FPL__NETWORK_SCOPE_SEPARATOR;
+			++length;
+			length += fpl__NetworkWriteNumber(endpoint->scopeId, FPL__NETWORK_DECIMAL_BASE, buffer + length);
+		}
+		buffer[length] = FPL__NETWORK_BRACKET_CLOSE;
+		++length;
+	}
+	buffer[length] = FPL__NETWORK_PORT_SEPARATOR;
+	++length;
+	length += fpl__NetworkWriteNumber(endpoint->port, FPL__NETWORK_DECIMAL_BASE, buffer + length);
+	buffer[length] = 0;
+	return(length);
+}
+
+// Parses a port, the output is written on success only
+fpl_internal bool fpl__NetworkParsePort(const char *text, const size_t textLen, uint16_t *outPort) {
+	uint32_t portValue = 0;
+	bool isValidPort = fpl__NetworkParseDecimal(text, textLen, UINT16_MAX, &portValue);
+	if (!isValidPort) {
+		return(false);
+	}
+	*outPort = (uint16_t)portValue;
+	return(true);
+}
+
+//
+// IPv4
+//
+fpl_common_api fplNetworkAddressIPv4 fplNetworkMakeAddressIPv4(const uint8_t a, const uint8_t b, const uint8_t c, const uint8_t d) {
+	fplNetworkAddressIPv4 result = fplZeroInit;
+	result.bytes[0] = a;
+	result.bytes[1] = b;
+	result.bytes[2] = c;
+	result.bytes[3] = d;
+	return(result);
+}
+
+fpl_common_api fplNetworkAddressIPv4 fplNetworkMakeAddressIPv4Any(void) {
+	fplNetworkAddressIPv4 result = fplNetworkMakeAddressIPv4(0, 0, 0, 0);
+	return(result);
+}
+
+fpl_common_api fplNetworkAddressIPv4 fplNetworkMakeAddressIPv4Loopback(void) {
+	// 127.0.0.1
+	const uint8_t loopbackNetwork = 127;
+	const uint8_t loopbackHost = 1;
+	fplNetworkAddressIPv4 result = fplNetworkMakeAddressIPv4(loopbackNetwork, 0, 0, loopbackHost);
+	return(result);
+}
+
+fpl_common_api fplNetworkAddressIPv4 fplNetworkMakeAddressIPv4Broadcast(void) {
+	fplNetworkAddressIPv4 result = fplNetworkMakeAddressIPv4(UINT8_MAX, UINT8_MAX, UINT8_MAX, UINT8_MAX);
+	return(result);
+}
+
+fpl_common_api bool fplNetworkParseAddressIPv4(const char *text, const size_t textLen, fplNetworkAddressIPv4 *outAddress) {
+	FPL__CheckArgumentNull(text, false);
+	FPL__CheckArgumentNull(outAddress, false);
+	size_t length = fpl__NetworkGetTextLength(text, textLen);
+	bool result = fpl__NetworkParseIPv4(text, length, outAddress);
+	return(result);
+}
+
+fpl_common_api size_t fplNetworkFormatAddressIPv4(const fplNetworkAddressIPv4 *address, char *buffer, const size_t maxBufferLen) {
+	FPL__CheckArgumentNull(address, 0);
+	char text[FPL_NETWORK_IPV4_STRING_MAX_LENGTH];
+	size_t textLength = fpl__NetworkWriteIPv4(address, text);
+	size_t result = fplCopyStringLen(text, textLength, buffer, maxBufferLen);
+	return(result);
+}
+
+//
+// IPv6
+//
+fpl_common_api fplNetworkAddressIPv6 fplNetworkMakeAddressIPv6(const uint16_t a, const uint16_t b, const uint16_t c, const uint16_t d, const uint16_t e, const uint16_t f, const uint16_t g, const uint16_t h) {
+	fplNetworkAddressIPv6 result = fplZeroInit;
+	fpl__NetworkSetIPv6Group(&result, 0, a);
+	fpl__NetworkSetIPv6Group(&result, 1, b);
+	fpl__NetworkSetIPv6Group(&result, 2, c);
+	fpl__NetworkSetIPv6Group(&result, 3, d);
+	fpl__NetworkSetIPv6Group(&result, 4, e);
+	fpl__NetworkSetIPv6Group(&result, 5, f);
+	fpl__NetworkSetIPv6Group(&result, 6, g);
+	fpl__NetworkSetIPv6Group(&result, 7, h);
+	return(result);
+}
+
+fpl_common_api fplNetworkAddressIPv6 fplNetworkMakeAddressIPv6Any(void) {
+	fplNetworkAddressIPv6 result = fplNetworkMakeAddressIPv6(0, 0, 0, 0, 0, 0, 0, 0);
+	return(result);
+}
+
+fpl_common_api fplNetworkAddressIPv6 fplNetworkMakeAddressIPv6Loopback(void) {
+	// ::1
+	const uint16_t loopbackLastGroup = 1;
+	fplNetworkAddressIPv6 result = fplNetworkMakeAddressIPv6(0, 0, 0, 0, 0, 0, 0, loopbackLastGroup);
+	return(result);
+}
+
+fpl_common_api fplNetworkAddressIPv6 fplNetworkMakeAddressIPv6MappedIPv4(const fplNetworkAddressIPv4 address) {
+	fplNetworkAddressIPv6 result = fplZeroInit;
+	for (size_t byteIndex = FPL__NETWORK_IPV6_MAPPED_ZERO_BYTE_COUNT; byteIndex < FPL__NETWORK_IPV6_MAPPED_IPV4_OFFSET; ++byteIndex) {
+		result.bytes[byteIndex] = UINT8_MAX;
+	}
+	for (size_t byteIndex = 0; byteIndex < FPL__NETWORK_IPV4_BYTE_COUNT; ++byteIndex) {
+		result.bytes[FPL__NETWORK_IPV6_MAPPED_IPV4_OFFSET + byteIndex] = address.bytes[byteIndex];
+	}
+	return(result);
+}
+
+fpl_common_api bool fplNetworkTryGetMappedIPv4(const fplNetworkAddressIPv6 *address, fplNetworkAddressIPv4 *outAddress) {
+	FPL__CheckArgumentNull(address, false);
+	FPL__CheckArgumentNull(outAddress, false);
+	bool result = fpl__NetworkGetMappedIPv4(address, outAddress);
+	return(result);
+}
+
+fpl_common_api bool fplNetworkParseAddressIPv6(const char *text, const size_t textLen, fplNetworkAddressIPv6 *outAddress) {
+	FPL__CheckArgumentNull(text, false);
+	FPL__CheckArgumentNull(outAddress, false);
+	size_t length = fpl__NetworkGetTextLength(text, textLen);
+	bool result = fpl__NetworkParseIPv6(text, length, outAddress);
+	return(result);
+}
+
+fpl_common_api size_t fplNetworkFormatAddressIPv6(const fplNetworkAddressIPv6 *address, char *buffer, const size_t maxBufferLen) {
+	FPL__CheckArgumentNull(address, 0);
+	char text[FPL_NETWORK_IPV6_STRING_MAX_LENGTH];
+	size_t textLength = fpl__NetworkWriteIPv6(address, text);
+	size_t result = fplCopyStringLen(text, textLength, buffer, maxBufferLen);
+	return(result);
+}
+
+//
+// Endpoint
+//
+fpl_common_api fplNetworkEndpoint fplNetworkMakeEndpointIPv4(const fplNetworkAddressIPv4 address, const uint16_t port) {
+	fplNetworkEndpoint result = fplZeroInit;
+	result.family = fplNetworkAddressFamily_IPv4;
+	result.ipv4 = address;
+	result.port = port;
+	return(result);
+}
+
+fpl_common_api fplNetworkEndpoint fplNetworkMakeEndpointIPv6(const fplNetworkAddressIPv6 address, const uint16_t port, const uint32_t scopeId) {
+	fplNetworkEndpoint result = fplZeroInit;
+	result.family = fplNetworkAddressFamily_IPv6;
+	result.ipv6 = address;
+	result.scopeId = scopeId;
+	result.port = port;
+	return(result);
+}
+
+fpl_common_api bool fplNetworkMakeEndpointLocal(const char *path, fplNetworkEndpoint *outEndpoint) {
+	FPL__CheckArgumentNull(path, false);
+	FPL__CheckArgumentNull(outEndpoint, false);
+	size_t pathLength = fplGetStringLength(path);
+	FPL__CheckArgumentZero(pathLength, false);
+	size_t requiredPathLength = pathLength + 1;
+	FPL__CheckArgumentMax(requiredPathLength, FPL__NETWORK_PLATFORM_LOCAL_PATH_MAX_LENGTH, false);
+	fplNetworkEndpoint endpoint = fplZeroInit;
+	endpoint.family = fplNetworkAddressFamily_Local;
+	fpl__NetworkWriteText(path, endpoint.localPath);
+	*outEndpoint = endpoint;
+	return(true);
+}
+
+fpl_common_api bool fplNetworkParseEndpoint(const char *text, const size_t textLen, fplNetworkEndpoint *outEndpoint) {
+	FPL__CheckArgumentNull(text, false);
+	FPL__CheckArgumentNull(outEndpoint, false);
+	size_t length = fpl__NetworkGetTextLength(text, textLen);
+	if (length == 0) {
+		return(false);
+	}
+	fplNetworkEndpoint endpoint = fplZeroInit;
+
+	// "[ipv6]", "[ipv6]:port", "[ipv6%scope]" or "[ipv6%scope]:port"
+	if (text[0] == FPL__NETWORK_BRACKET_OPEN) {
+		size_t closeIndex = 1;
+		while (closeIndex < length && text[closeIndex] != FPL__NETWORK_BRACKET_CLOSE) {
+			++closeIndex;
+		}
+		if (closeIndex == length) {
+			return(false);
+		}
+		bool isValidAddress = fpl__NetworkParseIPv6WithScope(text + 1, closeIndex - 1, &endpoint.ipv6, &endpoint.scopeId);
+		if (!isValidAddress) {
+			return(false);
+		}
+		size_t portSeparatorIndex = closeIndex + 1;
+		if (portSeparatorIndex < length) {
+			if (text[portSeparatorIndex] != FPL__NETWORK_PORT_SEPARATOR) {
+				return(false);
+			}
+			size_t portStart = portSeparatorIndex + 1;
+			bool isValidPort = fpl__NetworkParsePort(text + portStart, length - portStart, &endpoint.port);
+			if (!isValidPort) {
+				return(false);
+			}
+		}
+		endpoint.family = fplNetworkAddressFamily_IPv6;
+		*outEndpoint = endpoint;
+		return(true);
+	}
+
+	// No colon: "a.b.c.d", one colon: "a.b.c.d:port", more colons: a bare IPv6 address with an optional scope
+	size_t colonCount = 0;
+	size_t lastColonIndex = 0;
+	for (size_t charIndex = 0; charIndex < length; ++charIndex) {
+		if (text[charIndex] == FPL__NETWORK_PORT_SEPARATOR) {
+			++colonCount;
+			lastColonIndex = charIndex;
+		}
+	}
+	if (colonCount > 1) {
+		bool isValidAddress = fpl__NetworkParseIPv6WithScope(text, length, &endpoint.ipv6, &endpoint.scopeId);
+		if (!isValidAddress) {
+			return(false);
+		}
+		endpoint.family = fplNetworkAddressFamily_IPv6;
+		*outEndpoint = endpoint;
+		return(true);
+	}
+	size_t addressLength = (colonCount == 1) ? lastColonIndex : length;
+	bool isValidAddress = fpl__NetworkParseIPv4(text, addressLength, &endpoint.ipv4);
+	if (!isValidAddress) {
+		return(false);
+	}
+	if (colonCount == 1) {
+		size_t portStart = lastColonIndex + 1;
+		bool isValidPort = fpl__NetworkParsePort(text + portStart, length - portStart, &endpoint.port);
+		if (!isValidPort) {
+			return(false);
+		}
+	}
+	endpoint.family = fplNetworkAddressFamily_IPv4;
+	*outEndpoint = endpoint;
+	return(true);
+}
+
+fpl_common_api size_t fplNetworkFormatEndpoint(const fplNetworkEndpoint *endpoint, char *buffer, const size_t maxBufferLen) {
+	FPL__CheckArgumentNull(endpoint, 0);
+	bool isIPv4 = (endpoint->family == fplNetworkAddressFamily_IPv4);
+	bool isIPv6 = (endpoint->family == fplNetworkAddressFamily_IPv6);
+	bool isLocal = (endpoint->family == fplNetworkAddressFamily_Local);
+	bool isValidFamily = isIPv4 || isIPv6 || isLocal;
+	FPL__CheckArgumentInvalid(endpoint, !isValidFamily, 0);
+	if (isLocal) {
+		size_t pathLength = fpl__NetworkGetLocalPathLength(endpoint);
+		bool isTerminated = (pathLength < FPL_NETWORK_LOCAL_PATH_MAX_LENGTH);
+		FPL__CheckArgumentInvalid(endpoint, !isTerminated, 0);
+	}
+	char text[FPL_NETWORK_ENDPOINT_STRING_MAX_LENGTH];
+	size_t textLength = fpl__NetworkWriteEndpoint(endpoint, text);
+	size_t result = fplCopyStringLen(text, textLength, buffer, maxBufferLen);
+	return(result);
+}
+
+fpl_common_api bool fplNetworkIsEndpointEqual(const fplNetworkEndpoint *a, const fplNetworkEndpoint *b) {
+	FPL__CheckArgumentNull(a, false);
+	FPL__CheckArgumentNull(b, false);
+	if (a->family != b->family) {
+		return(false);
+	}
+	switch (a->family) {
+		case fplNetworkAddressFamily_None:
+			return(true);
+
+		case fplNetworkAddressFamily_IPv4:
+		{
+			bool result = (a->ipv4.value == b->ipv4.value) && (a->port == b->port);
+			return(result);
+		}
+
+		case fplNetworkAddressFamily_IPv6:
+		{
+			if (a->port != b->port || a->scopeId != b->scopeId) {
+				return(false);
+			}
+			for (size_t byteIndex = 0; byteIndex < fplArrayCount(a->ipv6.bytes); ++byteIndex) {
+				if (a->ipv6.bytes[byteIndex] != b->ipv6.bytes[byteIndex]) {
+					return(false);
+				}
+			}
+			return(true);
+		}
+
+		case fplNetworkAddressFamily_Local:
+		{
+			// Compares up to the null-terminator, the bytes behind it do not count
+			for (size_t charIndex = 0; charIndex < FPL_NETWORK_LOCAL_PATH_MAX_LENGTH; ++charIndex) {
+				char charA = a->localPath[charIndex];
+				char charB = b->localPath[charIndex];
+				if (charA != charB) {
+					return(false);
+				}
+				if (charA == 0) {
+					break;
+				}
+			}
+			return(true);
+		}
+
+		default:
+			return(false);
+	}
 }
 
 #endif // FPL__ENABLE_NETWORK && !FPL__NETWORK_COMMON_DEFINED
