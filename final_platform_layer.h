@@ -6352,12 +6352,12 @@ typedef enum fplInitFlags {
 	fplInitFlags_Keyboard = 1 << 5,
 	//! Enable the mouse input source. Initializes the input subsystem if not already requested.
 	fplInitFlags_Mouse = 1 << 6,
-	//! Initialize the network subsystem (sockets, name resolution, ping), see @ref NetworkBase. Not part of @ref fplInitFlags_All, request it explicitly.
+	//! Initialize the network subsystem (sockets, name resolution, ping), see @ref NetworkBase.
 	fplInitFlags_Network = 1 << 7,
 	//! Convenience alias enabling keyboard, mouse and gamepad input sources together.
 	fplInitFlags_Input = fplInitFlags_Keyboard | fplInitFlags_Mouse | fplInitFlags_Gamepad,
 	//! All init flags.
-	fplInitFlags_All = fplInitFlags_Console | fplInitFlags_Window | fplInitFlags_Video | fplInitFlags_Audio | fplInitFlags_Input,
+	fplInitFlags_All = fplInitFlags_Console | fplInitFlags_Window | fplInitFlags_Video | fplInitFlags_Audio | fplInitFlags_Input | fplInitFlags_Network,
 } fplInitFlags;
 //! InitFlags operator overloads for C++.
 FPL_ENUM_AS_FLAGS_OPERATORS(fplInitFlags);
