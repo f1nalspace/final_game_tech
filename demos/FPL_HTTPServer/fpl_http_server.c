@@ -885,20 +885,28 @@ static void HttpCloseConnection(HttpServer *server, const uint32_t connectionInd
 	--server->openConnectionCount;
 }
 
-// Fills the empty send buffer with the next piece of the body, false when there is nothing left
-static bool HttpRefillSendBuffer(HttpConnection *connection) {
-	if (connection->body.data != fpl_null && connection->bodyOffset < connection->body.length) {
+// Moves the unsent bytes to the front and fills the rest of the send buffer with the body, false when a file could not be read.
+// The headers and the start of the body go out in one send, two small sends would wait for the delayed acknowledgement of the first.
+static bool HttpFillSendBuffer(HttpConnection *connection) {
+	size_t pendingSize = connection->sendSize - connection->sendOffset;
+	for (size_t byteIndex = 0; byteIndex < pendingSize; ++byteIndex) {
+		connection->sendBuffer[byteIndex] = connection->sendBuffer[connection->sendOffset + byteIndex];
+	}
+	connection->sendOffset = 0;
+	connection->sendSize = pendingSize;
+	size_t freeSize = sizeof(connection->sendBuffer) - connection->sendSize;
+	uint8_t *target = connection->sendBuffer + connection->sendSize;
+	if (freeSize > 0 && connection->body.data != fpl_null && connection->bodyOffset < connection->body.length) {
 		size_t remainingSize = connection->body.length - connection->bodyOffset;
-		size_t pieceSize = fplMin(remainingSize, sizeof(connection->sendBuffer));
-		fplMemoryCopy(connection->body.data + connection->bodyOffset, pieceSize, connection->sendBuffer);
+		size_t pieceSize = fplMin(remainingSize, freeSize);
+		fplMemoryCopy(connection->body.data + connection->bodyOffset, pieceSize, target);
 		connection->bodyOffset += pieceSize;
-		connection->sendOffset = 0;
-		connection->sendSize = pieceSize;
+		connection->sendSize += pieceSize;
 		return(true);
 	}
-	if (connection->hasFile && connection->fileRemaining > 0) {
-		uint64_t pieceSize = fplMin(connection->fileRemaining, (uint64_t)sizeof(connection->sendBuffer));
-		uint64_t readSize = fplFileReadBlock64(&connection->file, pieceSize, connection->sendBuffer, sizeof(connection->sendBuffer));
+	if (freeSize > 0 && connection->hasFile && connection->fileRemaining > 0) {
+		uint64_t pieceSize = fplMin(connection->fileRemaining, (uint64_t)freeSize);
+		uint64_t readSize = fplFileReadBlock64(&connection->file, pieceSize, target, freeSize);
 		if (readSize == 0) {
 			// The file got shorter while it was sent, the connection cannot be saved
 			connection->fileRemaining = 0;
@@ -906,21 +914,17 @@ static bool HttpRefillSendBuffer(HttpConnection *connection) {
 			return(false);
 		}
 		connection->fileRemaining -= readSize;
-		connection->sendOffset = 0;
-		connection->sendSize = (size_t)readSize;
-		return(true);
+		connection->sendSize += (size_t)readSize;
 	}
-	return(false);
+	return(true);
 }
 
 // Sends as much as the socket takes, false when the connection has to be closed
 static bool HttpPumpResponse(HttpServer *server, HttpConnection *connection) {
 	for (;;) {
-		if (connection->sendOffset == connection->sendSize) {
-			bool hasMore = HttpRefillSendBuffer(connection);
-			if (!hasMore) {
-				break;
-			}
+		bool isFilled = HttpFillSendBuffer(connection);
+		if (!isFilled || connection->sendOffset == connection->sendSize) {
+			break;
 		}
 		size_t sentSize = 0;
 		size_t remainingSize = connection->sendSize - connection->sendOffset;
@@ -1001,6 +1005,9 @@ static void HttpAcceptConnection(HttpServer *server) {
 		fplNetworkSocketClose(&acceptedSocket);
 		return;
 	}
+	// Every answer is written in full anyway, so the last small piece of it should go out at once
+	const int32_t noDelayEnabled = 1;
+	fplNetworkSocketSetOption(&acceptedSocket, fplNetworkSocketOption_NoDelay, noDelayEnabled);
 	connection->networkSocket = acceptedSocket;
 	connection->lastActivity = fplTimestampQuery();
 	fplNetworkFormatEndpoint(&remoteEndpoint, connection->remoteText, sizeof(connection->remoteText));
