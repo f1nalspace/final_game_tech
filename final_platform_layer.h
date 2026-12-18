@@ -324,6 +324,7 @@ SOFTWARE.
 	- Fixed: [POSIX] fplPathNormalize() overflowed the stack for resolved paths of 2048 characters or more
 	- Fixed: [Win32] fplPathNormalize() read past its buffer for long paths, it has no length limit now
 	- Fixed: [POSIX] fplFileCopy() failed for overwrite=false, reported failed or partial copies as success and emptied a file copied onto itself
+	- Fixed: [Win32] An empty or too long path made the file functions use the path of an earlier call
 
 	#### Audio
 	- Fixed: Releasing audio with an async backend (e.g. PipeWire) logged an argument error, because it waited on and terminated a worker thread that async backends never create
@@ -9121,8 +9122,9 @@ fpl_common_api size_t fplCopyString(const char *source, char *dest, const size_t
 * @param[in] wideSourceLen The number of characters of the source wide string.
 * @param[in, out] utf8Dest The 8-bit destination ANSI string buffer.
 * @param[in] maxUtf8DestLen The total number of characters available in the destination buffer.
-* @return Returns the number of required/written characters, excluding the null-terminator.
+* @return Returns the number of required/written characters, excluding the null-terminator, or zero on failure.
 * @note Null terminator is always included.
+* @note On failure the destination buffer holds an empty string, when it has room for at least one character.
 */
 fpl_platform_api size_t fplWideStringToUTF8String(const wchar_t *wideSource, const size_t wideSourceLen, char *utf8Dest, const size_t maxUtf8DestLen);
 
@@ -9132,8 +9134,9 @@ fpl_platform_api size_t fplWideStringToUTF8String(const wchar_t *wideSource, con
 * @param[in] utf8SourceLen The number of characters of the UTF-8 source ANSI string.
 * @param[in, out] wideDest The 16-bit destination wide string buffer.
 * @param[in] maxWideDestLen The total number of characters available in the destination buffer.
-* @return Returns the number of required/written characters, excluding the null-terminator.
+* @return Returns the number of required/written characters, excluding the null-terminator, or zero on failure.
 * @note Null terminator is always included.
+* @note On failure the destination buffer holds an empty string, when it has room for at least one character.
 */
 fpl_platform_api size_t fplUTF8StringToWideString(const char *utf8Source, const size_t utf8SourceLen, wchar_t *wideDest, const size_t maxWideDestLen);
 
@@ -28218,6 +28221,10 @@ fpl_platform_api fplDateTimeResult fplFormatDateTime(const fplDateTime dateTime,
 // Win32 Strings
 //
 fpl_platform_api size_t fplWideStringToUTF8String(const wchar_t *wideSource, const size_t wideSourceLen, char *utf8Dest, const size_t maxUtf8DestLen) {
+	// Every failure leaves an empty destination, never the content of an earlier call
+	if (utf8Dest != fpl_null && maxUtf8DestLen > 0) {
+		utf8Dest[0] = 0;
+	}
 	FPL__CheckArgumentNull(wideSource, 0);
 	FPL__CheckArgumentZero(wideSourceLen, 0);
 	if (wideSourceLen > (size_t)INT_MAX) {
@@ -28237,6 +28244,7 @@ fpl_platform_api size_t fplWideStringToUTF8String(const wchar_t *wideSource, con
 		int writeRes = WideCharToMultiByte(CP_UTF8, 0, wideSource, (int)wideSourceLen, utf8Dest, destClamp, fpl_null, fpl_null);
 		if (writeRes <= 0) {
 			FPL__ERROR(FPL__MODULE_STRINGS, "Failed to convert wide-string to UTF-8 (write)");
+			utf8Dest[0] = 0;
 			return(0);
 		}
 		utf8Dest[result] = 0;
@@ -28244,6 +28252,10 @@ fpl_platform_api size_t fplWideStringToUTF8String(const wchar_t *wideSource, con
 	return(result);
 }
 fpl_platform_api size_t fplUTF8StringToWideString(const char *utf8Source, const size_t utf8SourceLen, wchar_t *wideDest, const size_t maxWideDestLen) {
+	// Every failure leaves an empty destination, never the content of an earlier call
+	if (wideDest != fpl_null && maxWideDestLen > 0) {
+		wideDest[0] = 0;
+	}
 	FPL__CheckArgumentNull(utf8Source, 0);
 	FPL__CheckArgumentZero(utf8SourceLen, 0);
 	if (utf8SourceLen > (size_t)INT_MAX) {
@@ -28263,6 +28275,7 @@ fpl_platform_api size_t fplUTF8StringToWideString(const char *utf8Source, const 
 		int writeRes = MultiByteToWideChar(CP_UTF8, 0, utf8Source, (int)utf8SourceLen, wideDest, destClamp);
 		if (writeRes <= 0) {
 			FPL__ERROR(FPL__MODULE_STRINGS, "Failed to convert UTF-8 to wide-string (write)");
+			wideDest[0] = 0;
 			return(0);
 		}
 		wideDest[result] = 0;
@@ -36916,6 +36929,10 @@ fpl_internal size_t fpl__EncodeUTF8CodePoint(const uint32_t codePoint, char *des
 // @NOTE(final): These conversions are locale independent; on POSIX each wchar_t holds a full Unicode code point (UTF-32).
 fpl_platform_api size_t fplWideStringToUTF8String(const wchar_t *wideSource, const size_t wideSourceLen, char *utf8Dest, const size_t maxUtf8DestLen)
 {
+	// Every failure leaves an empty destination, never the content of an earlier call
+	if (utf8Dest != fpl_null && maxUtf8DestLen > 0) {
+		utf8Dest[0] = 0;
+	}
 	FPL__CheckArgumentNull(wideSource, 0);
 	FPL__CheckArgumentZero(wideSourceLen, 0);
 
@@ -36948,6 +36965,10 @@ fpl_platform_api size_t fplWideStringToUTF8String(const wchar_t *wideSource, con
 
 fpl_platform_api size_t fplUTF8StringToWideString(const char *utf8Source, const size_t utf8SourceLen, wchar_t *wideDest, const size_t maxWideDestLen)
 {
+	// Every failure leaves an empty destination, never the content of an earlier call
+	if (wideDest != fpl_null && maxWideDestLen > 0) {
+		wideDest[0] = 0;
+	}
 	FPL__CheckArgumentNull(utf8Source, 0);
 	FPL__CheckArgumentZero(utf8SourceLen, 0);
 
