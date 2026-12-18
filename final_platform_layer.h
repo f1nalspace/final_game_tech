@@ -337,6 +337,7 @@ SOFTWARE.
 	- Fixed: fplStopAudio() could return before the audio thread had stopped
 	- Fixed: [PulseAudio] fplGetAudioDeviceInfo() hung forever on an unknown device
 	- Fixed: fplGetAudioDeviceInfo() returned true for an unknown device
+	- Fixed: fplGetAudioDevices() returned more devices than the array holds
 	- Fixed: [ALSA] An unrecovered error counted as a full period on 32-bit platforms
 
 	#### Console
@@ -12191,8 +12192,8 @@ fpl_common_api bool fplSetAudioClientReadCallback(fpl_audio_client_read_callback
 * @brief Retrieves all playback audio devices.
 * @param[in] maxDeviceCount The total number of devices available in the devices array.
 * @param[in] deviceInfoSize The size of an audio device info.
-* @param[out] outDevices The output array of audio device info structures @ref fplAudioDeviceInfo.
-* @return Returns the number of devices found.
+* @param[out] outDevices The output array of audio device info structures @ref fplAudioDeviceInfo or @ref fpl_null to query the number of devices only.
+* @return Returns the number of devices written to the array, at most maxDeviceCount, or the number of all devices when outDevices is @ref fpl_null.
 */
 fpl_common_api uint32_t fplGetAudioDevices(const uint32_t maxDeviceCount, const uint32_t deviceInfoSize, fplAudioDeviceInfo *outDevices);
 
@@ -55063,6 +55064,10 @@ fpl_common_api uint32_t fplGetAudioDevices(const uint32_t maxDeviceCount, const 
 	uint32_t stride = fplMax(sizeof(fplAudioDeviceInfo), deviceInfoSize);
 	fplAssert(audioState->common.funcTable.getAudioDevices != fpl_null);
 	uint32_t result = audioState->common.funcTable.getAudioDevices(context, backend, maxDeviceCount, stride, outDevices);
+	// Some backends return the number of all devices, more than the array holds
+	if (outDevices != fpl_null && result > maxDeviceCount) {
+		result = maxDeviceCount;
+	}
 	return(result);
 }
 
