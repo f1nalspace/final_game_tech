@@ -51,6 +51,8 @@
 	- Accessing Input Devices (Keyboard, Mouse, Gamepad)
 	- IO handling (Files, Directories, Paths)
 	- Multithreading (Threads, Mutexes, Signals, Conditions)
+	- Processes (Starting and controlling child processes and scripts)
+	- Networking (TCP and UDP sockets over IPv4 and IPv6, local sockets, name resolution, ping)
 	- String conversions UTF8 <-> WideString
 	- Allocating Memory
 	- Retrieve Hardware & OS Information
@@ -77,7 +79,7 @@
 	- Takes ages to compile because of its hundreds of translation units
 
 	@subsection subsection_intro_supported_platforms Which platforms are supported by FPL?
-	- Windows (x86/x64)
+	- Windows XP SP3 or higher (x86/x64), functions of Windows Vista or higher are loaded at runtime
 	- Linux (x86/x64/arm)
 	- Unix/BSD (x86/x64)
 
@@ -88,7 +90,8 @@
 	For more details see the page: @subpage page_support_status
 	
 	@subsection subsection_intro_supported_compilers Which compilers are supported by FPL?
-	FPL should compile on any <b>C99</b> or <b>C++11</b> compliant compiler, such as <b>MSVC</b>, <b>GCC</b>, <b>Clang</b>, etc.
+	FPL should compile on any <b>C99</b> or <b>C++11</b> compliant compiler, such as <b>MSVC</b>, <b>GCC</b>, <b>Clang</b>, <b>MinGW-w64</b>, etc.<br>
+	For the tested compilers and the Windows XP builds see the page @ref page_support_status.
 	
 	@subsection section_intro_features What can FPL do?
 	Read below a detailed feature overview of FPL:
@@ -104,6 +107,10 @@
 		- Event handling
 		- Clipboard string reading and writing
 		- Monitor-Info Iteration
+		- Display modes and the current display mode, with the exact refresh rate in millihertz where the platform reports it
+		- Keyboard grab and mouse grab
+		- Relative mouse mode with raw deltas (Win32 raw input, X11 XInput2)
+		- Cursor warp
 	- Input (Event-based or by Polling)
 		- Text input (Event-based only)
 		- Keyboard
@@ -290,7 +297,7 @@
 	#include "final_platform_layer.h"
 	@endcode
 
-	@note In a C build, every translation-unit that includes FPL must define **FPL_MULTI_TRANSLATION_UNIT** as well. This switches the internal inline functions to "static inline", so you do not get duplicate or missing symbol linker errors. This is not required in C++ builds. See @ref page_compiler_options.
+	@note FPL itself needs no further define for multiple translation-units. **FPL_MULTI_TRANSLATION_UNIT** only matters for C code that uses the public macro @ref fpl_extern_inline, such as the helper headers in demos/additions: when such a header is included in more than one C translation-unit of the same program, define **FPL_MULTI_TRANSLATION_UNIT** in all of them, so fpl_extern_inline becomes "static inline" instead of "extern inline" and the linker reports no duplicate symbols. C++ builds never need it. See @ref page_compiler_options.
 
 	@section section_usage_static_library How to use FPL in a static library?
 
@@ -1402,6 +1409,7 @@
 	@note You can overwrite the fullscreen window size by changing the value in @ref fplWindowSettings.fullscreenSize from the @ref fplSettings.window field at startup.
 	@note You can overwrite the fullscreen refresh rate by changing the value in @ref fplWindowSettings.fullscreenRefreshRate from the @ref fplSettings.window field at startup.
 	@note If width or height in the fplWindowSettings.fullscreenSize field is zero, the current desktop rectangle is used from the nearest display.
+	@note [X11] The display resolution and the refresh rate cannot be changed, the size and the refresh rate are ignored and the window goes fullscreen in the current display mode.
 
 	@section section_category_window_style_cursor Changing the window cursor
 
@@ -2077,9 +2085,11 @@
 
 	@section section_category_input_config_no_window Using input without a window
 
-	When @ref fplInitFlags_Window is not set (or @ref fplInputSettings.detachFromWindow is enabled), the keyboard and mouse backends initialize in detached mode:
-	- On Windows the Win32 backend creates a hidden HWND_MESSAGE window for raw input.
-	- On Linux the X11 backend opens its own Display connection.
+	When @ref fplInitFlags_Window is not set (or @ref fplInputSettings.detachFromWindow is enabled), the keyboard and mouse backends initialize in detached mode and poll the global input state:
+	- On Windows the Win32 backend polls the keys with GetAsyncKeyState() and the cursor with GetCursorPos() in screen coordinates. No raw input is registered. Only the raw key states (@ref fplKeyboardState.keyStatesRaw) and the modifiers are filled, the mapped button states stay released.
+	- On Linux the X11 backend opens its own Display connection and polls the keys with XQueryKeymap() and the cursor relative to the root window with XQueryPointer().
+
+	Without a window, keyboard and mouse are available by polling only (@ref fplPollKeyboardState, @ref fplPollMouseState), there are no keyboard or mouse events. Events come from the gamepads only.
 
 	The application is responsible for driving the subsystem each frame, since there is no window event loop. Either of the following works:
 	- Call @ref fplUpdateInputDevices once per frame; gamepad connect/disconnect/state events are pushed to the internal event queue and polled state is refreshed.
@@ -2097,7 +2107,7 @@
 	}
 	@endcode
 
-	See the @c FPL_ConsoleGamepad demo for a complete @c FPL_NO_WINDOW example.
+	See the @c FPL_ConsoleInput demo for a complete @c FPL_NO_WINDOW example.
 
 	@section section_category_input_config_param_gamepad_detection_frequency Controller detection frequency
 
@@ -5951,9 +5961,19 @@
 			<td>System</td>
 			<td>FPL_MULTI_TRANSLATION_UNIT</td>
 			<td>
-				Define this when FPL is included in more than one translation-unit of a C build.<br>
-				It switches the internal inline functions from "extern inline" (which is unity/single-TU only) to the multi-TU-safe "static inline", preventing duplicate/missing symbol linker errors.<br>
-				@note This only affects C builds, in C++ inline functions are already multi-TU-safe.
+				Switches the public macro @ref fpl_extern_inline from "extern inline" to "static inline" in C.<br>
+				Define this when a header that uses fpl_extern_inline (e.g. the helper headers in demos/additions) is included in more than one C translation-unit of the same program, otherwise every translation-unit emits its own external definition and the linker reports duplicate symbols.<br>
+				@note FPL itself does not use fpl_extern_inline, so FPL alone never needs this. In C++ fpl_extern_inline is always "inline" and this define has no effect.
+			</td>
+			<td>Not set by default</td>
+		</tr>
+		<tr>
+			<td>System</td>
+			<td>FPL_NO_UNDEF</td>
+			<td>
+				Define this to keep the platform macros that FPL undefines at the end of the header.<br>
+				[X11] Bool, Expose, KeyPress, KeyRelease, FocusIn, FocusOut, FontChange, None, Success, Status and Unsorted.<br>
+				[Win32] TRUE, FALSE, far, near, IN, OUT and OPTIONAL.
 			</td>
 			<td>Not set by default</td>
 		</tr>
@@ -6075,6 +6095,15 @@
 			<td>Define this to disable OSS support entirely.</td>
 			<td>Not set by default</td>
 		</tr>
+		<tr>
+			<td>Audio</td>
+			<td>FPL_PIPEWIRE_USE_REAL_HEADERS</td>
+			<td>
+				[Linux/Unix] Define this to compile the PipeWire backend against the real PipeWire/SPA headers (pipewire/pipewire.h and spa/...) instead of the declarations FPL brings along.<br>
+				The PipeWire development headers must be in the include path then.
+			</td>
+			<td>Not set by default, FPL_NO_RUNTIME_LINKING sets it</td>
+		</tr>
 
 		<tr>
 			<td>Input</td>
@@ -6097,7 +6126,10 @@
 		<tr>
 			<td>Input</td>
 			<td>FPL_NO_INPUT_RAWINPUT</td>
-			<td>Define this to disable the RawInput keyboard/mouse backend (Windows).</td>
+			<td>
+				Reserved for a RawInput keyboard/mouse backend (Windows), which FPL does not have, so this define has no effect right now.<br>
+				The relative mouse mode uses raw input regardless of it.
+			</td>
 			<td>Not set by default</td>
 		</tr>
 		<tr>
@@ -6118,6 +6150,12 @@
 			<td>Define this to disable the /dev/input/jsX gamepad backend (Linux).</td>
 			<td>Not set by default</td>
 		</tr>
+		<tr>
+			<td>Input</td>
+			<td>FPL_NO_INPUT_UNIX_GAMEPAD</td>
+			<td>Reserved for a BSD/Unix gamepad backend, which FPL does not have yet, so this define has no effect right now.</td>
+			<td>Not set by default</td>
+		</tr>
 
 		<tr>
 			<td>Network</td>
@@ -6127,6 +6165,35 @@
 				The pure helpers for byte order, addresses and endpoints stay available.
 			</td>
 			<td>Not set by default</td>
+		</tr>
+
+		<tr>
+			<td>Threading</td>
+			<td>FPL_MAX_THREAD_COUNT</td>
+			<td>
+				Number of thread slots in one bucket of the internal thread storage.<br>
+				The storage grows by further buckets on demand, so this does not limit the number of threads.
+			</td>
+			<td>256</td>
+		</tr>
+		<tr>
+			<td>Threading</td>
+			<td>FPL_MAX_THREAD_WAIT_COUNT</td>
+			<td>
+				Maximum number of threads a single call of fplThreadWaitForAll() or fplThreadWaitForAny() can wait for.<br>
+				[Win32] Must be at least 64 (MAXIMUM_WAIT_OBJECTS), otherwise the build fails.
+			</td>
+			<td>256</td>
+		</tr>
+		<tr>
+			<td>Threading</td>
+			<td>FPL_MAX_SIGNAL_WAIT_COUNT</td>
+			<td>
+				Maximum number of signals a single call of fplSignalWaitForAll() or fplSignalWaitForAny() can wait for.<br>
+				[Win32] WaitForMultipleObjects() waits for at most 64 signals (MAXIMUM_WAIT_OBJECTS), so the effective limit is lower there.<br>
+				FPL_MAX_SIGNAL_COUNT is a deprecated alias: when only FPL_MAX_SIGNAL_COUNT is defined, its value is used.
+			</td>
+			<td>256</td>
 		</tr>
 
 		<tr>
@@ -6153,12 +6220,31 @@
 			<td>Define this to crash the application on any warning logged by FPL.</td>
 			<td>Not set by default</td>
 		</tr>
+		<tr>
+			<td>Logging</td>
+			<td>FPL_LOG_KEY_EVENTS</td>
+			<td>
+				Define this to log every keyboard button event (key code and press/repeat/release) as a trace message.<br>
+				Needs FPL_LOGGING and a maximum log level of fplLogLevel_Trace or fplLogLevel_All.
+			</td>
+			<td>Not set by default</td>
+		</tr>
 
 		<tr>
 			<td>C-Runtime</td>
 			<td>FPL_NO_CRT</td>
 			<td>Define this to disable the usage of functions from the CRT.</td>
 			<td>This is not set by default.</td>
+		</tr>
+		<tr>
+			<td>C-Runtime</td>
+			<td>FPL_FORCE_MEMORY_MACROS</td>
+			<td>
+				Define this to make fplMemorySet(), fplMemoryClear() and fplMemoryCopy() use the own copy and fill loops of FPL even with the CRT, instead of memset/memcpy.<br>
+				With FPL_NO_CRT these loops are always used.<br>
+				@note FPL_NO_MEMORY_MACROS has no effect anymore.
+			</td>
+			<td>Not set by default</td>
 		</tr>
 
 		<tr>
