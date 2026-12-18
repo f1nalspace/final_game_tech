@@ -15972,6 +15972,8 @@ typedef struct fpl__XrandRApi {
 	fpl__func_xrr_XRRGetOutputInfo *XRRGetOutputInfo;
 	fpl__func_xrr_XRRFreeOutputInfo *XRRFreeOutputInfo;
 	fpl__func_xrr_XRRGetOutputPrimary *XRRGetOutputPrimary;
+	// Set in both linking modes, libHandle stays null without runtime linking
+	fpl_b32 isLoaded;
 } fpl__XrandRApi;
 
 fpl_internal void fpl__UnloadXrandRApi(fpl__XrandRApi *xrandrApi) {
@@ -16004,6 +16006,7 @@ fpl_internal bool fpl__LoadXrandRApi(fpl__XrandRApi *xrandrApi) {
 			FPL__POSIX_GET_FUNCTION_ADDRESS(FPL__MODULE_XRANDR, libHandle, libName, xrandrApi, fpl__func_xrr_XRRFreeOutputInfo, XRRFreeOutputInfo);
 			FPL__POSIX_GET_FUNCTION_ADDRESS(FPL__MODULE_XRANDR, libHandle, libName, xrandrApi, fpl__func_xrr_XRRGetOutputPrimary, XRRGetOutputPrimary);
 			xrandrApi->libHandle = libHandle;
+			xrandrApi->isLoaded = true;
 			result = true;
 		} while (0);
 		if (result) {
@@ -16053,6 +16056,8 @@ typedef struct fpl__XineramaApi {
 	fpl__func_xinerama_XineramaQueryExtension *XineramaQueryExtension;
 	fpl__func_xinerama_XineramaIsActive *XineramaIsActive;
 	fpl__func_xinerama_XineramaQueryScreens *XineramaQueryScreens;
+	// Set in both linking modes, libHandle stays null without runtime linking
+	fpl_b32 isLoaded;
 } fpl__XineramaApi;
 
 fpl_internal void fpl__UnloadXineramaApi(fpl__XineramaApi *xineramaApi) {
@@ -16080,6 +16085,7 @@ fpl_internal bool fpl__LoadXineramaApi(fpl__XineramaApi *xineramaApi) {
 			FPL__POSIX_GET_FUNCTION_ADDRESS(FPL__MODULE_XINERAMA, libHandle, libName, xineramaApi, fpl__func_xinerama_XineramaIsActive, XineramaIsActive);
 			FPL__POSIX_GET_FUNCTION_ADDRESS(FPL__MODULE_XINERAMA, libHandle, libName, xineramaApi, fpl__func_xinerama_XineramaQueryScreens, XineramaQueryScreens);
 			xineramaApi->libHandle = libHandle;
+			xineramaApi->isLoaded = true;
 			result = true;
 		} while (0);
 		if (result) {
@@ -40726,14 +40732,14 @@ typedef enum fpl__X11DisplayBackend {
 } fpl__X11DisplayBackend;
 
 fpl_internal fpl__X11DisplayBackend fpl__X11ResolveDisplayBackend(const fpl__X11SubplatformState *subplatform, fpl__X11_Display *display) {
-	if (subplatform->xrandr.libHandle != fpl_null) {
+	if (subplatform->xrandr.isLoaded) {
 		int eventBase = 0;
 		int errorBase = 0;
 		if (subplatform->xrandr.XRRQueryExtension(display, &eventBase, &errorBase)) {
 			return(fpl__X11DisplayBackend_RandR);
 		}
 	}
-	if (subplatform->xinerama.libHandle != fpl_null) {
+	if (subplatform->xinerama.isLoaded) {
 		if (subplatform->xinerama.XineramaIsActive(display)) {
 			return(fpl__X11DisplayBackend_Xinerama);
 		}
@@ -41498,7 +41504,7 @@ fpl_internal bool fpl__X11Window_SetFullscreenRect(fplWindowHandle *window, cons
 		return(leaveResult);
 	}
 	// X11 has no pixel-rect fullscreen, snap to monitor span via _NET_WM_FULLSCREEN_MONITORS (Xinerama indices).
-	if (subplatform->xinerama.libHandle != fpl_null && subplatform->xinerama.XineramaIsActive(windowState->display)) {
+	if (subplatform->xinerama.isLoaded && subplatform->xinerama.XineramaIsActive(windowState->display)) {
 		int count = 0;
 		fpl__XineramaScreenInfo *screens = subplatform->xinerama.XineramaQueryScreens(windowState->display, &count);
 		if (screens != fpl_null && count > 0) {
