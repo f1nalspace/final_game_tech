@@ -1,0 +1,14 @@
+body { font-family: sans-serif; margin: 2em auto; max-width: 50em; background: #1b1e24; color: #e6e9ee; }
+a { color: #f2c060; }
+h1 { font-weight: normal; border-bottom: 1px solid #4c73b3; padding-bottom: 0.3em; }
+table { border-collapse: collapse; }
+th, td { text-align: left; padding: 0.2em 1.2em 0.2em 0; }
+th { color: #8c99a8; font-weight: normal; }
+code { color: #f2c060; }
+h2 { font-weight: normal; margin-top: 1.5em; }
+button { background: #2b3140; color: #e6e9ee; border: 1px solid #4c73b3; padding: 0.3em 0.8em; cursor: pointer; }
+button:disabled { opacity: 0.5; cursor: default; }
+pre { background: #111419; padding: 0.6em; min-height: 1.2em; }
+.state-ok { color: #7fd08a; }
+.state-error { color: #ff7266; }
+.state-waiting { color: #8c99a8; }

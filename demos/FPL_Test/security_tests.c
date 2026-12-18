@@ -257,11 +257,108 @@ static void fsec__Path_ExtractFilePathLengthIsSizet(void) {
 	FSEC_ASSERT_EQ_SZ(out, 7);
 }
 
+// fplExtractFilePath keeps the separator of the root directory, a bare file name and an empty path both give an empty string
+static void fsec__Path_ExtractFilePathRootAndBareName(void) {
+	fsec__Banner("paths", "fplExtractFilePath keeps the root separator");
+	const char untouchedMarker = 'x';
+	const size_t rootPathLen = 1;
+	char rootFilePath[] = "/file.txt";
+	rootFilePath[0] = FPL_PATH_SEPARATOR;
+	char expectedRootPath[] = "/";
+	expectedRootPath[0] = FPL_PATH_SEPARATOR;
+	char dest[64];
+
+	memset(dest, untouchedMarker, sizeof(dest));
+	size_t rootLen = fplExtractFilePath(rootFilePath, dest, sizeof(dest));
+	FSEC_ASSERT_EQ_SZ(rootLen, rootPathLen);
+	FSEC_ASSERT_TRUE(fplIsStringEqual(dest, expectedRootPath));
+
+	memset(dest, untouchedMarker, sizeof(dest));
+	size_t bareNameLen = fplExtractFilePath("file.txt", dest, sizeof(dest));
+	FSEC_ASSERT_EQ_SZ(bareNameLen, 0);
+	FSEC_ASSERT_TRUE(dest[0] == 0);
+
+	memset(dest, untouchedMarker, sizeof(dest));
+	size_t emptyLen = fplExtractFilePath("", dest, sizeof(dest));
+	FSEC_ASSERT_EQ_SZ(emptyLen, 0);
+	FSEC_ASSERT_TRUE(dest[0] == 0);
+
+#if defined(FPL_PLATFORM_WINDOWS)
+	const char *driveRootFilePath = "C:\\file.txt";
+	const char *expectedDriveRootPath = "C:\\";
+	size_t expectedDriveRootLen = fplGetStringLength(expectedDriveRootPath);
+	size_t driveRootLen = fplExtractFilePath(driveRootFilePath, dest, sizeof(dest));
+	FSEC_ASSERT_EQ_SZ(driveRootLen, expectedDriveRootLen);
+	FSEC_ASSERT_TRUE(fplIsStringEqual(dest, expectedDriveRootPath));
+#endif
+}
+
+// fplPathCombine must not put a separator in front of the first non-empty path, an empty directory would turn "file.txt" into the absolute path "/file.txt"
+static void fsec__Path_CombineEmptyFirstPath(void) {
+	fsec__Banner("paths", "fplPathCombine with an empty first path");
+	const char *fileName = "file.txt";
+	size_t fileNameLen = fplGetStringLength(fileName);
+	char dest[64];
+
+	size_t combinedLen = fplPathCombine(dest, sizeof(dest), 2, "", fileName);
+	FSEC_ASSERT_EQ_SZ(combinedLen, fileNameLen);
+	FSEC_ASSERT_TRUE(fplIsStringEqual(dest, fileName));
+
+	const size_t dirSeparatorIndex = 3;
+	char expectedDirAndFile[] = "dir/file.txt";
+	expectedDirAndFile[dirSeparatorIndex] = FPL_PATH_SEPARATOR;
+	size_t expectedDirAndFileLen = fplGetStringLength(expectedDirAndFile);
+	size_t dirAndFileLen = fplPathCombine(dest, sizeof(dest), 3, "", "dir", fileName);
+	FSEC_ASSERT_EQ_SZ(dirAndFileLen, expectedDirAndFileLen);
+	FSEC_ASSERT_TRUE(fplIsStringEqual(dest, expectedDirAndFile));
+}
+
+static size_t fsec__CountDirectoryEntries(const char *path) {
+	size_t result = 0;
+	fplFileEntry entry = fplZeroInit;
+	for (bool hasEntry = fplDirectoryListBegin(path, "*", &entry); hasEntry; hasEntry = fplDirectoryListNext(&entry)) {
+		++result;
+	}
+	fplDirectoryListEnd(&entry);
+	return(result);
+}
+
+// fplDirectoryListBegin with an empty path lists the working directory, just like "."
+static void fsec__Path_DirectoryListEmptyPathIsWorkingDirectory(void) {
+	fsec__Banner("paths", "fplDirectoryListBegin with an empty path");
+	size_t workingDirectoryCount = fsec__CountDirectoryEntries(".");
+	size_t emptyPathCount = fsec__CountDirectoryEntries("");
+	FSEC_ASSERT_EQ_SZ(emptyPathCount, workingDirectoryCount);
+}
+
+// fplDirectoryListBegin/Next never return "." and "..", a recursive traversal would otherwise never end
+static void fsec__Path_DirectoryListSkipsDotEntries(void) {
+	fsec__Banner("paths", "fplDirectoryListBegin skips . and ..");
+	const char *currentDirectoryName = ".";
+	const char *parentDirectoryName = "..";
+	const char *matchAllFilter = "*";
+	size_t dotEntryCount = 0;
+	fplFileEntry entry = fplZeroInit;
+	for (bool hasEntry = fplDirectoryListBegin(currentDirectoryName, matchAllFilter, &entry); hasEntry; hasEntry = fplDirectoryListNext(&entry)) {
+		bool isCurrentDirectory = fplIsStringEqual(entry.name, currentDirectoryName);
+		bool isParentDirectory = fplIsStringEqual(entry.name, parentDirectoryName);
+		if (isCurrentDirectory || isParentDirectory) {
+			++dotEntryCount;
+		}
+	}
+	fplDirectoryListEnd(&entry);
+	FSEC_ASSERT_EQ_SZ(dotEntryCount, 0);
+}
+
 void FPLSecurityTests_Paths(void) {
 	fsec__Path_CombineNoDoubleSeparators();
 	fsec__Path_CombineBoundedDoesNotOverflow();
 	fsec__Path_NormalizeReturnsRequired();
 	fsec__Path_ExtractFilePathLengthIsSizet();
+	fsec__Path_ExtractFilePathRootAndBareName();
+	fsec__Path_CombineEmptyFirstPath();
+	fsec__Path_DirectoryListEmptyPathIsWorkingDirectory();
+	fsec__Path_DirectoryListSkipsDotEntries();
 }
 
 /* ===========================================================================
@@ -436,6 +533,82 @@ static void fsec__File_CloseZeroInitHandleIsSafe(void) {
 	fplFileClose(&h);
 }
 
+// The search handle is released once nothing is left to list, so a loop without fplDirectoryListEnd() leaks nothing
+static bool fsec__IsDirectoryListReleased(const fplFileEntry *entry) {
+	const fplInternalFileEntryHandle releasedHandle = fplZeroInit;
+	int compareResult = memcmp(&entry->internalHandle, &releasedHandle, sizeof(releasedHandle));
+	bool result = (compareResult == 0);
+	return(result);
+}
+
+static void fsec__File_DirectoryListReleasesAtEnd(void) {
+	fsec__Banner("files", "fplDirectoryListBegin/Next release the search handle at the end");
+	const char *matchAllFilter = "*";
+	const char *fileName = "entry.bin";
+	char directoryPath[FPL_MAX_PATH_LENGTH];
+	bool hasDirectoryPath = fsec__GetTempPath(directoryPath, sizeof(directoryPath), "fsec_list_dir");
+	FSEC_ASSERT_TRUE(hasDirectoryPath);
+	char filePath[FPL_MAX_PATH_LENGTH];
+	size_t filePathLength = fplPathCombine(filePath, sizeof(filePath), 2, directoryPath, fileName);
+	FSEC_ASSERT_TRUE(filePathLength > 0);
+	(void)fplFileDelete(filePath);
+	(void)fplDirectoriesCreate(directoryPath);
+	bool isDirectoryCreated = fplDirectoryExists(directoryPath);
+	FSEC_ASSERT_TRUE(isDirectoryCreated);
+
+	// An empty directory, fplDirectoryListBegin only sees "." and ".."
+	fplFileEntry emptyEntry = fplZeroInit;
+	bool hasEmptyEntry = fplDirectoryListBegin(directoryPath, matchAllFilter, &emptyEntry);
+	FSEC_ASSERT_FALSE(hasEmptyEntry);
+	bool isEmptyListReleased = fsec__IsDirectoryListReleased(&emptyEntry);
+	FSEC_ASSERT_TRUE(isEmptyListReleased);
+
+	// One file, fplDirectoryListNext finds nothing after it
+	const char payload[] = "FPL-LIST-FIXTURE";
+	fsec__File_WriteFixture(filePath, payload, sizeof(payload) - 1);
+	size_t entryCount = 0;
+	fplFileEntry fileEntry = fplZeroInit;
+	for (bool hasEntry = fplDirectoryListBegin(directoryPath, matchAllFilter, &fileEntry); hasEntry; hasEntry = fplDirectoryListNext(&fileEntry)) {
+		++entryCount;
+	}
+	FSEC_ASSERT_EQ_SZ(entryCount, 1);
+	bool isFileListReleased = fsec__IsDirectoryListReleased(&fileEntry);
+	FSEC_ASSERT_TRUE(isFileListReleased);
+	// Still safe after the release
+	fplDirectoryListEnd(&fileEntry);
+
+	(void)fplFileDelete(filePath);
+	(void)fplDirectoryRemove(directoryPath);
+}
+
+// fplDirectoriesCreate makes every missing parent, and an existing directory counts as success
+static void fsec__File_DirectoriesCreateMakesParents(void) {
+	fsec__Banner("files", "fplDirectoriesCreate creates the parents");
+	char rootPath[FPL_MAX_PATH_LENGTH];
+	bool hasRootPath = fsec__GetTempPath(rootPath, sizeof(rootPath), "fsec_mkdirs");
+	FSEC_ASSERT_TRUE(hasRootPath);
+	char middlePath[FPL_MAX_PATH_LENGTH];
+	size_t middlePathLength = fplPathCombine(middlePath, sizeof(middlePath), 2, rootPath, "level1");
+	FSEC_ASSERT_TRUE(middlePathLength > 0);
+	char nestedPath[FPL_MAX_PATH_LENGTH];
+	size_t nestedPathLength = fplPathCombine(nestedPath, sizeof(nestedPath), 2, middlePath, "level2");
+	FSEC_ASSERT_TRUE(nestedPathLength > 0);
+	(void)fplDirectoryRemove(nestedPath);
+	(void)fplDirectoryRemove(middlePath);
+	(void)fplDirectoryRemove(rootPath);
+
+	bool isCreated = fplDirectoriesCreate(nestedPath);
+	FSEC_ASSERT_TRUE(isCreated);
+	bool hasNestedDirectory = fplDirectoryExists(nestedPath);
+	FSEC_ASSERT_TRUE(hasNestedDirectory);
+	bool isCreatedAgain = fplDirectoriesCreate(nestedPath);
+	FSEC_ASSERT_TRUE(isCreatedAgain);
+
+	(void)fplDirectoryRemove(nestedPath);
+	(void)fplDirectoryRemove(middlePath);
+	(void)fplDirectoryRemove(rootPath);
+}
+
 void FPLSecurityTests_Files(void) {
 	fsec__File_ReadBlock64Accumulates();
 	fsec__File_ReadBlock32RespectsMax();
@@ -443,6 +616,8 @@ void FPLSecurityTests_Files(void) {
 	fsec__File_CopyTargetMatchesSource();
 	fsec__File_MoveSwitchesPaths();
 	fsec__File_CloseZeroInitHandleIsSafe();
+	fsec__File_DirectoryListReleasesAtEnd();
+	fsec__File_DirectoriesCreateMakesParents();
 }
 
 /* ===========================================================================

@@ -15,10 +15,31 @@ set(MY_EXTERNAL_LIBS "")
 set(MY_INCLUDE_DIRS
 	"../../"
 	"../dependencies/"
+	"../additions/"
 	)
 
 set(MY_HEADER_FILES
 	"../../final_platform_layer.h"
+	"../../final_ui.h"
+	"../additions/fui_backend_gl3.h"
+	"../additions/fui_input_fpl.h"
+	"../additions/fui_font_stbtt.h"
+	"../additions/final_fonts.h"
+	"logging.h"
+	"shadersources.h"
+	"viewtransform.h"
+	"resamplepipeline.h"
+	"imagepyramid.h"
+	"imagepyramid_x86.h"
+	"imageloader.h"
+	"imageloader_stb.h"
+	"imageloader_pnm.h"
+	"imageloader_bmp.h"
+	"imageloader_webp.h"
+	"imageloader_heif.h"
+	"imageloader_icns.h"
+	"imageloader_gif.h"
+	"selftest.h"
 	)
 
 set(MY_TRANSLATION_UNITS
@@ -26,6 +47,12 @@ set(MY_TRANSLATION_UNITS
 	)
 
 set(MY_DEFINES "")
+
+# Builds the standalone app finalimageviewer instead of the demo: executable name, window class and home folder
+option(FINALIMAGEVIEWER_APP "Build the standalone app finalimageviewer" OFF)
+if(FINALIMAGEVIEWER_APP)
+	list(APPEND MY_DEFINES "FINALIMAGEVIEWER_APP")
+endif()
 
 # -----------------------------------------------------------------------------
 #
@@ -136,6 +163,14 @@ target_compile_definitions(${PROJECT_NAME} PRIVATE ${MY_DEFINES})
 target_include_directories(${PROJECT_NAME} PRIVATE ${MY_INCLUDE_DIRS})
 
 target_link_libraries(${PROJECT_NAME} ${MY_EXTERNAL_LIBS} ${CMAKE_DL_LIBS})
+
+# The standalone app gets its own executable name; libstdc++ and libgcc are linked in, so the AppImage runs on systems with an older libstdc++
+if(FINALIMAGEVIEWER_APP)
+	set_target_properties(${PROJECT_NAME} PROPERTIES OUTPUT_NAME "finalimageviewer")
+	if(NOT MSVC)
+		target_link_libraries(${PROJECT_NAME} -static-libstdc++ -static-libgcc)
+	endif()
+endif()
 
 # Post-build copy of resource folder
 if(DEFINED MY_RESOURCE_FOLDER AND NOT "${MY_RESOURCE_FOLDER}" STREQUAL "")

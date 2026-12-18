@@ -14,6 +14,8 @@ Core library is the Final Platform Layer (FPL) library that contains various dem
 ├── final_xml.h                     # Single-header-file simple XML parser library (C99)
 ├── final_memory.h                  # Single-header-file custom memory allocator (C99)
 ├── final_tiletrace.hpp             # Single-header-file contour tile tracing library (C++/11)
+├── final_ui.h                      # Single-header-file immediate mode user interface library (C99)
+├── final_ui_texteditor.h           # Single-header-file code and text editor widget for final_ui.h (C99)
 ├── apps/
 │   ├── EnumToSwitchConverter/      # C# GUI tool to convert enums to switch statements
 │   ├── FontRendering/              # C++ font rendering tool using stb_truetype
@@ -27,26 +29,38 @@ Core library is the Final Platform Layer (FPL) library that contains various dem
 │   ├── FMEM_Test/                  # Tests for final_memory.h
 │   ├── FOGL_Test/                  # Tests for final_dynamic_opengl.h
 │   ├── FTT_TileTracingDemo/        # Demo for final_tiletrace.hpp
+│   ├── FUI_Diff/                   # Diff viewer built on final_ui_texteditor.h, unified and side by side
+│   ├── FUI_Editor/                 # Demo for final_ui_texteditor.h, the code and text editor widget
+│   ├── FUI_Framework/              # Demo for final_ui.h on the Final Framework, through final_ui_adapter.h
+│   ├── FUI_Performance/            # Performance workbench for final_ui.h and final_ui_texteditor.h
+│   ├── FUI_Test/                   # Demo for final_ui.h on FPL and legacy OpenGL
 │   ├── FXML_Test/                  # Tests for final_xml.h
 │   ├── Final_AudioTest/            # Audio format conversion testing
 │   ├── FPL_AudioPlayer/            # Full-featured audio playback demo
+│   ├── FPL_Chat/                   # Chat with a window, host or client, binary protocol
 │   ├── FPL_Console/                # Hello-World console application
 │   ├── FPL_Crackout/               # Breakout-style game with Box2D
 │   ├── FPL_DynamicLib_Client/      # Client using FPL as a dynamic library
 │   ├── FPL_DynamicLib_Host/        # FPL compiled as a dynamic shared library
 │   ├── FPL_Emulator/               # Game Boy DMG emulator
 │   ├── FPL_FFMpeg/                 # FFmpeg integration demo
+│   ├── FPL_HTTPServer/             # HTTP/1.1 file server with a small JavaScript app
 │   ├── FPL_GameTemplate/           # Game template demo
 │   ├── FPL_ImageViewer/            # Image viewer with multi-threading
 │   ├── FPL_ImGui/                  # ImGui integration demo
+│   ├── FPL_ImGuiMultiWindow/       # ImGui with docking, panels in windows of their own
 │   ├── FPL_Input/                  # Visual input display demo
 │   ├── FPL_MiniAudio/              # miniaudio.h integration demo
+│   ├── FPL_MultiWindow/            # Additional windows next to the main window
 │   ├── FPL_NBodySimulation/        # 2D fluid simulation with benchmarking
+│   ├── FPL_NetworkClient/          # Network client: connect, send, resolve, ping, broadcast, QMP
+│   ├── FPL_NetworkHost/            # Network server: TCP, UDP, local sockets, QMP imitation
 │   ├── FPL_NoCRT/                  # FPL without C Runtime Library (MSVC/Windows)
 │   ├── FPL_NoPlatformIncludes/     # FPL without platform headers
 │   ├── FPL_NoRuntimeLinking/       # FPL with static linking
 │   ├── FPL_OpenGL/                 # OpenGL rendering demo
-│   ├── FPL_Raytracer/              # Multi-threaded software raytracer
+│   ├── FPL_Process/                # Starting and controlling child processes
+│   ├── FPL_Raytracer/              # Multi-threaded progressive path tracer
 │   ├── FPL_SimpleAudio/            # Basic sine wave audio demo
 │   ├── FPL_Software/               # Software rendering demo
 │   ├── FPL_StaticLib_Client/       # Client linking against FPL static library
@@ -86,13 +100,15 @@ Core library is the Final Platform Layer (FPL) library that contains various dem
 ## Core Library: final_platform_layer.h
 
 The main platform abstraction layer that provides:
-- Cross-platform window management
+- Cross-platform window management, a main window and additional windows
 - Video/Graphics rendering context setup
 - Asyncronous Audio samples playback
 - Input handling (keyboard, mouse, gamepads)
 - File I/O and path operations
 - Memory management utilities
 - Threading and synchronization primitives
+- Starting and controlling child processes and scripts
+- Networking: TCP and UDP sockets over IPv4 and IPv6, local sockets, polling, name resolution and ping
 - Hardware info retrieval
 - Logging and debugging utilities
 - Error handling and assertions
@@ -100,14 +116,14 @@ The main platform abstraction layer that provides:
 
 ### Supported Architectures
 
-- X86
+- X86 (i586 or higher, i386/i486 are not supported)
 - X86_64
 - ARM32
 - ARM64
 
 ### Supported Platforms
 
-- Windows
+- Windows (local network sockets from Windows 10 version 1803)
 - Linux
 - Unix/BSD (partially)
 
@@ -202,10 +218,13 @@ C++ 2D fluid simulation with different scenarios and an integrated benchmarking 
 - Has built-in benchmarking mode
 
 #### FPL_Raytracer
-Multi-threaded 3D software raytracer:
-- Inspired by "handmade ray" (Casey Muratori)
-- Tests multi-threading software video output
-- Uses FPL software rendering backend
+Multi-threaded progressive CPU path tracer with physically based light transport:
+- Path tracing with next event estimation, multiple importance sampling and russian roulette
+- Light tracing and photon merging for caustics, combined with the path tracer by VCM weights
+- GGX conductors, mirrors, glass, coated plastic, area lights, sky with sun
+- BVH, interactive orbit camera with depth of field and low resolution preview
+- Deterministic tile job system on all CPU cores, uses the FPL software rendering backend
+- Headless rendering to BMP/PFM via command line
 
 ### Demos that use Third-Party Libraries
 
@@ -220,6 +239,12 @@ FFmpeg video player demo showing:
 
 #### FPL_ImGui
 Example demo that has a full FPL implementation for ImGui
+
+#### FPL_ImGuiMultiWindow
+The docking version of ImGui with multiple viewports on top of the additional windows of FPL:
+- An ImGui window dragged out of the main window gets its own FPL window, dragged back it merges again
+- Platform backend for ImGui inside the demo: input, clipboard, monitors, one FPL window per viewport
+- All windows share the OpenGL context of the main window, the OpenGL2 backend of ImGui renders them
 
 #### FPL_MiniAudio
 Example demo that uses miniaudio.h in a FPL console application
@@ -252,6 +277,30 @@ Visual demo that displays all held/pressed keys and buttons in keyboard/mouse/ga
 - Uses legacy OpenGL for rendering
 - Allows switching between event or polling mode
 
+### Network
+
+#### FPL_NetworkHost
+Console server on top of the FPL network API:
+- TCP, UDP or a local socket, bound to 127.0.0.1 unless told otherwise
+- Echo, discard, print, or an imitation of the QEMU machine protocol (QMP)
+- One thread with fplNetworkPoll() or one thread per client
+
+#### FPL_NetworkClient
+Console client on top of the FPL network API:
+- Connects with name resolution and retries, blocking or non-blocking, sends text and checks the answers for scripts
+- Resolves names, pings hosts, sends UDP broadcasts
+- Talks QMP to QEMU or to FPL_NetworkHost: greeting, capabilities, one command, the events in between
+
+#### FPL_Chat
+Chat with a window, built with final_ui.h:
+- One instance hosts and chats along, the others connect as clients
+- Binary protocol with a length prefix, the network runs non-blocking in the frame loop without threads
+
+#### FPL_HTTPServer
+HTTP/1.1 file server in one thread:
+- GET and HEAD, keep-alive, directory listings, path protection, a status page as HTML and JSON
+- A small JavaScript app in www/ that shows the status live with XMLHttpRequest
+
 ### Platform & Linking Demos
 
 #### FPL_Console
@@ -259,6 +308,18 @@ Hello-World console application demonstrating basic FPL console I/O
 
 #### FPL_Window
 Minimal demo showing window initialization and event handling
+
+#### FPL_MultiWindow
+Demo for additional windows next to the main window:
+- Creates and destroys windows at runtime, every event tells the window it belongs to
+- Every window draws a rotating quad with OpenGL, all windows share one rendering context
+- With --software every window draws the quad into its own back buffer
+
+#### FPL_Process
+Console demo that starts and controls child processes:
+- Waiting, exit codes, work directory, argument arrays and timeouts
+- Capturing and redirecting the standard-output/error
+- Feeding the standard-input, running command lines through a shell
 
 #### FPL_NoCRT
 Demonstrates compiling FPL without the C Runtime Library (Windows/MSVC only):
@@ -295,6 +356,8 @@ Unit tests for FPL functionality:
 - File/Path IO
 - Atomics
 - Threading, synchronization primitives (mutexes, semaphores, condition variables)
+- Processes (start, wait, stop, capture/redirect, standard-input, shell execution)
+- Network (byte order, addresses, endpoints, ping of 127.0.0.1, TCP/UDP/local echo on the loopback interface)
 - Gamepad Poll Merge
 
 #### Final_Testbed
@@ -322,6 +385,37 @@ Tests for final_dynamic_opengl.h:
 Demonstrates final_tiletrace.hpp:
 - Converts solid tilemaps into line segments for physics engines (e.g. Box2D)
 
+#### FUI_Test
+Demonstrates final_ui.h on FPL and legacy OpenGL:
+- Menus, tool strips, panels, dialogs, every widget, a colour picker, tooltips and a status bar
+- A sortable entity table with row icons and a project tree used as a folder explorer
+- Hand-rolled bridges: an input bridge, a font baked with stb_truetype (fui_font_stbtt.h) and a fixed function backend (fui_backend_gl1.h)
+
+#### FUI_Performance
+A workbench measuring what final_ui.h COSTS, on FPL and legacy OpenGL:
+- Fills the list view, the list box, the text box, the tree view and the menus with far more data than any hand written demo would carry
+- Splits a frame into build, submit and total, with draw command and vertex counters and a frame time graph
+- `--benchmark` runs every case headless and prints a table of medians, which is what a change is judged against
+- The editor widget is measured there too, over the same generated lines the text box holds: plain, scrolled to the end, with a lexer, and with word wrap
+
+#### FUI_Editor
+Demonstrates final_ui_texteditor.h, the code and text editor widget, on FPL and legacy OpenGL:
+- Shows final_ui.h itself - over 14000 lines and 654 KB - with line numbers, a status bar, tab stops, visible whitespace and line endings
+- A small C lexer for the colouring, plus find, replace, go to line, undo/redo, block operations, word wrap and seven text encodings
+- `--selftest` runs the whole suite headless, including a keyboard and mouse harness with no window at all
+
+#### FUI_Diff
+A diff viewer built on the same widget, showing one difference two ways:
+- Unified in ONE editor, red for what went and green for what came, and side by side in TWO with exactly as many lines each
+- Myers over whole lines in its linear space form, checked in `--selftest` against a brute force table over 3000 random pairs
+- Nothing in the add-on had to change for it: it is line and range decorations, a gutter callback and two editors sharing a scroll offset
+
+#### FUI_Framework
+The same interface as FUI_Test - including the project tree - built on the Final Framework:
+- Everything goes through final_ui_adapter.h - input, font, clipboard, allocator and the render backend
+- Uses final_gameplatform.h, final_render.h, final_assets.h and the game memory block
+- Wears a teal accent and names its host in the status bar, so a screenshot says which of the two demos it came from
+
 ## Additional Libraries
 
 ### Top-level Single-Header Libraries
@@ -332,6 +426,8 @@ Demonstrates final_tiletrace.hpp:
 - **final_xml.h**: Simple XML parser library
 - **final_memory.h**: Custom memory allocator with debugging features
 - **final_tiletrace.hpp**: C++/11 contour tile tracing for solid tilemaps
+- **final_ui.h**: Immediate mode user interface library, renderer agnostic
+- **final_ui_texteditor.h**: Code and text editor widget for final_ui.h - gap buffer, line index, lexer, undo, find and replace, encodings and word wrap
 
 ### demos/additions/
 
@@ -351,6 +447,10 @@ Rendering:
 - **final_graphics.h**: Graphics utilities
 - **final_fonts.h**: Embedded font data
 - **final_fontloader.h**: Font file loader
+
+User Interface:
+- **final_ui_adapter.h**: Bridges final_ui.h into the Final Framework (input, font, clipboard, allocator, render backend)
+- **fui_font_stbtt.h**: Bakes a TrueType face with stb_truetype into a fuiFont, for a caller without the framework
 
 Game Framework:
 - **final_game.h**: Game framework API

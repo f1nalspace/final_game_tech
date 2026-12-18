@@ -1,10 +1,16 @@
 #ifndef VERSION_H
 #define VERSION_H
 
+#if defined(FINALIMAGEVIEWER_APP)
+// The standalone app: the window title shows the product name, executable, window class and home folder keep the internal name
+#define VER_INTERNALNAME_STR		"finalimageviewer"
+#define VER_PRODUCTNAME_STR			"Final Image Viewer"
+#else
 #define VER_INTERNALNAME_STR		"FPL_ImageViewer"
 #define VER_PRODUCTNAME_STR			"FPL ImageViewer"
-#define VER_PRODUCTVERSION          0,5,6,0
-#define VER_PRODUCTVERSION_STR      "0.5.6\0"
+#endif
+#define VER_PRODUCTVERSION          0,6,3,0
+#define VER_PRODUCTVERSION_STR      "0.6.3\0"
 
 #define VER_FILEVERSION             VER_PRODUCTVERSION
 #define VER_FILEVERSION_STR         VER_PRODUCTVERSION_STR

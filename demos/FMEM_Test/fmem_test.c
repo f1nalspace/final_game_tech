@@ -131,6 +131,69 @@ static void TestGrowable(const bool withInit, const bool withAlloc) {
 	fmemFree(&block);
 }
 
+static void TestResetGrowable() {
+	// Pushes that need three blocks, then a reset, four times over: every block has to be empty after a reset and no round may allocate a new one
+	const size_t pushSize = 3000;
+	const int pushCount = 3;
+	const int roundCount = 4;
+	fmemMemoryBlock block;
+	fmemAlwaysAssert(fmemInit(&block, fmemType_Growable, 0, 0));
+	size_t firstRoundTotalSize = 0;
+	for(int round = 0; round < roundCount; ++round) {
+		for(int pushIndex = 0; pushIndex < pushCount; ++pushIndex) {
+			uint8_t *data = fmemPush(&block, pushSize, fmemPushFlags_None);
+			fmemAlwaysAssert(data != fmem_null);
+		}
+		size_t totalSize = fmemGetTotalSize(&block);
+		if(round == 0) {
+			firstRoundTotalSize = totalSize;
+		}
+		fmemAlwaysAssert(totalSize == firstRoundTotalSize);
+		fmemReset(&block);
+		fmemAlwaysAssert(fmemGetRemainingSize(&block) == totalSize);
+	}
+	fmemFree(&block);
+}
+
+static void TestBlockSizeRounding() {
+	// A minimum block size that is a multiple of a page stays as it is, and the block for a small push is exactly that size
+	const size_t minBlockSize = FMEM_MEGABYTES(16);
+	fmemMemoryBlock block;
+	fmemAlwaysAssert(fmemInit(&block, fmemType_Growable, 0, minBlockSize));
+	fmemAlwaysAssert(block.minBlockSize == minBlockSize);
+	uint8_t *data = fmemPush(&block, 1, fmemPushFlags_None);
+	fmemAlwaysAssert(data != fmem_null);
+	fmemAlwaysAssert(block.size + FMEM__BLOCK_META_SIZE == minBlockSize);
+	fmemFree(&block);
+}
+
+static void TestBlockCount() {
+	// The first block allocated by fmemInit counts as well
+	fmemMemoryBlock block;
+	fmemAlwaysAssert(fmemInit(&block, fmemType_Growable, 64, 0));
+	fmemAlwaysAssert(block.totalBlockCount == 1);
+	uint8_t *data = fmemPush(&block, FMEM_MEGABYTES(1), fmemPushFlags_None);
+	fmemAlwaysAssert(data != fmem_null);
+	fmemAlwaysAssert(block.totalBlockCount == 2);
+	fmemFree(&block);
+}
+
+static void TestGetHeader() {
+	// The header of an owned block links to the next block, a borrowed block has none
+	fmemMemoryBlock block;
+	fmemAlwaysAssert(fmemInit(&block, fmemType_Growable, 64, 0));
+	uint8_t *data = fmemPush(&block, FMEM_MEGABYTES(1), fmemPushFlags_None);
+	fmemAlwaysAssert(data != fmem_null);
+	fmemBlockHeader *header = fmemGetHeader(&block);
+	fmemAlwaysAssert(header == FMEM__GETHEADER(&block));
+	fmemAlwaysAssert(header->next != fmem_null);
+	uint8_t sourceMemory[64];
+	fmemMemoryBlock borrowed;
+	fmemAlwaysAssert(fmemInitFromSource(&borrowed, sourceMemory, sizeof(sourceMemory)));
+	fmemAlwaysAssert(fmemGetHeader(&borrowed) == fmem_null);
+	fmemFree(&block);
+}
+
 static void TestGrowMiddle() {
 	fmemMemoryBlock mainBlock;
 	fmemInit(&mainBlock, fmemType_Growable, 4096, 0);
@@ -147,5 +210,9 @@ int main(int argc, char **args) {
 	TestFixed();
 	TestTemporary();
 	TestGrowMiddle();
+	TestResetGrowable();
+	TestGetHeader();
+	TestBlockCount();
+	TestBlockSizeRounding();
 	return 0;
 }

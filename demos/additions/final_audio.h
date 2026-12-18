@@ -1,3 +1,25 @@
+/*
+Name:
+	Final Audio
+
+Description:
+	Common audio types and helper functions shared across the audio loaders/system.
+
+	This file is part of the final_framework.
+
+Changelog:
+	## 2026-10-22
+	- New: loopStartFrame and loopEndFrame in PCMWaveFormat, the loop region from the tags of the file
+
+	## 2026-07-19
+	- Fixed DecibelToAmplitude using pow(20,..) instead of pow(10,..) (wrong gain)
+	- Fixed DecibelToPower not clamping the upper end (dB > max tripped its own assert)
+
+License:
+	MIT License
+	Copyright 2017-2026 Torsten Spaete
+*/
+
 #ifndef FINAL_AUDIO_H
 #define FINAL_AUDIO_H
 
@@ -189,6 +211,10 @@ typedef struct AudioStaticBuffer {
 typedef struct PCMWaveFormat {
 	//! Total frame count
 	uint32_t frameCount;
+	//! First frame of the loop region from the tags of the file
+	uint32_t loopStartFrame;
+	//! Frame after the last one of the loop region from the tags of the file, 0 when the file has none (or an invalid one)
+	uint32_t loopEndFrame;
 	//! Samples per second
 	uint32_t samplesPerSecond;
 	//! Bytes per sample
@@ -379,7 +405,7 @@ fpl_force_inline double AmplitudeToDecibel(const double amplitude) {
 }
 
 fpl_force_inline double DecibelToAmplitude(const double dB) {
-	return pow(20.0, dB / 20.0);
+	return pow(10.0, dB / 20.0);
 }
 
 fpl_force_inline double DecibelToPower(const double dB, const double min, const double max) {
@@ -388,6 +414,8 @@ fpl_force_inline double DecibelToPower(const double dB, const double min, const 
 	double result;
 	if(dB < min) {
 		result = 0.0;
+	} else if(dB > max) {
+		result = 1.0;
 	} else {
 		result = (dB - min) / range;
 	}

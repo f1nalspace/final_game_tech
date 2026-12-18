@@ -37,6 +37,7 @@ endif
 
 ifeq ($(config),debug_winx86)
   FPL_ImGui_config = debug_winx86
+  FPL_ImGuiMultiWindow_config = debug_winx86
   FPL_MiniAudio_config = debug_winx86
   FPL_FFMpeg_config = debug_winx86
   FPL_ImageViewer_config = debug_winx86
@@ -54,8 +55,14 @@ ifeq ($(config),debug_winx86)
   FPL_Vulkan_config = debug_winx86
   FPL_Software_config = debug_winx86
   FPL_Input_config = debug_winx86
+  FPL_InputGrab_config = debug_winx86
   FPL_ConsoleInput_config = debug_winx86
   FPL_Window_config = debug_winx86
+  FPL_MultiWindow_config = debug_winx86
+  FPL_NetworkHost_config = debug_winx86
+  FPL_NetworkClient_config = debug_winx86
+  FPL_Chat_config = debug_winx86
+  FPL_HTTPServer_config = debug_winx86
   FPL_Test_config = debug_winx86
   FPL_NoPlatformIncludes_config = debug_winx86
   FPL_NoRuntimeLinking_config = debug_winx86
@@ -67,6 +74,7 @@ ifeq ($(config),debug_winx86)
 
 else ifeq ($(config),debug_winx64)
   FPL_ImGui_config = debug_winx64
+  FPL_ImGuiMultiWindow_config = debug_winx64
   FPL_MiniAudio_config = debug_winx64
   FPL_FFMpeg_config = debug_winx64
   FPL_ImageViewer_config = debug_winx64
@@ -84,8 +92,14 @@ else ifeq ($(config),debug_winx64)
   FPL_Vulkan_config = debug_winx64
   FPL_Software_config = debug_winx64
   FPL_Input_config = debug_winx64
+  FPL_InputGrab_config = debug_winx64
   FPL_ConsoleInput_config = debug_winx64
   FPL_Window_config = debug_winx64
+  FPL_MultiWindow_config = debug_winx64
+  FPL_NetworkHost_config = debug_winx64
+  FPL_NetworkClient_config = debug_winx64
+  FPL_Chat_config = debug_winx64
+  FPL_HTTPServer_config = debug_winx64
   FPL_Test_config = debug_winx64
   FPL_NoPlatformIncludes_config = debug_winx64
   FPL_NoRuntimeLinking_config = debug_winx64
@@ -97,6 +111,7 @@ else ifeq ($(config),debug_winx64)
 
 else ifeq ($(config),debug_linuxx86)
   FPL_ImGui_config = debug_linuxx86
+  FPL_ImGuiMultiWindow_config = debug_linuxx86
   FPL_MiniAudio_config = debug_linuxx86
   FPL_FFMpeg_config = debug_linuxx86
   FPL_ImageViewer_config = debug_linuxx86
@@ -114,8 +129,14 @@ else ifeq ($(config),debug_linuxx86)
   FPL_Vulkan_config = debug_linuxx86
   FPL_Software_config = debug_linuxx86
   FPL_Input_config = debug_linuxx86
+  FPL_InputGrab_config = debug_linuxx86
   FPL_ConsoleInput_config = debug_linuxx86
   FPL_Window_config = debug_linuxx86
+  FPL_MultiWindow_config = debug_linuxx86
+  FPL_NetworkHost_config = debug_linuxx86
+  FPL_NetworkClient_config = debug_linuxx86
+  FPL_Chat_config = debug_linuxx86
+  FPL_HTTPServer_config = debug_linuxx86
   FPL_Test_config = debug_linuxx86
   FPL_NoPlatformIncludes_config = debug_linuxx86
   FPL_NoRuntimeLinking_config = debug_linuxx86
@@ -127,6 +148,7 @@ else ifeq ($(config),debug_linuxx86)
 
 else ifeq ($(config),debug_linuxx64)
   FPL_ImGui_config = debug_linuxx64
+  FPL_ImGuiMultiWindow_config = debug_linuxx64
   FPL_MiniAudio_config = debug_linuxx64
   FPL_FFMpeg_config = debug_linuxx64
   FPL_ImageViewer_config = debug_linuxx64
@@ -144,8 +166,14 @@ else ifeq ($(config),debug_linuxx64)
   FPL_Vulkan_config = debug_linuxx64
   FPL_Software_config = debug_linuxx64
   FPL_Input_config = debug_linuxx64
+  FPL_InputGrab_config = debug_linuxx64
   FPL_ConsoleInput_config = debug_linuxx64
   FPL_Window_config = debug_linuxx64
+  FPL_MultiWindow_config = debug_linuxx64
+  FPL_NetworkHost_config = debug_linuxx64
+  FPL_NetworkClient_config = debug_linuxx64
+  FPL_Chat_config = debug_linuxx64
+  FPL_HTTPServer_config = debug_linuxx64
   FPL_Test_config = debug_linuxx64
   FPL_NoPlatformIncludes_config = debug_linuxx64
   FPL_NoRuntimeLinking_config = debug_linuxx64
@@ -157,6 +185,7 @@ else ifeq ($(config),debug_linuxx64)
 
 else ifeq ($(config),debug_linuxarm32)
   FPL_ImGui_config = debug_linuxarm32
+  FPL_ImGuiMultiWindow_config = debug_linuxarm32
   FPL_MiniAudio_config = debug_linuxarm32
   FPL_FFMpeg_config = debug_linuxarm32
   FPL_ImageViewer_config = debug_linuxarm32
@@ -174,8 +203,14 @@ else ifeq ($(config),debug_linuxarm32)
   FPL_Vulkan_config = debug_linuxarm32
   FPL_Software_config = debug_linuxarm32
   FPL_Input_config = debug_linuxarm32
+  FPL_InputGrab_config = debug_linuxarm32
   FPL_ConsoleInput_config = debug_linuxarm32
   FPL_Window_config = debug_linuxarm32
+  FPL_MultiWindow_config = debug_linuxarm32
+  FPL_NetworkHost_config = debug_linuxarm32
+  FPL_NetworkClient_config = debug_linuxarm32
+  FPL_Chat_config = debug_linuxarm32
+  FPL_HTTPServer_config = debug_linuxarm32
   FPL_Test_config = debug_linuxarm32
   FPL_NoPlatformIncludes_config = debug_linuxarm32
   FPL_NoRuntimeLinking_config = debug_linuxarm32
@@ -187,6 +222,7 @@ else ifeq ($(config),debug_linuxarm32)
 
 else ifeq ($(config),debug_linuxarm64)
   FPL_ImGui_config = debug_linuxarm64
+  FPL_ImGuiMultiWindow_config = debug_linuxarm64
   FPL_MiniAudio_config = debug_linuxarm64
   FPL_FFMpeg_config = debug_linuxarm64
   FPL_ImageViewer_config = debug_linuxarm64
@@ -204,8 +240,14 @@ else ifeq ($(config),debug_linuxarm64)
   FPL_Vulkan_config = debug_linuxarm64
   FPL_Software_config = debug_linuxarm64
   FPL_Input_config = debug_linuxarm64
+  FPL_InputGrab_config = debug_linuxarm64
   FPL_ConsoleInput_config = debug_linuxarm64
   FPL_Window_config = debug_linuxarm64
+  FPL_MultiWindow_config = debug_linuxarm64
+  FPL_NetworkHost_config = debug_linuxarm64
+  FPL_NetworkClient_config = debug_linuxarm64
+  FPL_Chat_config = debug_linuxarm64
+  FPL_HTTPServer_config = debug_linuxarm64
   FPL_Test_config = debug_linuxarm64
   FPL_NoPlatformIncludes_config = debug_linuxarm64
   FPL_NoRuntimeLinking_config = debug_linuxarm64
@@ -217,6 +259,7 @@ else ifeq ($(config),debug_linuxarm64)
 
 else ifeq ($(config),debug_unixx86)
   FPL_ImGui_config = debug_unixx86
+  FPL_ImGuiMultiWindow_config = debug_unixx86
   FPL_MiniAudio_config = debug_unixx86
   FPL_FFMpeg_config = debug_unixx86
   FPL_ImageViewer_config = debug_unixx86
@@ -234,8 +277,14 @@ else ifeq ($(config),debug_unixx86)
   FPL_Vulkan_config = debug_unixx86
   FPL_Software_config = debug_unixx86
   FPL_Input_config = debug_unixx86
+  FPL_InputGrab_config = debug_unixx86
   FPL_ConsoleInput_config = debug_unixx86
   FPL_Window_config = debug_unixx86
+  FPL_MultiWindow_config = debug_unixx86
+  FPL_NetworkHost_config = debug_unixx86
+  FPL_NetworkClient_config = debug_unixx86
+  FPL_Chat_config = debug_unixx86
+  FPL_HTTPServer_config = debug_unixx86
   FPL_Test_config = debug_unixx86
   FPL_NoPlatformIncludes_config = debug_unixx86
   FPL_NoRuntimeLinking_config = debug_unixx86
@@ -247,6 +296,7 @@ else ifeq ($(config),debug_unixx86)
 
 else ifeq ($(config),debug_unixx64)
   FPL_ImGui_config = debug_unixx64
+  FPL_ImGuiMultiWindow_config = debug_unixx64
   FPL_MiniAudio_config = debug_unixx64
   FPL_FFMpeg_config = debug_unixx64
   FPL_ImageViewer_config = debug_unixx64
@@ -264,8 +314,14 @@ else ifeq ($(config),debug_unixx64)
   FPL_Vulkan_config = debug_unixx64
   FPL_Software_config = debug_unixx64
   FPL_Input_config = debug_unixx64
+  FPL_InputGrab_config = debug_unixx64
   FPL_ConsoleInput_config = debug_unixx64
   FPL_Window_config = debug_unixx64
+  FPL_MultiWindow_config = debug_unixx64
+  FPL_NetworkHost_config = debug_unixx64
+  FPL_NetworkClient_config = debug_unixx64
+  FPL_Chat_config = debug_unixx64
+  FPL_HTTPServer_config = debug_unixx64
   FPL_Test_config = debug_unixx64
   FPL_NoPlatformIncludes_config = debug_unixx64
   FPL_NoRuntimeLinking_config = debug_unixx64
@@ -277,6 +333,7 @@ else ifeq ($(config),debug_unixx64)
 
 else ifeq ($(config),debug_unixarm32)
   FPL_ImGui_config = debug_unixarm32
+  FPL_ImGuiMultiWindow_config = debug_unixarm32
   FPL_MiniAudio_config = debug_unixarm32
   FPL_FFMpeg_config = debug_unixarm32
   FPL_ImageViewer_config = debug_unixarm32
@@ -294,8 +351,14 @@ else ifeq ($(config),debug_unixarm32)
   FPL_Vulkan_config = debug_unixarm32
   FPL_Software_config = debug_unixarm32
   FPL_Input_config = debug_unixarm32
+  FPL_InputGrab_config = debug_unixarm32
   FPL_ConsoleInput_config = debug_unixarm32
   FPL_Window_config = debug_unixarm32
+  FPL_MultiWindow_config = debug_unixarm32
+  FPL_NetworkHost_config = debug_unixarm32
+  FPL_NetworkClient_config = debug_unixarm32
+  FPL_Chat_config = debug_unixarm32
+  FPL_HTTPServer_config = debug_unixarm32
   FPL_Test_config = debug_unixarm32
   FPL_NoPlatformIncludes_config = debug_unixarm32
   FPL_NoRuntimeLinking_config = debug_unixarm32
@@ -307,6 +370,7 @@ else ifeq ($(config),debug_unixarm32)
 
 else ifeq ($(config),debug_unixarm64)
   FPL_ImGui_config = debug_unixarm64
+  FPL_ImGuiMultiWindow_config = debug_unixarm64
   FPL_MiniAudio_config = debug_unixarm64
   FPL_FFMpeg_config = debug_unixarm64
   FPL_ImageViewer_config = debug_unixarm64
@@ -324,8 +388,14 @@ else ifeq ($(config),debug_unixarm64)
   FPL_Vulkan_config = debug_unixarm64
   FPL_Software_config = debug_unixarm64
   FPL_Input_config = debug_unixarm64
+  FPL_InputGrab_config = debug_unixarm64
   FPL_ConsoleInput_config = debug_unixarm64
   FPL_Window_config = debug_unixarm64
+  FPL_MultiWindow_config = debug_unixarm64
+  FPL_NetworkHost_config = debug_unixarm64
+  FPL_NetworkClient_config = debug_unixarm64
+  FPL_Chat_config = debug_unixarm64
+  FPL_HTTPServer_config = debug_unixarm64
   FPL_Test_config = debug_unixarm64
   FPL_NoPlatformIncludes_config = debug_unixarm64
   FPL_NoRuntimeLinking_config = debug_unixarm64
@@ -337,6 +407,7 @@ else ifeq ($(config),debug_unixarm64)
 
 else ifeq ($(config),release_winx86)
   FPL_ImGui_config = release_winx86
+  FPL_ImGuiMultiWindow_config = release_winx86
   FPL_MiniAudio_config = release_winx86
   FPL_FFMpeg_config = release_winx86
   FPL_ImageViewer_config = release_winx86
@@ -354,8 +425,14 @@ else ifeq ($(config),release_winx86)
   FPL_Vulkan_config = release_winx86
   FPL_Software_config = release_winx86
   FPL_Input_config = release_winx86
+  FPL_InputGrab_config = release_winx86
   FPL_ConsoleInput_config = release_winx86
   FPL_Window_config = release_winx86
+  FPL_MultiWindow_config = release_winx86
+  FPL_NetworkHost_config = release_winx86
+  FPL_NetworkClient_config = release_winx86
+  FPL_Chat_config = release_winx86
+  FPL_HTTPServer_config = release_winx86
   FPL_Test_config = release_winx86
   FPL_NoPlatformIncludes_config = release_winx86
   FPL_NoRuntimeLinking_config = release_winx86
@@ -367,6 +444,7 @@ else ifeq ($(config),release_winx86)
 
 else ifeq ($(config),release_winx64)
   FPL_ImGui_config = release_winx64
+  FPL_ImGuiMultiWindow_config = release_winx64
   FPL_MiniAudio_config = release_winx64
   FPL_FFMpeg_config = release_winx64
   FPL_ImageViewer_config = release_winx64
@@ -384,8 +462,14 @@ else ifeq ($(config),release_winx64)
   FPL_Vulkan_config = release_winx64
   FPL_Software_config = release_winx64
   FPL_Input_config = release_winx64
+  FPL_InputGrab_config = release_winx64
   FPL_ConsoleInput_config = release_winx64
   FPL_Window_config = release_winx64
+  FPL_MultiWindow_config = release_winx64
+  FPL_NetworkHost_config = release_winx64
+  FPL_NetworkClient_config = release_winx64
+  FPL_Chat_config = release_winx64
+  FPL_HTTPServer_config = release_winx64
   FPL_Test_config = release_winx64
   FPL_NoPlatformIncludes_config = release_winx64
   FPL_NoRuntimeLinking_config = release_winx64
@@ -397,6 +481,7 @@ else ifeq ($(config),release_winx64)
 
 else ifeq ($(config),release_linuxx86)
   FPL_ImGui_config = release_linuxx86
+  FPL_ImGuiMultiWindow_config = release_linuxx86
   FPL_MiniAudio_config = release_linuxx86
   FPL_FFMpeg_config = release_linuxx86
   FPL_ImageViewer_config = release_linuxx86
@@ -414,8 +499,14 @@ else ifeq ($(config),release_linuxx86)
   FPL_Vulkan_config = release_linuxx86
   FPL_Software_config = release_linuxx86
   FPL_Input_config = release_linuxx86
+  FPL_InputGrab_config = release_linuxx86
   FPL_ConsoleInput_config = release_linuxx86
   FPL_Window_config = release_linuxx86
+  FPL_MultiWindow_config = release_linuxx86
+  FPL_NetworkHost_config = release_linuxx86
+  FPL_NetworkClient_config = release_linuxx86
+  FPL_Chat_config = release_linuxx86
+  FPL_HTTPServer_config = release_linuxx86
   FPL_Test_config = release_linuxx86
   FPL_NoPlatformIncludes_config = release_linuxx86
   FPL_NoRuntimeLinking_config = release_linuxx86
@@ -427,6 +518,7 @@ else ifeq ($(config),release_linuxx86)
 
 else ifeq ($(config),release_linuxx64)
   FPL_ImGui_config = release_linuxx64
+  FPL_ImGuiMultiWindow_config = release_linuxx64
   FPL_MiniAudio_config = release_linuxx64
   FPL_FFMpeg_config = release_linuxx64
   FPL_ImageViewer_config = release_linuxx64
@@ -444,8 +536,14 @@ else ifeq ($(config),release_linuxx64)
   FPL_Vulkan_config = release_linuxx64
   FPL_Software_config = release_linuxx64
   FPL_Input_config = release_linuxx64
+  FPL_InputGrab_config = release_linuxx64
   FPL_ConsoleInput_config = release_linuxx64
   FPL_Window_config = release_linuxx64
+  FPL_MultiWindow_config = release_linuxx64
+  FPL_NetworkHost_config = release_linuxx64
+  FPL_NetworkClient_config = release_linuxx64
+  FPL_Chat_config = release_linuxx64
+  FPL_HTTPServer_config = release_linuxx64
   FPL_Test_config = release_linuxx64
   FPL_NoPlatformIncludes_config = release_linuxx64
   FPL_NoRuntimeLinking_config = release_linuxx64
@@ -457,6 +555,7 @@ else ifeq ($(config),release_linuxx64)
 
 else ifeq ($(config),release_linuxarm32)
   FPL_ImGui_config = release_linuxarm32
+  FPL_ImGuiMultiWindow_config = release_linuxarm32
   FPL_MiniAudio_config = release_linuxarm32
   FPL_FFMpeg_config = release_linuxarm32
   FPL_ImageViewer_config = release_linuxarm32
@@ -474,8 +573,14 @@ else ifeq ($(config),release_linuxarm32)
   FPL_Vulkan_config = release_linuxarm32
   FPL_Software_config = release_linuxarm32
   FPL_Input_config = release_linuxarm32
+  FPL_InputGrab_config = release_linuxarm32
   FPL_ConsoleInput_config = release_linuxarm32
   FPL_Window_config = release_linuxarm32
+  FPL_MultiWindow_config = release_linuxarm32
+  FPL_NetworkHost_config = release_linuxarm32
+  FPL_NetworkClient_config = release_linuxarm32
+  FPL_Chat_config = release_linuxarm32
+  FPL_HTTPServer_config = release_linuxarm32
   FPL_Test_config = release_linuxarm32
   FPL_NoPlatformIncludes_config = release_linuxarm32
   FPL_NoRuntimeLinking_config = release_linuxarm32
@@ -487,6 +592,7 @@ else ifeq ($(config),release_linuxarm32)
 
 else ifeq ($(config),release_linuxarm64)
   FPL_ImGui_config = release_linuxarm64
+  FPL_ImGuiMultiWindow_config = release_linuxarm64
   FPL_MiniAudio_config = release_linuxarm64
   FPL_FFMpeg_config = release_linuxarm64
   FPL_ImageViewer_config = release_linuxarm64
@@ -504,8 +610,14 @@ else ifeq ($(config),release_linuxarm64)
   FPL_Vulkan_config = release_linuxarm64
   FPL_Software_config = release_linuxarm64
   FPL_Input_config = release_linuxarm64
+  FPL_InputGrab_config = release_linuxarm64
   FPL_ConsoleInput_config = release_linuxarm64
   FPL_Window_config = release_linuxarm64
+  FPL_MultiWindow_config = release_linuxarm64
+  FPL_NetworkHost_config = release_linuxarm64
+  FPL_NetworkClient_config = release_linuxarm64
+  FPL_Chat_config = release_linuxarm64
+  FPL_HTTPServer_config = release_linuxarm64
   FPL_Test_config = release_linuxarm64
   FPL_NoPlatformIncludes_config = release_linuxarm64
   FPL_NoRuntimeLinking_config = release_linuxarm64
@@ -517,6 +629,7 @@ else ifeq ($(config),release_linuxarm64)
 
 else ifeq ($(config),release_unixx86)
   FPL_ImGui_config = release_unixx86
+  FPL_ImGuiMultiWindow_config = release_unixx86
   FPL_MiniAudio_config = release_unixx86
   FPL_FFMpeg_config = release_unixx86
   FPL_ImageViewer_config = release_unixx86
@@ -534,8 +647,14 @@ else ifeq ($(config),release_unixx86)
   FPL_Vulkan_config = release_unixx86
   FPL_Software_config = release_unixx86
   FPL_Input_config = release_unixx86
+  FPL_InputGrab_config = release_unixx86
   FPL_ConsoleInput_config = release_unixx86
   FPL_Window_config = release_unixx86
+  FPL_MultiWindow_config = release_unixx86
+  FPL_NetworkHost_config = release_unixx86
+  FPL_NetworkClient_config = release_unixx86
+  FPL_Chat_config = release_unixx86
+  FPL_HTTPServer_config = release_unixx86
   FPL_Test_config = release_unixx86
   FPL_NoPlatformIncludes_config = release_unixx86
   FPL_NoRuntimeLinking_config = release_unixx86
@@ -547,6 +666,7 @@ else ifeq ($(config),release_unixx86)
 
 else ifeq ($(config),release_unixx64)
   FPL_ImGui_config = release_unixx64
+  FPL_ImGuiMultiWindow_config = release_unixx64
   FPL_MiniAudio_config = release_unixx64
   FPL_FFMpeg_config = release_unixx64
   FPL_ImageViewer_config = release_unixx64
@@ -564,8 +684,14 @@ else ifeq ($(config),release_unixx64)
   FPL_Vulkan_config = release_unixx64
   FPL_Software_config = release_unixx64
   FPL_Input_config = release_unixx64
+  FPL_InputGrab_config = release_unixx64
   FPL_ConsoleInput_config = release_unixx64
   FPL_Window_config = release_unixx64
+  FPL_MultiWindow_config = release_unixx64
+  FPL_NetworkHost_config = release_unixx64
+  FPL_NetworkClient_config = release_unixx64
+  FPL_Chat_config = release_unixx64
+  FPL_HTTPServer_config = release_unixx64
   FPL_Test_config = release_unixx64
   FPL_NoPlatformIncludes_config = release_unixx64
   FPL_NoRuntimeLinking_config = release_unixx64
@@ -577,6 +703,7 @@ else ifeq ($(config),release_unixx64)
 
 else ifeq ($(config),release_unixarm32)
   FPL_ImGui_config = release_unixarm32
+  FPL_ImGuiMultiWindow_config = release_unixarm32
   FPL_MiniAudio_config = release_unixarm32
   FPL_FFMpeg_config = release_unixarm32
   FPL_ImageViewer_config = release_unixarm32
@@ -594,8 +721,14 @@ else ifeq ($(config),release_unixarm32)
   FPL_Vulkan_config = release_unixarm32
   FPL_Software_config = release_unixarm32
   FPL_Input_config = release_unixarm32
+  FPL_InputGrab_config = release_unixarm32
   FPL_ConsoleInput_config = release_unixarm32
   FPL_Window_config = release_unixarm32
+  FPL_MultiWindow_config = release_unixarm32
+  FPL_NetworkHost_config = release_unixarm32
+  FPL_NetworkClient_config = release_unixarm32
+  FPL_Chat_config = release_unixarm32
+  FPL_HTTPServer_config = release_unixarm32
   FPL_Test_config = release_unixarm32
   FPL_NoPlatformIncludes_config = release_unixarm32
   FPL_NoRuntimeLinking_config = release_unixarm32
@@ -607,6 +740,7 @@ else ifeq ($(config),release_unixarm32)
 
 else ifeq ($(config),release_unixarm64)
   FPL_ImGui_config = release_unixarm64
+  FPL_ImGuiMultiWindow_config = release_unixarm64
   FPL_MiniAudio_config = release_unixarm64
   FPL_FFMpeg_config = release_unixarm64
   FPL_ImageViewer_config = release_unixarm64
@@ -624,8 +758,14 @@ else ifeq ($(config),release_unixarm64)
   FPL_Vulkan_config = release_unixarm64
   FPL_Software_config = release_unixarm64
   FPL_Input_config = release_unixarm64
+  FPL_InputGrab_config = release_unixarm64
   FPL_ConsoleInput_config = release_unixarm64
   FPL_Window_config = release_unixarm64
+  FPL_MultiWindow_config = release_unixarm64
+  FPL_NetworkHost_config = release_unixarm64
+  FPL_NetworkClient_config = release_unixarm64
+  FPL_Chat_config = release_unixarm64
+  FPL_HTTPServer_config = release_unixarm64
   FPL_Test_config = release_unixarm64
   FPL_NoPlatformIncludes_config = release_unixarm64
   FPL_NoRuntimeLinking_config = release_unixarm64
@@ -639,9 +779,9 @@ else
   $(error "invalid configuration $(config)")
 endif
 
-PROJECTS := FPL_ImGui FPL_MiniAudio FPL_FFMpeg FPL_ImageViewer FPL_NBodySimulation FPL_Raytracer FPL_Emulator FPL_Console FPL_AudioPlayer FPL_SimpleAudio FPL_WaveAudio FPL_Crackout FPL_Towadev FPL_GameTemplate FPL_OpenGL FPL_Vulkan FPL_Software FPL_Input FPL_ConsoleInput FPL_Window FPL_Test FPL_NoPlatformIncludes FPL_NoRuntimeLinking FPL_DynamicLib_Host FPL_DynamicLib_Client FPL_StaticLib_Host FPL_StaticLib_Client FPL_NoCRT
+PROJECTS := FPL_ImGui FPL_ImGuiMultiWindow FPL_MiniAudio FPL_FFMpeg FPL_ImageViewer FPL_NBodySimulation FPL_Raytracer FPL_Emulator FPL_Console FPL_AudioPlayer FPL_SimpleAudio FPL_WaveAudio FPL_Crackout FPL_Towadev FPL_GameTemplate FPL_OpenGL FPL_Vulkan FPL_Software FPL_Input FPL_InputGrab FPL_ConsoleInput FPL_Window FPL_MultiWindow FPL_NetworkHost FPL_NetworkClient FPL_Chat FPL_HTTPServer FPL_Test FPL_NoPlatformIncludes FPL_NoRuntimeLinking FPL_DynamicLib_Host FPL_DynamicLib_Client FPL_StaticLib_Host FPL_StaticLib_Client FPL_NoCRT
 
-.PHONY: all clean help $(PROJECTS) Apps Audio Compatibility Console Games Graphics Input Test ThirdParty Window
+.PHONY: all clean help $(PROJECTS) Apps Audio Compatibility Console Games Graphics Input Network Test ThirdParty Window
 
 all: $(PROJECTS)
 
@@ -657,18 +797,26 @@ Games: FPL_Crackout FPL_GameTemplate FPL_Towadev
 
 Graphics: FPL_OpenGL FPL_Software FPL_Vulkan
 
-Input: FPL_ConsoleInput FPL_Input
+Input: FPL_ConsoleInput FPL_Input FPL_InputGrab
+
+Network: FPL_Chat FPL_HTTPServer FPL_NetworkClient FPL_NetworkHost
 
 Test: FPL_Test
 
-ThirdParty: FPL_ImGui FPL_MiniAudio
+ThirdParty: FPL_ImGui FPL_ImGuiMultiWindow FPL_MiniAudio
 
-Window: FPL_Window
+Window: FPL_MultiWindow FPL_Window
 
 FPL_ImGui:
 ifneq (,$(FPL_ImGui_config))
 	@echo "==== Building FPL_ImGui ($(FPL_ImGui_config)) ===="
 	@${MAKE} --no-print-directory -C FPL_ImGui -f Makefile config=$(FPL_ImGui_config)
+endif
+
+FPL_ImGuiMultiWindow:
+ifneq (,$(FPL_ImGuiMultiWindow_config))
+	@echo "==== Building FPL_ImGuiMultiWindow ($(FPL_ImGuiMultiWindow_config)) ===="
+	@${MAKE} --no-print-directory -C FPL_ImGuiMultiWindow -f Makefile config=$(FPL_ImGuiMultiWindow_config)
 endif
 
 FPL_MiniAudio:
@@ -773,6 +921,12 @@ ifneq (,$(FPL_Input_config))
 	@${MAKE} --no-print-directory -C FPL_Input -f Makefile config=$(FPL_Input_config)
 endif
 
+FPL_InputGrab:
+ifneq (,$(FPL_InputGrab_config))
+	@echo "==== Building FPL_InputGrab ($(FPL_InputGrab_config)) ===="
+	@${MAKE} --no-print-directory -C FPL_InputGrab -f Makefile config=$(FPL_InputGrab_config)
+endif
+
 FPL_ConsoleInput:
 ifneq (,$(FPL_ConsoleInput_config))
 	@echo "==== Building FPL_ConsoleInput ($(FPL_ConsoleInput_config)) ===="
@@ -783,6 +937,36 @@ FPL_Window:
 ifneq (,$(FPL_Window_config))
 	@echo "==== Building FPL_Window ($(FPL_Window_config)) ===="
 	@${MAKE} --no-print-directory -C FPL_Window -f Makefile config=$(FPL_Window_config)
+endif
+
+FPL_MultiWindow:
+ifneq (,$(FPL_MultiWindow_config))
+	@echo "==== Building FPL_MultiWindow ($(FPL_MultiWindow_config)) ===="
+	@${MAKE} --no-print-directory -C FPL_MultiWindow -f Makefile config=$(FPL_MultiWindow_config)
+endif
+
+FPL_NetworkHost:
+ifneq (,$(FPL_NetworkHost_config))
+	@echo "==== Building FPL_NetworkHost ($(FPL_NetworkHost_config)) ===="
+	@${MAKE} --no-print-directory -C FPL_NetworkHost -f Makefile config=$(FPL_NetworkHost_config)
+endif
+
+FPL_NetworkClient:
+ifneq (,$(FPL_NetworkClient_config))
+	@echo "==== Building FPL_NetworkClient ($(FPL_NetworkClient_config)) ===="
+	@${MAKE} --no-print-directory -C FPL_NetworkClient -f Makefile config=$(FPL_NetworkClient_config)
+endif
+
+FPL_Chat:
+ifneq (,$(FPL_Chat_config))
+	@echo "==== Building FPL_Chat ($(FPL_Chat_config)) ===="
+	@${MAKE} --no-print-directory -C FPL_Chat -f Makefile config=$(FPL_Chat_config)
+endif
+
+FPL_HTTPServer:
+ifneq (,$(FPL_HTTPServer_config))
+	@echo "==== Building FPL_HTTPServer ($(FPL_HTTPServer_config)) ===="
+	@${MAKE} --no-print-directory -C FPL_HTTPServer -f Makefile config=$(FPL_HTTPServer_config)
 endif
 
 FPL_Test:
@@ -835,6 +1019,7 @@ endif
 
 clean:
 	@${MAKE} --no-print-directory -C FPL_ImGui -f Makefile clean
+	@${MAKE} --no-print-directory -C FPL_ImGuiMultiWindow -f Makefile clean
 	@${MAKE} --no-print-directory -C FPL_MiniAudio -f Makefile clean
 	@${MAKE} --no-print-directory -C FPL_FFMpeg -f Makefile clean
 	@${MAKE} --no-print-directory -C FPL_ImageViewer -f Makefile clean
@@ -852,8 +1037,14 @@ clean:
 	@${MAKE} --no-print-directory -C FPL_Vulkan -f Makefile clean
 	@${MAKE} --no-print-directory -C FPL_Software -f Makefile clean
 	@${MAKE} --no-print-directory -C FPL_Input -f Makefile clean
+	@${MAKE} --no-print-directory -C FPL_InputGrab -f Makefile clean
 	@${MAKE} --no-print-directory -C FPL_ConsoleInput -f Makefile clean
 	@${MAKE} --no-print-directory -C FPL_Window -f Makefile clean
+	@${MAKE} --no-print-directory -C FPL_MultiWindow -f Makefile clean
+	@${MAKE} --no-print-directory -C FPL_NetworkHost -f Makefile clean
+	@${MAKE} --no-print-directory -C FPL_NetworkClient -f Makefile clean
+	@${MAKE} --no-print-directory -C FPL_Chat -f Makefile clean
+	@${MAKE} --no-print-directory -C FPL_HTTPServer -f Makefile clean
 	@${MAKE} --no-print-directory -C FPL_Test -f Makefile clean
 	@${MAKE} --no-print-directory -C FPL_NoPlatformIncludes -f Makefile clean
 	@${MAKE} --no-print-directory -C FPL_NoRuntimeLinking -f Makefile clean
@@ -892,6 +1083,7 @@ help:
 	@echo "   all (default)"
 	@echo "   clean"
 	@echo "   FPL_ImGui"
+	@echo "   FPL_ImGuiMultiWindow"
 	@echo "   FPL_MiniAudio"
 	@echo "   FPL_FFMpeg"
 	@echo "   FPL_ImageViewer"
@@ -909,8 +1101,14 @@ help:
 	@echo "   FPL_Vulkan"
 	@echo "   FPL_Software"
 	@echo "   FPL_Input"
+	@echo "   FPL_InputGrab"
 	@echo "   FPL_ConsoleInput"
 	@echo "   FPL_Window"
+	@echo "   FPL_MultiWindow"
+	@echo "   FPL_NetworkHost"
+	@echo "   FPL_NetworkClient"
+	@echo "   FPL_Chat"
+	@echo "   FPL_HTTPServer"
 	@echo "   FPL_Test"
 	@echo "   FPL_NoPlatformIncludes"
 	@echo "   FPL_NoRuntimeLinking"

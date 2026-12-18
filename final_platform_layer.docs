@@ -45,7 +45,7 @@
 	@subsection subsection_intro_whatisfpl What is FPL?
 
 	Final Platform Layer is a Single-Header-File cross-platform <b>C99</b>/<b>C++</b> development library designed to abstract the underlying platform to a very simple and easy-to-use API - providing low level access to:<br>
-	- Single Window creation and handling
+	- Window creation and handling, a main window and additional windows
 	- Graphics Software or Hardware Rendering initialization.
 	- Asynchronous Playback of Audio Samples
 	- Accessing Input Devices (Keyboard, Mouse, Gamepad)
@@ -81,6 +81,10 @@
 	- Linux (x86/x64/arm)
 	- Unix/BSD (x86/x64)
 
+	@warning x86 needs an i586 or higher, i386/i486 are not supported!
+
+	@note Local network sockets need Windows 10 version 1803 or newer on Windows.
+
 	For more details see the page: @subpage page_support_status
 	
 	@subsection subsection_intro_supported_compilers Which compilers are supported by FPL?
@@ -95,7 +99,7 @@
 		- OS detection
 		- Runtime/Static Linking Support
 	- Window
-		- Create and handle a Single Window
+		- Create and handle the main window and additional windows
 		- Fullscreen toggling
 		- Event handling
 		- Clipboard string reading and writing
@@ -186,6 +190,17 @@
 		- Signals
 		- Condition-Variables
 		- Semaphores
+	- Processes
+		- Starting programs and scripts, with an argument array or an argument line
+		- Waiting with a timeout, polling, graceful and forceful stopping
+		- Capturing or redirecting the standard-output/error, merged or separated
+		- Feeding the standard-input from a text, a callback or the caller itself
+		- Running command lines through the default shell or a named interpreter
+	- Network
+		- TCP and UDP sockets over IPv4 and IPv6, local stream sockets (AF_UNIX)
+		- Blocking and non-blocking, polling of any number of sockets
+		- Byte order conversion, parsing and formatting of addresses and endpoints
+		- Name resolution and ping
 
 	@subsection section_intro_getstarted Getting started with FPL
 	- You download the latest <a href="https://github.com/f1nalspace/final_game_tech/blob/master/final_platform_layer.h">"final_platform_layer.h"</a> file.
@@ -275,6 +290,8 @@
 	#include "final_platform_layer.h"
 	@endcode
 
+	@note In a C build, every translation-unit that includes FPL must define **FPL_MULTI_TRANSLATION_UNIT** as well. This switches the internal inline functions to "static inline", so you do not get duplicate or missing symbol linker errors. This is not required in C++ builds. See @ref page_compiler_options.
+
 	@section section_usage_static_library How to use FPL in a static library?
 
 	To use FPL as a/in static library you do the same steps required for using FPL in multiple translation units.
@@ -308,6 +325,7 @@
 	@subpage page_category_window_basics <br>
 	@subpage page_category_window_events <br>
 	@subpage page_category_window_style <br>
+	@subpage page_category_window_multi <br>
 
 	@section section_category_input Input
 	@subpage page_category_input_events <br>
@@ -330,6 +348,21 @@
 
 	@section section_category_dll Dynamic Library Loading
 	@subpage page_category_dll <br>
+
+	@section section_category_process Processes
+	@subpage page_category_process_basics <br>
+	@subpage page_category_process_streams <br>
+	@subpage page_category_process_shell <br>
+
+	@section section_category_network Network
+	@subpage page_category_network_basics <br>
+	@subpage page_category_network_addresses <br>
+	@subpage page_category_network_tcp <br>
+	@subpage page_category_network_udp <br>
+	@subpage page_category_network_poll <br>
+	@subpage page_category_network_ping <br>
+	@subpage page_category_network_webpage <br>
+	@subpage page_category_network_qmp <br>
 
 	@section section_category_io File IO
 	@subpage page_category_io_binaryfiles <br>
@@ -425,6 +458,8 @@
 	@section section_category_initialization_release Releasing the Platform
 
 	Call @ref fplPlatformRelease() when you are done. This will release all internal resources.<br>
+	All threads you created with @ref fplThreadCreate() must have ended before, e.g. by @ref fplThreadWaitForAll().<br>
+	Threads that still run are waited for up to one second, after that their thread slots are kept and not freed, and a warning is logged.<br>
 	
 	@code{.c}
 	fplPlatformRelease();
@@ -678,6 +713,8 @@
 	- Console error output
 	- Debug console output
 	- Custom callback
+
+	@note Only Windows has a real debug console (OutputDebugString). On every other platform @ref fplDebugOut() writes into the standard-console, so the default writers there do not use that target at all - otherwise every log line would show up twice.
 
 	See @ref fplLogWriterFlags and @ref fplLogSettings for more details.
 
@@ -1001,32 +1038,70 @@
 			}
 		} break;
 
+		case fplMouseEventType_HorizontalWheel:
+		{
+			float wheelDelta = currentEvent.mouse.wheelDelta;
+			if (wheelDelta < 0.0f) {
+				// Mouse-wheel left
+			} else if (wheelDelta > 0.0f) {
+				// Mouse-wheel right
+			}
+		} break;
+
+		case fplMouseEventType_Enter:
+		{
+			// The cursor came into the client area, at mouseX and mouseY
+		} break;
+
+		case fplMouseEventType_Leave:
+		{
+			// The cursor left the client area
+		} break;
+
 		case fplMouseEventType_Move:
 		{
 			int mouseX = currentEvent.mouse.mouseX;
 			int mouseY = currentEvent.mouse.mouseY;
 			// ... do something with the mouse position
+			int movedX = currentEvent.mouse.deltaX;
+			int movedY = currentEvent.mouse.deltaY;
+			// ... or with the movement since the previous move event
 		} break;
 	}
 	@endcode
 
 	@note Any mouse button event contains the position of the click as well.
 
+	@note The side buttons of a mouse (back and forward) are @ref fplMouseButtonType_X1 and @ref fplMouseButtonType_X2.
+
+	@note The horizontal wheel (a tilted wheel or a touchpad) has its own event type, so a handler for @ref fplMouseEventType_Wheel only ever sees the vertical wheel. Several wheel events can come in one frame, add their deltas up. [X11] reports whole steps of one, [Win32] fractions for smooth wheels.
+
+	@note The enter and leave events come once per crossing of the client area edge and always take turns. The mouse grab and the relative mouse mode keep the cursor inside, the only crossing then is the enter when they pull the cursor in. [Win32] has no message for the cursor coming in, the enter event comes with the first move inside the client area.
+
+	@note The delta of a move event is the difference to the previous move event. It is zero for the first move after the cursor entered the window, after the window got the focus back and after @ref fplWarpWindowCursor(), so none of these ever shows up as movement.
+
+	@note When the window loses the focus, every key and mouse button that it still holds as pressed gets a release event before the @ref fplWindowEventType_LostFocus event. The real release goes to another window, so without it the key would stay pressed and come back as a repeat.
+
+	@note The cursor can be moved (@ref section_category_window_style_cursor_warp), kept inside the window (@ref section_category_window_style_cursor_grab) or hidden and locked for raw movement (@ref section_category_window_style_cursor_relative). In the relative mouse mode the delta is the raw movement of the device, and every mouse event carries the position where the mode started.
+
 	@subsection subsection_category_window_events_handle_event_type_keyboard Keyboard events
 
 	Keyboard event data are stored in the @ref fplKeyboardEvent structure.<br>
 	<br>
 	You can either check for the original @ref fplKeyboardEvent.keyCode or use the fplKeyboardEvent.mappedKey field - which is much easier and less error-prone.<br>
+	<br>
+	Every button event also has the physical key in @ref fplKeyboardEvent.scanCode, as PC scan code set 1. It does not depend on the keyboard layout and is the same on every platform: the key right of Tab is 0x10, which is Q on a US keyboard and A on a French one.<br>
+	Extended keys have the prefix 0xE0, like the right Ctrl (0xE01D) and the keypad Enter (0xE01C), and Pause is 0xE11D. Use it for everything that belongs to a place on the keyboard, like WASD movement or passing the keys on to a virtual machine.<br>
 
 	@code{.c}
 	switch (currentEvent.keyboard.type) {
-		case fplKeyboardEventType_KeyButton:
+		case fplKeyboardEventType_Button:
 		{
 			fplButtonState state = currentEvent.keyboard.buttonState;
 
 			// ... Handle the key code
 			uint64_t keyCode = currentEvent.keyboard.keyCode;
-			if (state >= fplButtonState_Pressed) {
+			if (state >= fplButtonState_Press) {
 				if (keyCode == 65 || keyCode == 97) {
 					// Letter A is held down
 				}
@@ -1036,21 +1111,35 @@
 
 			// ... handle the mapped key
 			fplKey mappedKey = currentEvent.keyboard.mappedKey;
-			if (state == fplButtonState_Released) {
+			if (state == fplButtonState_Release) {
 				if (mappedKey == fplKey_F1) {
 					// F1 key pressed
 				}
 			}
 		} break;
 
-		case fplKeyboardEventType_CharInput:
+		case fplKeyboardEventType_Input:
 		{
-			if(currentEvent.keyboard.keyCode > 0 && event.keyboard.keyCode < 0x10000) {
+			if(currentEvent.keyboard.keyCode > 0 && currentEvent.keyboard.keyCode < 0x10000) {
 				// Handle character input
 			}
 		} break;
 	}
 	@endcode
+
+	@note A key without a scan code (some multimedia keys, a key a program sent without one) reports zero. Alt+Print and Ctrl+Pause report the codes of Print (0xE037) and Pause, the keyboard sends its own codes for them, but it is the same key.
+
+	@note [X11] The scan code comes from the Linux evdev key code, which the X server reports plus 8.
+
+	@note Media and volume keys (@ref fplKey_MediaPlayPause, @ref fplKey_MediaNextTrack, @ref fplKey_VolumeUp, ...) only reach the window that has the focus. The desktop acts on them as well, a media player in the background may pause too.
+
+	@note [X11] Desktops like KDE Plasma and GNOME grab the media and volume keys as global shortcuts, so the window never gets them as normal key events. FPL reads them from XInput2 raw key events while the window has the focus, they arrive anyway then. Without XInput2 2.1 or with FPL_NO_X11_XINPUT2 they only arrive when the desktop does not grab them.
+
+	@note Every physical key has its own pressed state, even when it shares the key code with another one (like the left and right Shift or Enter and the keypad Enter on Win32). Holding both gives two presses and two releases, each with its own scan code.
+
+	@note [X11] A dead key and the key that ends its composition (like ^ and then 1 on a German keyboard) give their button events like any other key, the composed text comes as one character input event.
+
+	@note System shortcuts like Alt+Tab or the Super/Win key reach the window only while the keyboard is grabbed (@ref section_category_window_style_keyboard_grab). Passing the keys on to a virtual machine is shown in @ref section_category_window_style_input_capture.
 
 	@subsection subsection_category_window_events_handle_event_type_gamepad Gamepad events
 
@@ -1105,10 +1194,13 @@
 			// ... Do something when window was exposed
 		} break;
 
-		case fplWindowEventType_DropSingleFile:
+		case fplWindowEventType_DroppedFiles:
 		{
-			const char *filePath = ev.window.dropFiles.single.filePath;
-			// ... Do something when window got a single file dropped into it
+			// The paths are valid until the next fplWindowUpdate() or fplPollEvents(), copy them to keep them longer
+			for (size_t fileIndex = 0; fileIndex < currentEvent.window.dropFiles.fileCount; ++fileIndex) {
+				const char *filePath = currentEvent.window.dropFiles.files[fileIndex];
+				// ... Do something with a file that was dropped into the window
+			}
 		} break;
 
 		case fplWindowEventType_Minimized:
@@ -1324,6 +1416,196 @@
 	fplSetWindowCursorEnabled(false);
 	@endcode
 
+	@section section_category_window_style_cursor_warp Moving the cursor
+
+	Use @ref fplWarpWindowCursor() to move the cursor to a position in window coordinates, the same coordinates the mouse events use.<br>
+	The move event that follows the warp has a delta of zero, so the warp itself never shows up as movement.<br>
+
+	<b>Example:</b>
+	@code{.c}
+	// Move the cursor to the center of the window
+	fplWindowSize windowSize;
+	if (fplGetWindowSize(&windowSize)) {
+		fplWarpWindowCursor(windowSize.width / 2, windowSize.height / 2);
+	}
+	@endcode
+
+	@note While the mouse is grabbed (@ref section_category_window_style_cursor_grab), the target is limited to the client area, like the cursor itself.
+	@note In the relative mouse mode (@ref section_category_window_style_cursor_relative), the warp moves the position the mouse events carry and where the cursor appears when the mode ends, the hidden cursor stays where it is.
+
+	@section section_category_window_style_cursor_grab Grabbing the mouse
+
+	Use @ref fplSetWindowMouseGrab() to keep the cursor inside the client area of the window, for example for a game or a virtual machine display.<br>
+	The cursor stays visible, only its movement ends at the edges of the client area. The cage follows the window when it is moved, resized or switches to fullscreen.<br>
+
+	<b>Example:</b>
+	@code{.c}
+	// Keep the cursor inside the window
+	fplSetWindowMouseGrab(true);
+
+	// Let it move freely again
+	fplSetWindowMouseGrab(false);
+
+	// The requested state, also while the grab is not active
+	bool isGrabbed = fplIsWindowMouseGrabbed();
+	@endcode
+
+	@note The grab is only active while the window has the focus, is shown and is not minimized. FPL releases it when that ends and restores it when the window gets the focus back, the request itself stays. An application that wants to end the grab on focus loss calls fplSetWindowMouseGrab(false) on @ref fplWindowEventType_LostFocus.
+	@note When another program holds the mouse (X11: the window manager right after Alt+Tab), the grab can not be applied at once. FPL tries again while the events are pumped (@ref fplWindowUpdate(), @ref fplPollEvent(), @ref fplPollEvents()), so the grab becomes active a moment later.
+	@note [Win32] While the window is moved or resized with the mouse, while a menu is open and after a click that activated the window, the cursor is not grabbed until the mouse buttons are released. Other programs can reset the cursor clip rectangle, FPL applies it again every few seconds.
+	@note [X11] A grabbed mouse belongs to the application for the whole desktop. When a debugger stops the application while the mouse is grabbed, the mouse can not leave the window until the application continues or ends.
+	@note For a hidden cursor that reports raw movement instead of stopping at the edges, use the relative mouse mode (@ref section_category_window_style_cursor_relative). To move the cursor yourself, see @ref section_category_window_style_cursor_warp.
+
+	@section section_category_window_style_cursor_relative Relative mouse mode
+
+	Use @ref fplSetWindowRelativeMouse() for a camera in a game or a virtual machine with a relative mouse. The cursor is hidden and locked, and the move events carry the raw movement of the device in @ref fplMouseEvent.deltaX and @ref fplMouseEvent.deltaY, without the acceleration of the operating system and without ever ending at an edge.<br>
+	All mouse events carry the position where the mode started in @ref fplMouseEvent.mouseX and @ref fplMouseEvent.mouseY. When the mode ends, the cursor appears again at that position.<br>
+
+	<b>Example:</b>
+	@code{.c}
+	fplSetWindowRelativeMouse(true);
+
+	fplEvent ev;
+	while (fplPollEvent(&ev)) {
+		if (ev.type == fplEventType_Mouse && ev.mouse.type == fplMouseEventType_Move) {
+			cameraYaw += ev.mouse.deltaX * mouseSensitivity;
+			cameraPitch += ev.mouse.deltaY * mouseSensitivity;
+		}
+	}
+
+	fplSetWindowRelativeMouse(false);
+	@endcode
+
+	@note The relative mode wins over the mouse grab (@ref section_category_window_style_cursor_grab): while it is active, the cursor is locked regardless of @ref fplSetWindowMouseGrab(). When it ends, the mouse grab applies again.
+	@note Like the mouse grab it is only active while the window has the focus, is shown and is not minimized, FPL ends and restores it by itself.
+	@note @ref fplWarpWindowCursor() does not move the hidden cursor in the relative mode, it moves the position the events carry and where the cursor appears afterwards.
+	@note Devices that report absolute positions (remote desktop, virtual machine tablets, graphics tablets) are turned into movement in screen pixels.
+	@note [Win32] The movement comes from raw input (WM_INPUT). While the mode is active, the application must not register the mouse for raw input itself.
+	@note [X11] The movement comes from the raw events of XInput2 (libXi, loaded at runtime). Without it, or when FPL_NO_X11_XINPUT2 is defined, FPL warps the cursor back to the window center after every motion, and the deltas are accelerated like the cursor. Builds with FPL_NO_RUNTIME_LINKING link libXi then (-lXi), unless FPL_NO_X11_XINPUT2 is defined.
+	@note All other mouse events work as described in @ref subsection_category_window_events_handle_event_type_mouse. How the relative mode and the keyboard grab work together for a virtual machine display is shown in @ref section_category_window_style_input_capture.
+
+	@section section_category_window_style_keyboard_grab Grabbing the keyboard
+
+	Use @ref fplSetWindowKeyboardGrab() so that system shortcuts like Alt+Tab, Super/Win, Alt+Esc, Ctrl+Esc and Alt+F4 go to the window instead of the window manager or the shell, for example for a virtual machine display.<br>
+	All other keys and the text input work as before.<br>
+
+	<b>Example:</b>
+	@code{.c}
+	// Grab the keyboard and the mouse, like a virtual machine does after a click into its display
+	fplSetWindowKeyboardGrab(true);
+	fplSetWindowRelativeMouse(true);
+
+	// Ctrl+Alt+G gives both back, the keys reach the application because the keyboard is grabbed
+	if (ev.type == fplEventType_Keyboard && ev.keyboard.type == fplKeyboardEventType_Button && ev.keyboard.buttonState == fplButtonState_Press) {
+		bool isCtrlDown = (ev.keyboard.modifiers & (fplKeyboardModifierFlags_LCtrl | fplKeyboardModifierFlags_RCtrl)) != 0;
+		bool isAltDown = (ev.keyboard.modifiers & (fplKeyboardModifierFlags_LAlt | fplKeyboardModifierFlags_RAlt)) != 0;
+		if (isCtrlDown && isAltDown && ev.keyboard.mappedKey == fplKey_G) {
+			fplSetWindowRelativeMouse(false);
+			fplSetWindowKeyboardGrab(false);
+		}
+	}
+	@endcode
+
+	@note Like the mouse grab it is only active while the window has the focus, is shown and is not minimized, FPL ends and restores it by itself.
+	@note Alt+F4 does not close the window while the keyboard is grabbed. The application gets the keys and needs its own way to end the grab or to quit.
+	@note [X11] FPL grabs the keyboard with XGrabKeyboard(). What the X server does itself before any client sees the keys can not be grabbed: the virtual terminal switch (Ctrl+Alt+F1..F12), Ctrl+Alt+Backspace when it is enabled, and Magic SysRq.
+	@note [X11] A grabbed keyboard belongs to the application for the whole desktop. When a debugger stops the application while the keyboard is grabbed, no other window gets keys until the application continues or ends. Switch to a virtual terminal to end it then.
+	@note [Win32] FPL installs a low level keyboard hook (WH_KEYBOARD_LL) that takes Win, Alt, Ctrl, Tab, Esc and Print away from the system and reports them itself, so they stay in order with the other keys. Ctrl+Alt+Del and Win+L can never be grabbed.
+	@note [Win32] Windows removes a low level hook that takes longer than the LowLevelHooksTimeout of the system, and it delays every key of the desktop until then. The hook runs while the application pumps its events, so pump them often (at least every 100 ms). FPL installs a lost hook again, as soon as it notices.
+	@note [Win32] While the keyboard is grabbed, Alt, F10 and Alt+Space do not open the window menus.
+	@note The keys themselves come as keyboard events (@ref subsection_category_window_events_handle_event_type_keyboard), with the physical key in @ref fplKeyboardEvent.scanCode. How it all works together for a virtual machine display is shown in @ref section_category_window_style_input_capture.
+
+	@section section_category_window_style_input_capture Capturing keyboard and mouse for a virtual machine
+
+	A virtual machine display (like the SDL or GTK display of qemu) puts everything above together: after a hotkey or a click into the display, it grabs the keyboard, switches to the relative mouse mode and passes the raw movement and the physical keys on to the guest. The same hotkey gives both back.<br>
+	While it is not captured, a guest with an absolute pointing device (a tablet) gets the cursor position, and the keyboard follows the cursor: it is grabbed while the cursor is over the display, like "grab on hover".<br>
+	The demo FPL_InputGrab in the repository does the same with its own hotkeys and logs every event.<br>
+
+	<b>Example:</b>
+	@code{.c}
+	// The virtual machine side, not part of FPL
+	void GuestKey(uint32_t scanCode, bool isDown);
+	void GuestRelativeMove(int32_t deltaX, int32_t deltaY);
+	void GuestAbsolutePosition(int32_t x, int32_t y);
+	void GuestButton(fplMouseButtonType button, bool isDown);
+	void GuestWheel(float verticalDelta, float horizontalDelta);
+
+	static void ApplyCapture(const bool isCaptured, const bool isCursorInside) {
+		bool isKeyboardGrabbed = isCaptured || isCursorInside;
+		fplSetWindowKeyboardGrab(isKeyboardGrabbed);
+		fplSetWindowRelativeMouse(isCaptured);
+	}
+
+	bool isCaptured = false;
+	bool isCursorInside = false;
+	while (fplWindowUpdate()) {
+		fplEvent ev;
+		while (fplPollEvent(&ev)) {
+			if (ev.type == fplEventType_Keyboard && ev.keyboard.type == fplKeyboardEventType_Button) {
+				bool isCtrlDown = (ev.keyboard.modifiers & (fplKeyboardModifierFlags_LCtrl | fplKeyboardModifierFlags_RCtrl)) != 0;
+				bool isAltDown = (ev.keyboard.modifiers & (fplKeyboardModifierFlags_LAlt | fplKeyboardModifierFlags_RAlt)) != 0;
+				bool isHotkey = isCtrlDown && isAltDown && ev.keyboard.mappedKey == fplKey_G;
+				if (isHotkey) {
+					// Ctrl+Alt+G captures and gives back, the hotkey itself never reaches the guest
+					if (ev.keyboard.buttonState == fplButtonState_Press) {
+						isCaptured = !isCaptured;
+						ApplyCapture(isCaptured, isCursorInside);
+					}
+				} else {
+					// The physical key, the guest applies its own keyboard layout. A repeat is a press again.
+					bool isDown = ev.keyboard.buttonState >= fplButtonState_Press;
+					GuestKey(ev.keyboard.scanCode, isDown);
+				}
+			} else if (ev.type == fplEventType_Mouse) {
+				switch (ev.mouse.type) {
+					case fplMouseEventType_Move:
+					{
+						if (isCaptured) {
+							GuestRelativeMove(ev.mouse.deltaX, ev.mouse.deltaY);
+						} else {
+							GuestAbsolutePosition(ev.mouse.mouseX, ev.mouse.mouseY);
+						}
+					} break;
+
+					case fplMouseEventType_Button:
+					{
+						bool isDown = ev.mouse.buttonState >= fplButtonState_Press;
+						GuestButton(ev.mouse.mouseButton, isDown);
+					} break;
+
+					case fplMouseEventType_Wheel:
+					{
+						GuestWheel(ev.mouse.wheelDelta, 0.0f);
+					} break;
+
+					case fplMouseEventType_HorizontalWheel:
+					{
+						GuestWheel(0.0f, ev.mouse.wheelDelta);
+					} break;
+
+					case fplMouseEventType_Enter:
+					case fplMouseEventType_Leave:
+					{
+						isCursorInside = ev.mouse.type == fplMouseEventType_Enter;
+						ApplyCapture(isCaptured, isCursorInside);
+					} break;
+
+					default:
+						break;
+				}
+			}
+		}
+
+		// ... Draw the display of the guest
+	}
+	@endcode
+
+	@note Losing the focus suspends the grabs and releases every key and mouse button that is still held, so the guest gets a release for each of them and no key stays pressed. When the focus comes back, FPL restores the grabs by itself. A display that ends the capture on focus loss, like the SDL display of qemu, sets isCaptured to false and calls ApplyCapture() on @ref fplWindowEventType_LostFocus.
+	@note The scan code is PC scan code set 1, which a PC guest takes as it is. Other key codes, like Linux evdev codes or USB HID usages, are made from it with a table. Keys without a scan code report zero and are best left out.
+	@note When the guest moves its own cursor while it has an absolute pointing device, @ref fplWarpWindowCursor() puts the host cursor there. The move event that follows has a delta of zero and the position the guest already knows.
+	@note While the relative mouse mode holds the cursor, there are no enter and leave events. The only one is the enter when the mode pulls the cursor into the window, see @ref subsection_category_window_events_handle_event_type_mouse.
+	@note A guest with only a relative mouse (PS/2) gets no mouse input until it is captured, usually a click into the display captures it then.
+
 	@section section_category_window_style_title Get/Set the window title
 
 	By default, the window has an unnamed title. Use @ref fplSetWindowTitle to set a window title on runtime.<br>
@@ -1369,23 +1651,29 @@
 
 	FPL can read and write the system clipboard text.<br>
 
-	- Use @ref fplGetClipboardText() to read the current clipboard text into a destination buffer.
-	- Use @ref fplSetClipboardText() to overwrite the clipboard text with a new string.
+	- Use @ref fplClipboardGetText() to read the current clipboard text into a destination buffer.
+	- Use @ref fplClipboardSetText() to overwrite the clipboard text with a new string.
+	- Use @ref fplClipboardSetTextLen() to overwrite the clipboard text with a string of a given length.
 
-	Both functions return a boolean indicating success.<br>
+	The clipboard has no size limit, so the text is read in two steps - ask for the required size first and read it with a buffer of that size afterwards.<br>
 
 	@code{.c}
 	// Write text into the clipboard
-	fplSetClipboardText("Copied from FPL");
+	fplClipboardSetText("Copied from FPL");
 
 	// Read text from the clipboard
-	char clipboard[256];
-	if (fplGetClipboardText(clipboard, fplArrayCount(clipboard))) {
-		fplConsoleFormatOut("Clipboard: %s\n", clipboard);
+	size_t requiredLength = fplClipboardGetText(fpl_null, 0);
+	if (requiredLength > 0) {
+		size_t bufferSize = requiredLength + 1;
+		char *clipboard = (char *)fplMemoryAllocate(bufferSize);
+		if (fplClipboardGetText(clipboard, bufferSize) > 0) {
+			fplConsoleFormatOut("Clipboard: %s\n", clipboard);
+		}
+		fplMemoryFree(clipboard);
 	}
 	@endcode
 
-	@note @ref fplGetClipboardText() returns false when the clipboard does not contain any text.
+	@note @ref fplClipboardGetText() returns zero when the clipboard does not contain any text, when the destination buffer is too small or when the transfer failed.
 
 	@section section_category_window_style_displays Querying displays/monitors
 
@@ -1426,6 +1714,7 @@
 	@subsection subsection_category_window_style_displays_modes Querying display modes
 
 	Use @ref fplGetDisplayModes() to retrieve the supported @ref fplDisplayMode entries (size, color depth, refresh rate) for a display id.<br>
+	A mode has its refresh rate twice: @ref fplDisplayMode.refreshRate in whole Hz as the platform reports it, and @ref fplDisplayMode.refreshRateMillihertz exact in millihertz (143.995 Hz is 143995).<br>
 
 	@code{.c}
 	fplDisplayInfo primary;
@@ -1433,16 +1722,274 @@
 		fplDisplayMode modes[64];
 		size_t modeCount = fplGetDisplayModes(primary.id, modes, fplArrayCount(modes));
 		for (size_t i = 0; i < modeCount; ++i) {
-			fplConsoleFormatOut("%dx%d @ %d Hz, %d bpp\n",
+			fplConsoleFormatOut("%dx%d @ %d Hz (%d mHz), %d bpp\n",
 				modes[i].width, modes[i].height,
-				modes[i].refreshRate, modes[i].colorBits);
+				modes[i].refreshRate, modes[i].refreshRateMillihertz, modes[i].colorBits);
 		}
 	}
 	@endcode
 
+	@subsection subsection_category_window_style_displays_current_mode Querying the current display mode
+
+	Use @ref fplGetCurrentDisplayMode() to get the mode that is active right now on a display, for example to match the refresh rate of the monitor.<br>
+
+	@code{.c}
+	fplDisplayInfo primary;
+	fplDisplayMode currentMode;
+	if (fplGetPrimaryDisplay(&primary) && fplGetCurrentDisplayMode(primary.id, &currentMode)) {
+		fplConsoleFormatOut("%dx%d @ %d.%03d Hz\n",
+			currentMode.width, currentMode.height,
+			currentMode.refreshRateMillihertz / 1000, currentMode.refreshRateMillihertz % 1000);
+	}
+	@endcode
+
+	@note [Win32] The mode list only knows whole Hz, refreshRateMillihertz is refreshRate * 1000 there. The current mode has the exact rate from QueryDisplayConfig() (Windows 7 or higher), its refreshRate stays the whole Hz of Windows (59 for 59.94 Hz), so the mode is found in the list.
+	@note [X11] Under XWayland the RandR modes are made up from the current Wayland mode, all with roughly its rate. FPL reads the modes and the current mode of the connector with the same name from the kernel then (DRM/KMS, libdrm loaded at runtime, the user needs access to /dev/dri/card*). Without libdrm, without that access or when FPL_NO_X11_DRM is defined the made-up RandR modes are returned. Builds with FPL_NO_RUNTIME_LINKING link libdrm (-ldrm), unless FPL_NO_X11_DRM is defined.
+
 	@section section_category_window_style_notes Notes
 
 	@note Use @ref fplSetDefaultWindowSettings() to initialize a @ref fplWindowSettings to a default state.<br>
+*/
+
+/*!
+	@page page_category_window_multi Multiple windows
+	@tableofcontents
+
+	@section section_category_window_multi_overview Overview
+
+	The window that @ref fplPlatformInit() creates with @ref fplInitFlags_Window is the main window. Additional windows are created and destroyed at runtime with @ref fplWindowCreate() and @ref fplWindowDestroy().<br>
+	Each window is identified by its @ref fplWindowHandle, the handle of the main window comes from @ref fplWindowGetMain().<br>
+	<br>
+	Every window function has a Multi variant that takes the handle as its first parameter, like @ref fplWindowSetTitleMulti() for @ref fplSetWindowTitle().<br>
+	The functions without a handle work on the main window as before, so an application with one window does not change.<br>
+	See @ref WindowMulti for all Multi variants.
+
+	@section section_category_window_multi_create Creating and destroying a window
+
+	@ref fplWindowCreate() takes the same @ref fplWindowSettings as the main window, null uses the defaults of @ref fplSetDefaultWindowSettings().<br>
+	It needs the main window, so call it after @ref fplPlatformInit().
+
+	@code{.c}
+	const uint32_t toolWindowWidth = 400;
+	const uint32_t toolWindowHeight = 300;
+	const int32_t toolWindowLeft = 100;
+	const int32_t toolWindowTop = 100;
+
+	fplWindowSettings toolSettings;
+	fplSetDefaultWindowSettings(&toolSettings);
+	fplCopyString("Tools", toolSettings.title, fplArrayCount(toolSettings.title));
+	toolSettings.windowSize.width = toolWindowWidth;
+	toolSettings.windowSize.height = toolWindowHeight;
+	fplWindowHandle *toolWindow = fplWindowCreate(&toolSettings);
+	if (toolWindow != fpl_null) {
+		fplWindowSetPositionMulti(toolWindow, toolWindowLeft, toolWindowTop);
+	}
+
+	// ... later
+	fplWindowDestroy(toolWindow);
+	@endcode
+
+	@note The handle is invalid after @ref fplWindowDestroy(). @ref fplPlatformRelease() destroys all additional windows that are still open.
+	@note The main window cannot be destroyed with @ref fplWindowDestroy(), use @ref fplWindowShutdown() to end the application.
+	@note A Multi function reports an unknown or destroyed handle as an error and returns false, zero or the unknown state instead of crashing.
+	@note The event and expose callbacks in @ref fplWindowSettings.callbacks belong to their window, every window calls the callbacks of its own settings.
+
+	@section section_category_window_multi_events Events of a window
+
+	All windows share one event queue, so the main loop stays the same: @ref fplWindowUpdate() and @ref fplPollEvent() deliver the events of every window.<br>
+	The field @ref fplEvent.windowHandle tells the window an event belongs to. Gamepad events have no window, their handle is null.
+
+	@code{.c}
+	fplWindowHandle *mainWindow = fplWindowGetMain();
+	while (fplWindowUpdate()) {
+		fplEvent ev;
+		while (fplPollEvent(&ev)) {
+			if (ev.windowHandle == toolWindow) {
+				// ... An event of the tool window
+			} else if (ev.windowHandle == mainWindow) {
+				// ... An event of the main window
+			}
+		}
+	}
+	@endcode
+
+	@note Only compare the handle of an event: an event that is still in the queue can belong to a window that was destroyed meanwhile. After @ref fplWindowDestroy() no new event of that window comes.
+
+	@section section_category_window_multi_close Closing a window
+
+	Closing the main window ends the application as before, @ref fplWindowUpdate() returns false.<br>
+	Closing an additional window (the close button or Alt+F4) destroys nothing: the window pushes a @ref fplWindowEventType_Closed event with its handle, and @ref fplWindowIsRunningMulti() returns false from then on.<br>
+	The application decides whether it destroys the window or keeps it.
+
+	@code{.c}
+	bool isToolWindowClosed = ev.type == fplEventType_Window && ev.window.type == fplWindowEventType_Closed && ev.windowHandle == toolWindow;
+	if (isToolWindowClosed) {
+		fplWindowDestroy(toolWindow);
+		toolWindow = fpl_null;
+	}
+	@endcode
+
+	@section section_category_window_multi_position Placing windows next to each other
+
+	@ref fplWindowGetPositionMulti() and @ref fplWindowSetPositionMulti() work with the position of the frame, like @ref fplGetWindowPosition().<br>
+	To place a window relative to the content of another one, use the position of the client area: @ref fplWindowGetClientPositionMulti() and @ref fplWindowSetClientPositionMulti() work in screen coordinates without the frame and the title bar of the system.<br>
+	The position of a mouse event plus the client position of its window is the position of the cursor on the screen, for example for a user interface that moves its panels into windows of their own (like the viewports of Dear ImGui, see the demo FPL_ImGuiMultiWindow).
+
+	@code{.c}
+	const int32_t toolWindowGap = 10;
+
+	// Puts the tool window right of the client area of the main window
+	fplWindowPosition mainClientPosition;
+	fplWindowSize mainClientSize;
+	if (fplWindowGetClientPositionMulti(mainWindow, &mainClientPosition) && fplWindowGetSizeMulti(mainWindow, &mainClientSize)) {
+		int32_t toolClientLeft = mainClientPosition.left + (int32_t)mainClientSize.width + toolWindowGap;
+		fplWindowSetClientPositionMulti(toolWindow, toolClientLeft, mainClientPosition.top);
+	}
+	@endcode
+
+	@note A window that starts hidden (@ref fplWindowSettings.initialVisibility) gets its position before it is shown: the move does not show it, and it appears at that position.
+
+	@section section_category_window_multi_parent Keeping a window in front of another
+
+	A window that is shown without the focus (@ref fplWindowSettings.isFocusedOnStart) may appear behind the active window, KWin for example puts it there.<br>
+	@ref fplWindowSetParentMulti() gives an additional window a parent, the window then always stays in front of it. Set the parent before the window is shown, so it appears in front right away.
+
+	@code{.c}
+	// The tool window stays in front of the main window, also while the main window has the focus
+	fplWindowSetParentMulti(toolWindow, mainWindow);
+	@endcode
+
+	@note [Win32] The parent is the owner of the window, the window is minimized and restored together with its parent.
+	@note [X11] The parent is set as WM_TRANSIENT_FOR and the window becomes a utility window (_NET_WM_WINDOW_TYPE_UTILITY), so window managers like KWin show and close it without a fade animation, like a Win32 owned window. How the window manager shows such a window otherwise (for example in the taskbar) is up to it.
+	@note Destroying the parent removes it from its children, they stay open without a parent.
+
+	@section section_category_window_multi_opengl Rendering with OpenGL
+
+	With the OpenGL video backend all windows share the rendering context of the main window, so textures, buffers and shaders are available in every window.<br>
+	@ref fplVideoMakeCurrentMulti() selects the window the rendering goes into, @ref fplVideoFlipMulti() presents the frame of a window.<br>
+	Each window has its own size, so set the viewport from @ref fplWindowGetSizeMulti() after switching.
+
+	@code{.c}
+	// The additional windows first
+	fplVideoMakeCurrentMulti(toolWindow);
+	RenderToolWindow();
+	fplVideoFlipMulti(toolWindow);
+
+	// The main window last, its flip waits for the vertical synchronisation
+	fplVideoMakeCurrentMulti(mainWindow);
+	RenderMainWindow();
+	fplVideoFlip();
+	@endcode
+
+	@note Only the main window waits for the vertical synchronisation (fplVideoSettings.isVSync), the additional windows never do. Otherwise every window would wait for its own refresh and three windows would get a third of the frame rate. Render the main window last, so its flip paces the whole frame.
+	@note A window keeps what was rendered into it until its flip, also when another window is made current in between. So all windows can be rendered first and flipped afterwards, like Dear ImGui does with its viewports. [GLX] Every window draws into a GLXWindow for that, Mesa drops the back buffer of a plain X window that is no longer current.
+	@note Destroying the window that is current makes the main window current again.
+	@note @ref fplVideoGetSurfaceMulti() gives the video surface of a window, with the handles of that window and the rendering context of the main window.
+
+	@section section_category_window_multi_software Rendering with the software backend
+
+	With the software video backend every window has its own backbuffer: @ref fplVideoGetBackBufferMulti() gives it, @ref fplVideoFlipMulti() shows it in its window.<br>
+	The backbuffer starts with the background color of the window (@ref fplWindowSettings.background). With @ref fplVideoSettings.isAutoSize it follows the size of its window, @ref fplVideoResizeBackBufferMulti() resizes it by hand.
+
+	@code{.c}
+	const uint32_t toolColor = 0xFF2040C0;
+
+	fplVideoBackBuffer *toolBackBuffer = fplVideoGetBackBufferMulti(toolWindow);
+	if (toolBackBuffer != fpl_null) {
+		for (uint32_t y = 0; y < toolBackBuffer->height; ++y) {
+			uint32_t *row = (uint32_t *)((uint8_t *)toolBackBuffer->pixels + y * toolBackBuffer->lineWidth);
+			for (uint32_t x = 0; x < toolBackBuffer->width; ++x) {
+				row[x] = toolColor;
+			}
+		}
+		fplVideoFlipMulti(toolWindow);
+	}
+	@endcode
+
+	@note A resize builds the backbuffer anew, so get it again after @ref fplWindowUpdate() or @ref fplPollEvent() instead of keeping the pointer.
+	@note @ref fplVideoMakeCurrentMulti() does nothing with the software backend, every window draws its own backbuffer.
+
+	@section section_category_window_multi_vulkan Rendering with Vulkan
+
+	With the Vulkan video backend every window has its own surface (VkSurfaceKHR), all surfaces belong to the instance of the main window.<br>
+	@ref fplVideoGetSurfaceMulti() gives the surface of a window, the application creates a swap chain per window and presents by itself.
+
+	@code{.c}
+	const fplVideoSurface *toolSurface = fplVideoGetSurfaceMulti(toolWindow);
+	VkSurfaceKHR toolSurfaceHandle = (VkSurfaceKHR)toolSurface->vulkan.surfaceKHR;
+	VkSwapchainKHR toolSwapchain = CreateSwapchain(toolSurfaceHandle);
+	// ... Present into the tool window with vkQueuePresentKHR()
+
+	// The swap chain goes first (vkDestroySwapchainKHR), the window destroys its surface
+	DestroySwapchain(toolSwapchain);
+	fplWindowDestroy(toolWindow);
+	@endcode
+
+	@note The surface of an additional window is destroyed with the window. Destroy its swap chain before @ref fplWindowDestroy(), also when the window was closed.
+	@note @ref fplVideoMakeCurrentMulti() and @ref fplVideoFlipMulti() do nothing with Vulkan, the application presents with vkQueuePresentKHR().
+
+	@section section_category_window_multi_limits Limitations
+
+	- The mouse grab, the relative mouse mode, the keyboard grab and the cursor warp are only available for the main window.
+	- @ref fplPollMouseState() reports the cursor position relative to the main window, also while the cursor is over another window. The mouse events carry the position inside their own window.
+	- The settings for the screen saver and the monitor power apply to the whole application, they are taken from the main window.
+	- All windows belong to the main thread, like every window function.
+	- There are no child windows and no windows owned by another window (dialogs).
+
+	@section section_category_window_multi_example Example
+
+	A main window and a tool window, both drawing with legacy OpenGL. Closing the tool window destroys it, closing the main window ends the program.<br>
+	The demo FPL_MultiWindow shows more: creating windows at runtime, the events of every window and a rotating quad per window.
+
+	@code{.c}
+	#define FPL_IMPLEMENTATION
+	#include "final_platform_layer.h"
+
+	// You have to include GL.h yourself or use any other OpenGL loader you want.
+	#include <GL/gl.h>
+
+	static const float mainWindowColor[3] = { 0.39f, 0.58f, 0.93f };
+	static const float toolWindowColor[3] = { 0.63f, 0.16f, 0.16f };
+
+	static void RenderWindow(fplWindowHandle *window, const float color[3]) {
+		bool isCurrent = fplVideoMakeCurrentMulti(window);
+		fplWindowSize size;
+		bool hasSize = fplWindowGetSizeMulti(window, &size);
+		if (isCurrent && hasSize) {
+			glViewport(0, 0, (GLsizei)size.width, (GLsizei)size.height);
+			glClearColor(color[0], color[1], color[2], 1.0f);
+			glClear(GL_COLOR_BUFFER_BIT);
+			fplVideoFlipMulti(window);
+		}
+	}
+
+	int main(int argc, char **argv) {
+		fplSettings settings = fplMakeDefaultSettings();
+		settings.video.backend = fplVideoBackendType_OpenGL;
+		settings.video.graphics.opengl.compatibilityFlags = fplOpenGLCompatibilityFlags_Legacy;
+		if (!fplPlatformInit(fplInitFlags_Video, &settings)) {
+			return(-1);
+		}
+		fplWindowHandle *mainWindow = fplWindowGetMain();
+		fplWindowHandle *toolWindow = fplWindowCreate(fpl_null);
+		while (fplWindowUpdate()) {
+			fplEvent ev;
+			while (fplPollEvent(&ev)) {
+				bool isToolWindowClosed = ev.type == fplEventType_Window && ev.window.type == fplWindowEventType_Closed && ev.windowHandle == toolWindow;
+				if (isToolWindowClosed) {
+					fplWindowDestroy(toolWindow);
+					toolWindow = fpl_null;
+				}
+			}
+			if (toolWindow != fpl_null) {
+				RenderWindow(toolWindow, toolWindowColor);
+			}
+			RenderWindow(mainWindow, mainWindowColor);
+		}
+		fplPlatformRelease();
+		return(0);
+	}
+	@endcode
 */
 
 /*!
@@ -1651,7 +2198,7 @@
 	if (fplPollMouseState(&mouseState)) {
 		int mousePosX = mouseState.x;
 		int mousePosY = mouseState.y;
-		if (mouseState.buttonStates[fplMouseButtonType_Left] >= fplButtonState_Pressed) {
+		if (mouseState.buttonStates[fplMouseButtonType_Left] >= fplButtonState_Press) {
 			// Left mouse button down
 		}
 	}
@@ -1858,6 +2405,43 @@
 	}
 	@endcode
 
+	@subsection subsection_category_video_modern_opengl_context_flags Debug and no error contexts
+
+	Set @ref fplOpenGLSettings.contextFlags to @ref fplOpenGLContextFlags_Debug for a debug context (KHR_debug output) or to @ref fplOpenGLContextFlags_NoError for a context without error checking.<br>
+	Both flags exclude each other, FPL then logs an error and requests the debug context only.<br>
+	A no error context needs WGL_ARB_create_context_no_error or GLX_ARB_create_context_no_error. Without the extension, or when the driver refuses it anyway, the context is created without the flag.<br>
+	@ref fplVideoSurfaceOpenGL.contextFlags (from @ref fplGetVideoSurface()) tells which flags the context was requested with.<br>
+
+	@subsection subsection_category_video_modern_opengl_fallback Fallback versions and the legacy fallback
+
+	When the desired version cannot be created, FPL tries the versions in @ref fplOpenGLSettings.fallbackVersions one after another (up to @ref FPL_MAX_OPENGL_FALLBACK_VERSION_COUNT, the number is set in @ref fplOpenGLSettings.fallbackVersionCount).<br>
+	When none of them works either, FPL keeps a legacy context. Set @ref fplOpenGLSettings.isLegacyFallbackDisabled to let @ref fplPlatformInit() fail with @ref fplPlatformResultType_FailedVideo instead.<br>
+	@ref fplVideoSurfaceOpenGL.versionIndex tells which version created the context: 0 is the desired version, 1 or higher is fallbackVersions[versionIndex - 1] and @ref FPL_OPENGL_VERSION_INDEX_LEGACY_FALLBACK is the legacy fallback.<br>
+
+	@code{.c}
+	fplSettings settings;
+	fplSetDefaultSettings(&settings);
+	fplOpenGLSettings *glSettings = &settings.video.graphics.opengl;
+
+	// OpenGL 4.6 core with a debug context, else 3.3 core, but never a legacy context
+	settings.video.backend = fplVideoBackendType_OpenGL;
+	glSettings->compatibilityFlags = fplOpenGLCompatibilityFlags_Core;
+	glSettings->majorVersion = 4;
+	glSettings->minorVersion = 6;
+	glSettings->contextFlags = fplOpenGLContextFlags_Debug;
+	glSettings->fallbackVersions[0].compatibilityFlags = fplOpenGLCompatibilityFlags_Core;
+	glSettings->fallbackVersions[0].majorVersion = 3;
+	glSettings->fallbackVersions[0].minorVersion = 3;
+	glSettings->fallbackVersionCount = 1;
+	glSettings->isLegacyFallbackDisabled = true;
+
+	if (fplPlatformInit(fplInitFlags_Video, &settings)) {
+		const fplVideoSurface *surface = fplGetVideoSurface();
+		bool isGL46 = surface->opengl.versionIndex == 0;
+		// ... modern context is ready
+	}
+	@endcode
+
 	@section section_category_video_modern_opengl_notes Notes
 	FPL does not provide any OpenGL types, prototypes, or functions - it's fully up to the caller how to handle this.
 	<br>
@@ -1970,7 +2554,7 @@
 		fplAssert(surface != fpl_null);
 		
 		// Get the VkInstance and VkSurfaceKHR
-		VkInstance instanceHandle = (VkInstance)surface->vulkan.instanceHandle;
+		VkInstance instanceHandle = (VkInstance)surface->vulkan.instance;
 		VkSurfaceKHR surfaceHandle = (VkSurfaceKHR)surface->vulkan.surfaceKHR;
 		fplAssert(instanceHandle != VK_NULL_HANDLE);
 		fplAssert(surfaceHandle != VK_NULL_HANDLE);
@@ -2915,6 +3499,891 @@
 		fplDynamicLibraryUnload(&libHandle);
 	}
 	@endcode
+*/
+
+/*!
+	@page page_category_process_basics Starting Processes
+	@tableofcontents
+
+	FPL can start other programs and scripts, wait for them, ask them to stop and read their exit code - on every supported platform with the same API.<br>
+	Everything is controlled by one @ref fplProcessContext, which is passed to @ref fplProcessStart().<br>
+
+	@section section_category_process_basics_start Start a program and wait for it
+
+	The simplest case is starting a program and waiting until it is finished. The flag @ref fplProcessFlags_AutoWait does the waiting inside @ref fplProcessStart(), so the result is complete when the call returns.<br>
+
+	@code{.c}
+	fplProcessContext context = fplZeroInit;
+	context.name = "myprogram";
+	context.argumentLine = "--verbose input.txt";
+	context.flags = fplProcessFlags_AutoWait;
+
+	fplProcessHandle handle = fplZeroInit;
+	fplProcessResult result = fplZeroInit;
+	if (fplProcessStart(&context, &handle, &result)) {
+		fplConsoleFormatOut("the program has exited with %d\n", result.exitCode);
+	}
+	fplProcessFreeResult(&result);
+	fplProcessClose(&handle);
+	@endcode
+
+	@note The handle must always be released with @ref fplProcessClose(), even when the process has exited already. On POSIX an unreleased child stays in the process table as a zombie.
+	@note The captured buffers in the result must always be released with @ref fplProcessFreeResult().
+
+	@section section_category_process_basics_arguments Passing arguments
+
+	There are two ways to pass arguments and they exclude each other:<br>
+	- @ref fplProcessContext.arguments is an array of single arguments and @ref fplProcessContext.argumentCount is its length. FPL quotes every entry, so an argument with spaces or quotes arrives at the child exactly as it was written. This is the safe way.
+	- @ref fplProcessContext.argumentLine is one line that is passed on unchanged, its quoting is up to the caller. This is the convenient way for a fixed command.
+
+	The array wins when both are set.<br>
+
+	@code{.c}
+	const char *arguments[] = { "--input", "a file with spaces.txt", "--title", "He said \"hello\"" };
+
+	fplProcessContext context = fplZeroInit;
+	context.name = "myprogram";
+	context.arguments = arguments;
+	context.argumentCount = fplArrayCount(arguments);
+	context.flags = fplProcessFlags_AutoWait;
+	@endcode
+
+	@note The program itself is never part of the argument array, FPL puts it in front on its own.
+	@note A @ref fplProcessContext.name without any path separator is searched in the PATH of the environment, exactly like a shell does it. A name with a separator is used as the path it is.
+
+	@section section_category_process_basics_workdir Using a different work directory
+
+	@ref fplProcessContext.workDir is applied to the child only, the work directory of the own process is never touched.<br>
+
+	@code{.c}
+	fplProcessContext context = fplZeroInit;
+	context.name = "myprogram";
+	context.workDir = "/tmp";
+	context.flags = fplProcessFlags_AutoWait;
+	@endcode
+
+	@section section_category_process_basics_exitcode Exit codes and results
+
+	@ref fplProcessResult.type tells what has happened, @ref fplProcessResult.exitCode is the raw exit code of the child.<br>
+	A non-zero exit code is <b>not</b> an error by default, because many programs use it to report a state. Only with @ref fplProcessFlags_TreatNonZeroExitAsError does it become @ref fplProcessResultType_FailedWithExitCode.<br>
+	<br>
+	A process that was terminated by a signal is reported as @ref fplProcessResultType_Terminated, with the signal number in @ref fplProcessResult.terminationSignal and 128 plus the signal as the exit code (POSIX only, Windows has no signals).<br>
+	When the process could not be started at all, the type says why - @ref fplProcessResultType_NotFound, @ref fplProcessResultType_AccessDenied or @ref fplProcessResultType_FailedToStart - and @ref fplProcessResult.nativeErrorCode holds the raw errno or the raw GetLastError code.<br>
+
+	@section section_category_process_basics_async Starting without waiting
+
+	Without @ref fplProcessFlags_AutoWait the call returns as soon as the child runs, so the own program can keep working.<br>
+	@ref fplProcessIsRunning() checks the state without blocking, @ref fplProcessWait() waits with a timeout and @ref fplProcessTryGetExitCode() fetches the exit code once the child is done.<br>
+
+	@code{.c}
+	fplProcessContext context = fplZeroInit;
+	context.name = "myprogram";
+
+	fplProcessHandle handle = fplZeroInit;
+	fplProcessResult startResult = fplZeroInit;
+	if (fplProcessStart(&context, &handle, &startResult)) {
+		while (fplProcessIsRunning(&handle)) {
+			// ... do something else here
+			fplThreadSleep(100);
+		}
+		int32_t exitCode = 0;
+		fplProcessTryGetExitCode(&handle, &exitCode);
+	}
+	fplProcessFreeResult(&startResult);
+	fplProcessClose(&handle);
+	@endcode
+
+	@note A wait without a timeout blocks until the child is done. Use @ref FPL_TIMEOUT_INFINITE or zero for that on purpose only - a hanging child would block the own program forever.
+
+	@section section_category_process_basics_stop Stopping a process
+
+	@ref fplProcessRequestStop() asks the child to stop and lets it clean up, @ref fplProcessStop() ends it forcefully.<br>
+
+	@code{.c}
+	if (!fplProcessRequestStop(&handle)) {
+		fplProcessStop(&handle);
+	}
+	fplProcessResult stopResult = fplZeroInit;
+	fplProcessWait(&handle, 2000, &stopResult);
+	fplProcessFreeResult(&stopResult);
+	fplProcessClose(&handle);
+	@endcode
+
+	@note On POSIX a graceful stop is a SIGTERM. Windows has no equivalent, so a console control event is sent instead - and that requires the child to have been started with @ref fplProcessFlags_KillProcessTree, otherwise it has no process group of its own to send the event to.
+	@note Stopping is not the same as releasing: @ref fplProcessClose() has to be called in any case.
+
+	@section section_category_process_basics_flags Creation flags
+
+	@ref fplProcessContext.flags controls how the child is created:<br>
+	- @ref fplProcessFlags_AutoWait waits inside @ref fplProcessStart().
+	- @ref fplProcessFlags_TreatNonZeroExitAsError makes a non-zero exit code a failure.
+	- @ref fplProcessFlags_NoWindow starts a console program without a console window (Windows only).
+	- @ref fplProcessFlags_KillProcessTree puts the child into a group/job of its own, so @ref fplProcessStop() ends the whole tree instead of the direct child only.
+	- @ref fplProcessFlags_Detached detaches the child, so it survives the exit of the own process. On POSIX it gets its own session and is detached from the terminal, on Windows it gets no console.
+	- @ref fplProcessFlags_KillOnParentExit kills the child automatically when the own process exits. This works on Windows and Linux, on any other POSIX system it is not available and gets ignored with a warning.
+
+	@note @ref fplProcessFlags_Detached and @ref fplProcessFlags_KillOnParentExit contradict each other and are rejected as @ref fplProcessResultType_InvalidArguments.
+*/
+
+/*!
+	@page page_category_process_streams Capturing & Redirecting
+
+	@tableofcontents
+
+	The standard streams of a child can be captured into a buffer, pushed into a callback, or both. The same context also feeds the standard-input of the child.<br>
+
+	@section section_category_process_streams_capture Capturing the output
+
+	@ref fplProcessContext.captureFlags decides which stream goes where. The preset values cover the usual cases:<br>
+	- @ref fplProcessCaptureFlags_CaptureOutput captures the standard-output into @ref fplProcessResult.output.
+	- @ref fplProcessCaptureFlags_CaptureError captures the standard-error into @ref fplProcessResult.error.
+	- @ref fplProcessCaptureFlags_CaptureSeparate captures both streams into their own buffer.
+	- @ref fplProcessCaptureFlags_CaptureBoth captures both streams merged into @ref fplProcessResult.output, exactly the way "2>&1" does it.
+
+	@code{.c}
+	fplProcessContext context = fplZeroInit;
+	context.name = "myprogram";
+	context.captureFlags = fplProcessCaptureFlags_CaptureBoth;
+	context.flags = fplProcessFlags_AutoWait;
+
+	fplProcessHandle handle = fplZeroInit;
+	fplProcessResult result = fplZeroInit;
+	if (fplProcessStart(&context, &handle, &result)) {
+		fplConsoleFormatOut("the program has written %zu characters:\n%s", result.output.len, result.output.text);
+	}
+	fplProcessFreeResult(&result);
+	fplProcessClose(&handle);
+	@endcode
+
+	The captured text is always null-terminated and @ref fplProcessBuffer.len is its length without that terminator.<br>
+	@ref fplProcessContext.maxCaptureSize limits how much is kept per buffer. Everything beyond it is read and thrown away - the child never blocks because of it - and @ref fplProcessResult.isTruncated says that it happened.<br>
+
+	@note With separate streams only the order <b>inside</b> one stream is guaranteed, not the order between both. When one text in the correct chronological order is needed, use the merged mode.
+	@note When the child is an FPL program itself, its own log output is part of the captured text, because the default log writer writes to the standard-output.
+
+	@section section_category_process_streams_callback Redirecting into a callback
+
+	A callback receives the text while the child is still running, which is what a live log view needs. It can be used instead of the buffers or in addition to them.<br>
+
+	@code{.c}
+	// The macro writes the whole prototype, so a change of the signature never breaks the callback
+	static FPL_FUNC_PROCESS_OUTPUT(OnProcessOutput) {
+		const char *streamName = (stream == fplProcessStreamType_Error) ? "error" : "output";
+		fplConsoleFormatOut("[%s] %s\n", streamName, text);
+	}
+
+	fplProcessContext context = fplZeroInit;
+	context.name = "myprogram";
+	context.captureFlags = fplProcessCaptureFlags_RedirectBoth;
+	context.outputCallback = OnProcessOutput;
+	context.flags = fplProcessFlags_AutoWait | fplProcessFlags_LineBuffered;
+	@endcode
+
+	The text passed to the callback is always null-terminated, so it can be used as a string directly.<br>
+	With @ref fplProcessFlags_LineBuffered the callback gets complete lines without their line ending, and a "\r\n" is normalized to a "\n". Without the flag it gets the raw chunks as they arrive.<br>
+
+	@note @ref fplProcessFlags_LineBuffered affects the callback only. A captured buffer is collected text, splitting it into lines has no meaning there.
+	@note @ref fplProcessContext.maxCaptureSize limits the buffers only, the callback always gets everything.
+	@note The callback is called from the thread that waits or pumps, never from a thread of its own.
+
+	@section section_category_process_streams_pump Pumping while the child runs
+
+	A redirected stream has to be drained while the child is running. A program that waits first and reads afterwards deadlocks as soon as the child has filled the pipe buffer of the operating system.<br>
+	@ref fplProcessWait() does this on its own. When the own program does not want to block, @ref fplProcessUpdate() moves whatever is there right now and returns without blocking.<br>
+
+	@code{.c}
+	while (fplProcessIsRunning(&handle)) {
+		fplProcessUpdate(&handle);
+		// ... do something else here
+	}
+	// The last chunks arrive with the final wait
+	fplProcessResult result = fplZeroInit;
+	fplProcessWait(&handle, FPL_TIMEOUT_INFINITE, &result);
+	@endcode
+
+	@section section_category_process_streams_input Feeding the standard-input
+
+	@ref fplProcessContext.inputMode says where the standard-input of the child comes from:<br>
+	- @ref fplProcessInputMode_Inherit is the default, the child reads the standard-input of the own process.
+	- @ref fplProcessInputMode_None gives the child an immediate end-of-file, so an interactive child cannot block waiting for input that never comes.
+	- @ref fplProcessInputMode_Text writes @ref fplProcessContext.inputText and closes the standard-input afterwards.
+	- @ref fplProcessInputMode_Callback pulls the text in chunks from @ref fplProcessContext.inputCallback until it returns zero.
+	- @ref fplProcessInputMode_Stream keeps the standard-input open for @ref fplProcessWriteInput().
+
+	@code{.c}
+	fplProcessContext context = fplZeroInit;
+	context.name = "myprogram";
+	context.captureFlags = fplProcessCaptureFlags_CaptureBoth;
+	context.inputMode = fplProcessInputMode_Text;
+	context.inputText = "first line\nsecond line\n";
+	context.flags = fplProcessFlags_AutoWait;
+	@endcode
+
+	The stream mode is the interactive one. Here the own program decides when something is written and when the child sees the end of the input:<br>
+
+	@code{.c}
+	fplProcessContext context = fplZeroInit;
+	context.name = "myprogram";
+	context.captureFlags = fplProcessCaptureFlags_CaptureBoth;
+	context.inputMode = fplProcessInputMode_Stream;
+
+	fplProcessHandle handle = fplZeroInit;
+	fplProcessResult startResult = fplZeroInit;
+	if (fplProcessStart(&context, &handle, &startResult)) {
+		fplProcessWriteInput(&handle, "some text\n", 0);
+		// Without this close a child that reads until the end-of-file would wait forever
+		fplProcessCloseInput(&handle);
+
+		fplProcessResult waitResult = fplZeroInit;
+		fplProcessWait(&handle, FPL_TIMEOUT_INFINITE, &waitResult);
+		fplProcessFreeResult(&waitResult);
+	}
+	fplProcessFreeResult(&startResult);
+	fplProcessClose(&handle);
+	@endcode
+
+	@note Writing into the standard-input of a child that has exited already is a normal end, not an error. On POSIX, FPL sets SIGPIPE to be ignored for that when the disposition is still the default one, so such a write cannot kill the own process. A disposition that was set by the application itself is never overwritten.
+*/
+
+/*!
+	@page page_category_process_shell Running Scripts & Shell Commands
+
+	@tableofcontents
+
+	A script is not an executable, it needs an interpreter. @ref fplProcessContext.shellMode lets FPL put one in front, so a script or a whole command line can be started the same way a program is.<br>
+
+	@section section_category_process_shell_default Using the default shell
+
+	@ref fplProcessShellMode_Default runs the command line through the shell of the platform - the command processor from the ComSpec environment variable (usually cmd.exe) on Windows and /bin/sh on POSIX.<br>
+
+	@code{.c}
+	fplProcessContext context = fplZeroInit;
+	context.name = "\"/home/me/scripts/backup.sh\" --full";
+	context.shellMode = fplProcessShellMode_Default;
+	context.captureFlags = fplProcessCaptureFlags_CaptureBoth;
+	context.flags = fplProcessFlags_AutoWait;
+	@endcode
+
+	A shell mode composes exactly <b>one</b> command line out of the context:<br>
+	- @ref fplProcessContext.name is taken over unchanged, so it may use shell syntax - a pipe, a redirection or a chain of commands - or be the source code of an interpreter.
+	- @ref fplProcessContext.argumentLine is taken over unchanged as well.
+	- The entries of @ref fplProcessContext.arguments are quoted, because those are data and have to arrive at the program unchanged.
+
+	@note Because the name is taken over unchanged, a program path that contains spaces has to be quoted by the caller - exactly like it would have to be on a command line.
+	@note The exit code of the result is the exit code of the shell, and every shell hands the exit code of the command through.
+
+	@section section_category_process_shell_custom Using a specific interpreter
+
+	@ref fplProcessShellMode_Custom starts the interpreter from @ref fplProcessContext.shellPath instead. That can be another shell (bash instead of sh, PowerShell instead of cmd.exe) or a language interpreter.<br>
+	@ref fplProcessContext.shellArgument is the argument that tells it to execute the command line. Without it FPL uses "-c" on POSIX and "/c" on Windows.<br>
+
+	@code{.c}
+	fplProcessContext context = fplZeroInit;
+	context.name = "print('hello from python')";
+	context.shellMode = fplProcessShellMode_Custom;
+	context.shellPath = "/usr/bin/python3";
+	context.shellArgument = "-c";
+	context.captureFlags = fplProcessCaptureFlags_CaptureBoth;
+	context.flags = fplProcessFlags_AutoWait;
+	@endcode
+
+	@note @ref fplProcessShellMode_Custom without a @ref fplProcessContext.shellPath is rejected as @ref fplProcessResultType_InvalidArguments.
+	@note The default shell of Windows is started with "/s /c", because only with the /s does cmd.exe remove exactly the outer pair of quotes and leave everything else alone.
+	@note A POSIX shell only executes a script file that is marked as executable. A shell mode does not change that.
+*/
+
+/*!
+	@page page_category_network_basics Network Basics
+	@tableofcontents
+
+	FPL has a thin network layer over BSD sockets (POSIX) and Winsock 2 (Win32): TCP and UDP over IPv4 and IPv6, local stream sockets (AF_UNIX), polling of many sockets at once, name resolution and ping.<br>
+	Every socket function maps to one system call, so what is known about sockets applies as it is.<br>
+
+	@section section_category_network_basics_init Initialization
+
+	The network needs @ref fplInitFlags_Network, which is part of @ref fplInitFlags_All.<br>
+	Without it every socket function returns @ref fplNetworkResult_NotInitialized. The pure helpers - byte order, addresses and endpoints - work without any initialization.<br>
+
+	@code{.c}
+	if (fplPlatformInit(fplInitFlags_Console | fplInitFlags_Network, fpl_null)) {
+		// Sockets, polling, name resolution and ping can be used now
+		fplPlatformRelease();
+	}
+	@endcode
+
+	@note Define FPL_NO_NETWORK to compile the network subsystem out, the pure helpers stay.
+
+	@section section_category_network_basics_results Results and errors
+
+	Every call returns a @ref fplNetworkResult, @ref fplNetworkGetResultName() gives its name for a log line and @ref fplNetworkGetLastNativeError() the raw errno or WSAGetLastError() code of the calling thread.<br>
+	Results of the operating system are only returned and logged, they do not go into @ref fplGetLastError(): a connection that ends is no error of the program. Invalid arguments are, as everywhere in FPL.<br>
+
+	@code{.c}
+	fplNetworkResult result = fplNetworkSocketConnect(&clientSocket, &endpoint);
+	if (result != fplNetworkResult_Success) {
+		const char *resultName = fplNetworkGetResultName(result);
+		int32_t nativeError = fplNetworkGetLastNativeError();
+		fplConsoleFormatError("Connect failed: %s (native error %d)\n", resultName, nativeError);
+	}
+	@endcode
+
+	@section section_category_network_basics_blocking Blocking and non-blocking
+
+	Every socket starts blocking. @ref fplNetworkSocketFlags_NonBlocking at creation or @ref fplNetworkSocketSetBlocking() switches the mode.<br>
+	- A blocking call waits. @ref fplNetworkSocketOption_ReceiveTimeout and @ref fplNetworkSocketOption_SendTimeout limit the wait, an expired call returns @ref fplNetworkResult_Timeout. The send timeout limits a blocking connect too.
+	- A non-blocking call that cannot make progress returns @ref fplNetworkResult_WouldBlock, a non-blocking connect returns @ref fplNetworkResult_InProgress. @ref fplNetworkPoll() waits for any number of sockets, see @ref page_category_network_poll.
+
+	@ref fplNetworkResolve() and @ref fplNetworkPing() always block, there is no portable non-blocking variant of them.<br>
+
+	@section section_category_network_basics_threads Threads
+
+	FPL never creates a thread for networking. When a blocking call must not stall the caller, it belongs into a thread of your own, see @ref fplThreadCreate().<br>
+	One thread may send while another one receives on the same socket. To wake a thread that blocks in a receive, shut the socket down and close it only after that thread has returned:<br>
+
+	@code{.c}
+	// The receive in the other thread returns fplNetworkResult_Closed
+	fplNetworkSocketShutdown(&networkSocket, fplNetworkShutdownMode_Both);
+	fplThreadWaitForOne(receiveThread, FPL_TIMEOUT_INFINITE);
+	fplNetworkSocketClose(&networkSocket);
+	@endcode
+
+	@note Closing a socket that another thread still uses is a race on every platform, and Linux does not even wake the waiting thread.
+
+	@section section_category_network_basics_platforms Platform differences
+
+	FPL makes both platforms answer the same way, the rest is written down at the functions:<br>
+	- No send raises SIGPIPE, a connection the peer has dropped is @ref fplNetworkResult_ConnectionReset everywhere.
+	- An ICMP "port unreachable" never turns up as an error of a later UDP receive, on Windows neither.
+	- @ref fplNetworkSocketOption_ReceiveBufferSize and @ref fplNetworkSocketOption_SendBufferSize read back the value that was set, although Linux reserves twice as much.
+	- An IPv6 socket is IPv6-only unless @ref fplNetworkSocketFlags_DualStack is given, whatever the default of the system is.
+	- @ref fplNetworkPollFlags_HangUp comes from POSIX only, Win32 reports @ref fplNetworkPollFlags_Read and the receive returns the outcome.
+	- Win32: local sockets need Windows 10 version 1803 or newer and are stream sockets only, Windows XP has no dual-stack sockets, and waking a blocked receive needs Windows Vista or newer.
+
+	@section section_category_network_basics_linking Linking
+
+	FPL loads Winsock and the ICMP functions at runtime. A Win32 build with FPL_NO_RUNTIME_LINKING links <b>ws2_32</b> and <b>iphlpapi</b>, POSIX needs nothing extra.<br>
+
+	@note On Win32, FPL includes winsock2.h before windows.h. A program that includes windows.h on its own before FPL has to define WIN32_LEAN_AND_MEAN first, otherwise the old Winsock 1 header collides with Winsock 2: MSVC fails with redefinitions, MinGW warns.
+*/
+
+/*!
+	@page page_category_network_addresses Addresses, Endpoints & Name Resolution
+	@tableofcontents
+
+	@section section_category_network_addresses_byteorder Byte order
+
+	Addresses are stored as bytes in network byte order and ports as numbers in host byte order, so nobody swaps anything for the socket functions.<br>
+	The conversion functions are for binary protocols of your own, e.g. a length prefix in front of every message:<br>
+
+	@code{.c}
+	uint16_t messageLength = 42;
+	uint16_t networkLength = fplNetworkHostToNetU16(messageLength);
+	// ... send the two bytes of networkLength, the receiver turns them back with fplNetworkNetToHostU16()
+	@endcode
+
+	The same exists for 32 and 64 bits: @ref fplNetworkHostToNetU32(), @ref fplNetworkHostToNetU64() and their counterparts.<br>
+
+	@section section_category_network_addresses_ipv4 IPv4 addresses
+
+	@code{.c}
+	fplNetworkAddressIPv4 loopback = fplNetworkMakeAddressIPv4Loopback();
+	fplNetworkAddressIPv4 router = fplNetworkMakeAddressIPv4(192, 168, 1, 1);
+
+	fplNetworkAddressIPv4 parsed;
+	if (fplNetworkParseAddressIPv4("10.0.0.42", 0, &parsed)) {
+		char text[FPL_NETWORK_IPV4_STRING_MAX_LENGTH];
+		fplNetworkFormatAddressIPv4(&parsed, text, sizeof(text));
+	}
+	@endcode
+
+	The parser is strict and the same on every platform: exactly four decimal numbers from 0 to 255 without leading zeros. Short forms like "127.1", octal and hexadecimal numbers are refused.<br>
+
+	@section section_category_network_addresses_ipv6 IPv6 addresses
+
+	@ref fplNetworkParseAddressIPv6() takes every form of RFC 4291, including "::" and an IPv4 address in the last 32 bits. @ref fplNetworkFormatAddressIPv6() writes the canonical form of RFC 5952, lower case and with the longest run of zero groups as "::".<br>
+	IPv4-mapped addresses ("::ffff:192.168.1.42") are made with @ref fplNetworkMakeAddressIPv6MappedIPv4() and read with @ref fplNetworkTryGetMappedIPv4().<br>
+
+	@section section_category_network_addresses_endpoints Endpoints
+
+	A @ref fplNetworkEndpoint is what a socket binds to or connects to: an address with a port, or the path of a local socket.<br>
+
+	@code{.c}
+	fplNetworkAddressIPv4 loopback = fplNetworkMakeAddressIPv4Loopback();
+	fplNetworkEndpoint server = fplNetworkMakeEndpointIPv4(loopback, 4444);
+
+	// Numeric endpoints as text: "a.b.c.d:port", "[ipv6]:port" or "[ipv6%scope]:port"
+	fplNetworkEndpoint parsed;
+	bool isValid = fplNetworkParseEndpoint("[::1]:4444", 0, &parsed);
+
+	// The QMP socket of QEMU, started with -qmp unix:/tmp/qmp.sock,server=on,wait=off
+	fplNetworkEndpoint qmp;
+	bool fits = fplNetworkMakeEndpointLocal("/tmp/qmp.sock", &qmp);
+	@endcode
+
+	@ref fplNetworkFormatEndpoint() writes an endpoint back as text and @ref fplNetworkIsEndpointEqual() compares two of them. An IPv4 endpoint and its IPv4-mapped IPv6 endpoint are not equal.<br>
+
+	@note The text functions follow the output buffer convention of FPL: fpl_null as the buffer queries the length, a buffer that is too small returns zero and is an argument error. FPL_NETWORK_ENDPOINT_STRING_MAX_LENGTH fits every endpoint.
+
+	@section section_category_network_addresses_resolve Name resolution
+
+	@ref fplNetworkResolve() turns a host name into endpoints, numeric addresses work too and need no name server.<br>
+	The endpoints come in the order of the operating system (RFC 6724) and without duplicates, connecting to one after the other until one answers is the intended use:<br>
+
+	@code{.c}
+	fplNetworkEndpoint endpoints[8];
+	size_t endpointCount = 0;
+	fplNetworkResolveHints hints = fplZeroInit;
+	hints.family = fplNetworkAddressFamily_None; // IPv4 and IPv6
+	if (fplNetworkResolve("localhost", 4444, &hints, endpoints, fplArrayCount(endpoints), &endpointCount) == fplNetworkResult_Success) {
+		size_t usableCount = fplMin(endpointCount, fplArrayCount(endpoints));
+		for (size_t endpointIndex = 0; endpointIndex < usableCount; ++endpointIndex) {
+			// Create a socket of endpoints[endpointIndex].family and try to connect
+		}
+	}
+	@endcode
+
+	The hints choose the family and the flags: @ref fplNetworkResolveFlags_NumericOnly never asks a name server, @ref fplNetworkResolveFlags_Passive gives the wildcard address for a server when the name is fpl_null, @ref fplNetworkResolveFlags_ConfiguredOnly leaves out families the system has no address of.<br>
+
+	@note The resolution always blocks until the name server answers or gives up, which can take seconds. A program that must not stall calls it from a thread of its own.
+*/
+
+/*!
+	@page page_category_network_tcp TCP & Local Stream Sockets
+	@tableofcontents
+
+	TCP sockets and local stream sockets work the same way, they only differ in their endpoints. A stream has no message boundaries: one send can arrive in many receives and many sends in one receive.<br>
+
+	@section section_category_network_tcp_server A server
+
+	@code{.c}
+	fplNetworkSocket listenSocket;
+	fplNetworkSocketCreate(fplNetworkAddressFamily_IPv4, fplNetworkSocketType_Stream, fplNetworkSocketFlags_ReuseAddress, &listenSocket);
+
+	fplNetworkAddressIPv4 loopback = fplNetworkMakeAddressIPv4Loopback();
+	fplNetworkEndpoint bindEndpoint = fplNetworkMakeEndpointIPv4(loopback, 7777);
+	fplNetworkSocketBind(&listenSocket, &bindEndpoint);
+	fplNetworkSocketListen(&listenSocket, 0); // 0 is the default backlog of the system
+
+	for (;;) {
+		fplNetworkSocket clientSocket;
+		fplNetworkEndpoint clientEndpoint;
+		if (fplNetworkSocketAccept(&listenSocket, fplNetworkSocketFlags_None, &clientSocket, &clientEndpoint) == fplNetworkResult_Success) {
+			// Serve the client, in a thread of its own or with fplNetworkPoll()
+			fplNetworkSocketClose(&clientSocket);
+		}
+	}
+	@endcode
+
+	- Port zero lets the system choose a free port, @ref fplNetworkSocketGetLocalEndpoint() tells which one.
+	- @ref fplNetworkSocketFlags_ReuseAddress lets a restarted server bind its port again while connections of the old one still wait in TIME_WAIT. On POSIX the old server must have used the flag as well.
+	- An IPv6 server with @ref fplNetworkSocketFlags_DualStack bound to "[::]" serves IPv4 clients too, they show up with IPv4-mapped addresses.
+	- The accepted socket gets the flags given to @ref fplNetworkSocketAccept(), on every platform. Nothing is inherited from the listening socket.
+
+	@note Binding to the loopback address keeps a server unreachable from other machines. Bind to the wildcard address only when that is wanted.
+
+	@section section_category_network_tcp_client A client
+
+	A blocking connect waits until the connection stands or fails, at most for the send timeout when one is set:<br>
+
+	@code{.c}
+	fplNetworkSocket clientSocket;
+	fplNetworkSocketCreate(fplNetworkAddressFamily_IPv4, fplNetworkSocketType_Stream, fplNetworkSocketFlags_None, &clientSocket);
+	fplNetworkSocketSetOption(&clientSocket, fplNetworkSocketOption_SendTimeout, 5000);
+	fplNetworkResult connectResult = fplNetworkSocketConnect(&clientSocket, &serverEndpoint);
+	// fplNetworkResult_ConnectionRefused when nothing listens, fplNetworkResult_Timeout when no answer came
+	@endcode
+
+	A non-blocking connect returns @ref fplNetworkResult_InProgress at once. The socket becomes writable when the connect has finished, and its error tells the outcome:<br>
+
+	@code{.c}
+	fplNetworkResult connectResult = fplNetworkSocketConnect(&clientSocket, &serverEndpoint);
+	if (connectResult == fplNetworkResult_InProgress) {
+		fplNetworkPollEntry entry = fplZeroInit;
+		entry.networkSocket = &clientSocket;
+		entry.requestedFlags = fplNetworkPollFlags_Write;
+		if (fplNetworkPoll(&entry, 1, 5000, fpl_null) == fplNetworkResult_Success) {
+			connectResult = fplNetworkSocketGetError(&clientSocket);
+		}
+	}
+	@endcode
+
+	@note Windows cannot connect a socket again after its connect has failed, so a portable client closes it and creates a new one for the next attempt.
+
+	@section section_category_network_tcp_data Sending and receiving
+
+	A send may take only a part of the data, which is normal for a stream:<br>
+
+	@code{.c}
+	static bool SendAll(const fplNetworkSocket *networkSocket, const uint8_t *data, size_t size) {
+		while (size > 0) {
+			size_t sentSize = 0;
+			if (fplNetworkSocketSend(networkSocket, data, size, &sentSize) != fplNetworkResult_Success) {
+				return false;
+			}
+			data += sentSize;
+			size -= sentSize;
+		}
+		return true;
+	}
+	@endcode
+
+	@ref fplNetworkSocketReceive() returns what has arrived, at least one byte. @ref fplNetworkResult_Closed means the peer has closed gracefully and no more data will come.<br>
+	@ref fplNetworkReceiveFlags_WaitAll waits until the buffer is full (blocking sockets only), @ref fplNetworkReceiveFlags_Peek reads without removing the data.<br>
+	@ref fplNetworkSocketShutdown() with @ref fplNetworkShutdownMode_Send tells the peer that nothing more follows, while the socket can still receive its answer.<br>
+
+	@note @ref fplNetworkSocketOption_NoDelay sends small writes at once. A server that writes every answer completely in one send does not need it, a protocol of many small messages does.
+
+	@section section_category_network_tcp_local Local sockets
+
+	A local socket is a file of the file system, which makes it the usual way to talk to a service on the same machine - e.g. the QEMU machine protocol, see @ref page_category_network_qmp.<br>
+
+	@code{.c}
+	fplNetworkEndpoint endpoint;
+	fplNetworkMakeEndpointLocal("/tmp/myservice.sock", &endpoint);
+	fplNetworkSocket clientSocket;
+	fplNetworkSocketCreate(fplNetworkAddressFamily_Local, fplNetworkSocketType_Stream, fplNetworkSocketFlags_None, &clientSocket);
+	fplNetworkResult connectResult = fplNetworkSocketConnect(&clientSocket, &endpoint);
+	// fplNetworkResult_NotFound when the file does not exist, fplNetworkResult_ConnectionRefused when nobody listens on it
+	@endcode
+
+	- The socket file stays after the server closes its socket, FPL never deletes it. A server deletes it with @ref fplFileDelete() before it binds again, otherwise the bind returns @ref fplNetworkResult_AddressInUse.
+	- A file another server still listens on must not be deleted: a connect that returns @ref fplNetworkResult_ConnectionRefused tells that the file is a stale one.
+	- The path is limited to FPL_NETWORK_LOCAL_PATH_MAX_LENGTH characters (104 on BSD and macOS), @ref fplNetworkMakeEndpointLocal() checks the limit of the platform.
+	- Windows supports local stream sockets from Windows 10 version 1803 on, older versions return @ref fplNetworkResult_NotSupported.
+*/
+
+/*!
+	@page page_category_network_udp UDP
+	@tableofcontents
+
+	UDP sends single datagrams without a connection: each one arrives completely or not at all, in any order.<br>
+
+	@section section_category_network_udp_sendreceive Sending and receiving datagrams
+
+	@code{.c}
+	fplNetworkSocket udpSocket;
+	fplNetworkSocketCreate(fplNetworkAddressFamily_IPv4, fplNetworkSocketType_Datagram, fplNetworkSocketFlags_None, &udpSocket);
+	fplNetworkAddressIPv4 anyAddress = fplNetworkMakeAddressIPv4Any();
+	fplNetworkEndpoint bindEndpoint = fplNetworkMakeEndpointIPv4(anyAddress, 7777);
+	fplNetworkSocketBind(&udpSocket, &bindEndpoint);
+
+	uint8_t datagram[1500];
+	size_t receivedSize = 0;
+	fplNetworkEndpoint sender;
+	if (fplNetworkSocketReceiveFrom(&udpSocket, datagram, sizeof(datagram), fplNetworkReceiveFlags_None, &sender, &receivedSize) == fplNetworkResult_Success) {
+		// Answer the sender with the same data
+		size_t sentSize = 0;
+		fplNetworkSocketSendTo(&udpSocket, datagram, receivedSize, &sender, &sentSize);
+	}
+	@endcode
+
+	- A datagram larger than the buffer returns @ref fplNetworkResult_MessageTruncated, the buffer is full and the rest is lost.
+	- A datagram larger than the protocol allows returns @ref fplNetworkResult_MessageTooLarge.
+	- A datagram socket can be connected with @ref fplNetworkSocketConnect(), then @ref fplNetworkSocketSend() and @ref fplNetworkSocketReceive() talk to that one peer only.
+	- A datagram to a port nobody listens on is lost silently on every platform, no later receive reports it.
+
+	@section section_category_network_udp_broadcast Broadcasts
+
+	@code{.c}
+	fplNetworkSocketSetOption(&udpSocket, fplNetworkSocketOption_Broadcast, 1);
+	fplNetworkAddressIPv4 broadcastAddress = fplNetworkMakeAddressIPv4Broadcast();
+	fplNetworkEndpoint everyone = fplNetworkMakeEndpointIPv4(broadcastAddress, 7777);
+	size_t sentSize = 0;
+	fplNetworkSocketSendTo(&udpSocket, "who is there?", 13, &everyone, &sentSize);
+	@endcode
+
+	@note Without @ref fplNetworkSocketOption_Broadcast the system refuses a broadcast with @ref fplNetworkResult_AccessDenied. Broadcasts exist for IPv4 only.
+*/
+
+/*!
+	@page page_category_network_poll Polling Many Sockets
+	@tableofcontents
+
+	@ref fplNetworkPoll() waits until at least one of any number of sockets is ready, with a timeout. It works with blocking and non-blocking sockets alike and is what lets one thread serve many connections.<br>
+
+	@section section_category_network_poll_entries Poll entries
+
+	Every @ref fplNetworkPollEntry names one socket and the @ref fplNetworkPollFlags to wait for: @ref fplNetworkPollFlags_Read for data, a connection to accept or a closed peer, @ref fplNetworkPollFlags_Write for room in the send buffer or a finished connect.<br>
+	@ref fplNetworkPoll() writes the flags that occurred into @ref fplNetworkPollEntry.returnedFlags, which may also contain @ref fplNetworkPollFlags_Error, @ref fplNetworkPollFlags_HangUp (POSIX only) or @ref fplNetworkPollFlags_Invalid. An entry without a socket is skipped.<br>
+
+	@code{.c}
+	fplNetworkPollEntry entries[1 + MAX_CLIENTS];
+	entries[0].networkSocket = &listenSocket;
+	entries[0].requestedFlags = fplNetworkPollFlags_Read;
+	for (size_t clientIndex = 0; clientIndex < MAX_CLIENTS; ++clientIndex) {
+		entries[1 + clientIndex].networkSocket = clients[clientIndex].isConnected ? &clients[clientIndex].networkSocket : fpl_null;
+		entries[1 + clientIndex].requestedFlags = clients[clientIndex].hasPendingData ? (fplNetworkPollFlags_Read | fplNetworkPollFlags_Write) : fplNetworkPollFlags_Read;
+	}
+
+	size_t readyCount = 0;
+	fplNetworkResult pollResult = fplNetworkPoll(entries, fplArrayCount(entries), 250, &readyCount);
+	if (pollResult == fplNetworkResult_Success) {
+		if (entries[0].returnedFlags & fplNetworkPollFlags_Read) {
+			// Accept the new connection
+		}
+		// Receive from every client with fplNetworkPollFlags_Read, send to every client with fplNetworkPollFlags_Write
+	}
+	// fplNetworkResult_Timeout: nothing happened within 250 milliseconds
+	@endcode
+
+	@section section_category_network_poll_frameloop In a frame loop
+
+	A game or a window polls with a timeout of zero once per frame: the call only looks at the sockets and never waits, so the frame rate stays untouched and no thread is needed.<br>
+	The sockets are non-blocking then, and every receive is repeated until it returns @ref fplNetworkResult_WouldBlock.<br>
+
+	@note There is no upper limit for the number of entries. Win32 uses select() with sets of any size, POSIX uses poll().
+*/
+
+/*!
+	@page page_category_network_ping Ping
+	@tableofcontents
+
+	@ref fplNetworkPing() sends one ICMP echo request to an IPv4 or IPv6 address and waits for the reply.<br>
+
+	@code{.c}
+	fplNetworkAddressIPv4 loopback = fplNetworkMakeAddressIPv4Loopback();
+	fplNetworkEndpoint target = fplNetworkMakeEndpointIPv4(loopback, 0);
+	fplNetworkPingResult pingResult;
+	fplNetworkResult result = fplNetworkPing(&target, 0, 1000, &pingResult);
+	if (result == fplNetworkResult_Success) {
+		fplConsoleFormatOut("Reply after %llu us, ttl %u\n", (unsigned long long)pingResult.roundTripMicroseconds, (unsigned)pingResult.timeToLive);
+	}
+	@endcode
+
+	- The payload is 32 bytes by default and at most 65500 bytes, the time is measured by FPL around the request in microseconds.
+	- The time-to-live of the reply is zero when the platform does not report it, as Windows for IPv6.
+	- The call blocks until the reply arrives or the timeout expires.
+
+	@section section_category_network_ping_permissions Permissions
+
+	- Linux uses an unprivileged ICMP datagram socket. It needs the group of the process in the range of net.ipv4.ping_group_range, which is open on most desktop distributions, otherwise only root can ping.
+	- Windows uses IcmpSendEcho2() and Icmp6SendEcho2(), which work without administrator rights.
+	- BSD has no unprivileged ICMP sockets, a ping needs root there.
+
+	A ping the system does not allow returns @ref fplNetworkResult_AccessDenied.<br>
+*/
+
+/*!
+	@page page_category_network_webpage Example: Fetching a Web Page
+
+	The smallest complete network program: it resolves a host name, connects, sends one HTTP request and prints the answer.<br>
+
+	@code{.c}
+	#define FPL_IMPLEMENTATION
+	#define FPL_NO_WINDOW
+	#define FPL_NO_VIDEO
+	#define FPL_NO_AUDIO
+	#include <final_platform_layer.h>
+
+	int main(int argc, char **argv) {
+		const char *hostName = (argc > 1) ? argv[1] : "example.com";
+		const uint16_t httpPort = 80;
+		if (!fplPlatformInit(fplInitFlags_Console | fplInitFlags_Network, fpl_null)) {
+			return 1;
+		}
+
+		// A name can stand for several IPv4 and IPv6 addresses, the first one that answers wins
+		fplNetworkEndpoint endpoints[8];
+		size_t endpointCount = 0;
+		fplNetworkSocket networkSocket = fplZeroInit;
+		bool isConnected = false;
+		if (fplNetworkResolve(hostName, httpPort, fpl_null, endpoints, fplArrayCount(endpoints), &endpointCount) == fplNetworkResult_Success) {
+			size_t usableCount = fplMin(endpointCount, fplArrayCount(endpoints));
+			for (size_t endpointIndex = 0; endpointIndex < usableCount && !isConnected; ++endpointIndex) {
+				const fplNetworkEndpoint *endpoint = &endpoints[endpointIndex];
+				fplNetworkSocketCreate(endpoint->family, fplNetworkSocketType_Stream, fplNetworkSocketFlags_None, &networkSocket);
+				isConnected = fplNetworkSocketConnect(&networkSocket, endpoint) == fplNetworkResult_Success;
+				if (!isConnected) {
+					// A socket whose connect has failed cannot connect again
+					fplNetworkSocketClose(&networkSocket);
+				}
+			}
+		}
+		if (!isConnected) {
+			fplConsoleFormatError("Cannot connect to %s\n", hostName);
+			fplPlatformRelease();
+			return 1;
+		}
+
+		// HTTP/1.0: the server closes the connection after its answer
+		char request[256];
+		size_t requestLength = fplStringFormat(request, sizeof(request), "GET / HTTP/1.0\r\nHost: %s\r\n\r\n", hostName);
+		size_t sentSize = 0;
+		fplNetworkSocketSend(&networkSocket, request, requestLength, &sentSize);
+
+		// Print everything until the server closes, then the receive returns fplNetworkResult_Closed
+		char answer[1024];
+		size_t receivedSize = 0;
+		while (fplNetworkSocketReceive(&networkSocket, answer, sizeof(answer) - 1, fplNetworkReceiveFlags_None, &receivedSize) == fplNetworkResult_Success) {
+			answer[receivedSize] = 0;
+			fplConsoleOut(answer);
+		}
+
+		fplNetworkSocketClose(&networkSocket);
+		fplPlatformRelease();
+		return 0;
+	}
+	@endcode
+
+	- @ref fplNetworkResolve() returns the endpoints in the order the system prefers, often IPv6 first. Every attempt creates a socket of the family of its endpoint.
+	- Because the server ends the connection, @ref fplNetworkResult_Closed means the answer is complete, no length has to be read from the headers.
+	- A blocking send of a few bytes takes them all at once, larger data needs the loop of @ref section_category_network_tcp_data.
+
+	@note Plain HTTP only: FPL has no TLS, a server that answers on HTTPS only needs a TLS library on top of the socket.
+	@note Against the demo FPL_HTTPServer, set httpPort to 8080 and pass "localhost" as the argument.
+*/
+
+/*!
+	@page page_category_network_qmp Example: QEMU Machine Protocol
+	@tableofcontents
+
+	The QEMU machine protocol (QMP) controls a running virtual machine: query its state, pause it, plug devices, quit it. QEMU offers it on a local socket or over TCP, e.g. with <b>-qmp unix:/tmp/qmp.sock,server=on,wait=off</b> or <b>-qmp tcp:127.0.0.1:4444,server=on,wait=off</b>.<br>
+	This example connects with retries while QEMU is still starting, reads the greeting, negotiates the capabilities and asks for the state of the machine.<br>
+
+	@section section_category_network_qmp_messages Messages
+
+	QMP messages are JSON objects without any other framing, QEMU ends them with "\r\n". The example splits the stream into objects by counting braces outside of strings, which is all a client needs to tell the messages apart:<br>
+	- The greeting has the key "QMP".
+	- A reply has "return" or "error".
+	- An event has "event" and can arrive at any time, also between a command and its reply.
+
+	@section section_category_network_qmp_code The code
+
+	@code{.c}
+	#define FPL_IMPLEMENTATION
+	#define FPL_NO_WINDOW
+	#define FPL_NO_VIDEO
+	#define FPL_NO_AUDIO
+	#include <final_platform_layer.h>
+
+	#include <string.h> // strstr
+
+	typedef struct QmpConnection {
+		fplNetworkSocket networkSocket;
+		char pending[4096];
+		size_t pendingSize;
+	} QmpConnection;
+
+	// Connects to the socket, retrying for a while because QEMU may still be starting
+	static bool QmpConnect(QmpConnection *qmp, const fplNetworkEndpoint *endpoint, const uint32_t retrySeconds) {
+		fplTimestamp startTime = fplTimestampQuery();
+		for (;;) {
+			// A socket whose connect has failed cannot connect again, every attempt gets a new one
+			fplNetworkSocketCreate(endpoint->family, fplNetworkSocketType_Stream, fplNetworkSocketFlags_None, &qmp->networkSocket);
+			if (fplNetworkSocketConnect(&qmp->networkSocket, endpoint) == fplNetworkResult_Success) {
+				fplNetworkSocketSetOption(&qmp->networkSocket, fplNetworkSocketOption_ReceiveTimeout, 5000);
+				return true;
+			}
+			fplNetworkSocketClose(&qmp->networkSocket);
+			fplTimestamp now = fplTimestampQuery();
+			if (fplTimestampElapsed(startTime, now) >= (double)retrySeconds) {
+				return false;
+			}
+			fplThreadSleep(250);
+		}
+	}
+
+	// Reads the next complete JSON object into the target, the bytes behind it stay for the next call
+	static bool QmpReadObject(QmpConnection *qmp, char *target, const size_t maxTargetSize) {
+		for (;;) {
+			int depth = 0;
+			bool inString = false;
+			bool isEscaped = false;
+			size_t objectStart = 0;
+			for (size_t index = 0; index < qmp->pendingSize; ++index) {
+				char c = qmp->pending[index];
+				if (inString) {
+					if (isEscaped) {
+						isEscaped = false;
+					} else if (c == '\\') {
+						isEscaped = true;
+					} else if (c == '"') {
+						inString = false;
+					}
+				} else if (c == '"') {
+					inString = true;
+				} else if (c == '{') {
+					if (depth++ == 0) {
+						objectStart = index;
+					}
+				} else if (c == '}' && --depth == 0) {
+					size_t objectSize = index + 1 - objectStart;
+					if (objectSize >= maxTargetSize) {
+						return false;
+					}
+					fplMemoryCopy(qmp->pending + objectStart, objectSize, target);
+					target[objectSize] = 0;
+					memmove(qmp->pending, qmp->pending + index + 1, qmp->pendingSize - index - 1);
+					qmp->pendingSize -= index + 1;
+					return true;
+				}
+			}
+			// No complete object yet, the stream delivers the rest in later receives
+			size_t receivedSize = 0;
+			size_t freeSize = sizeof(qmp->pending) - qmp->pendingSize;
+			if (freeSize == 0 || fplNetworkSocketReceive(&qmp->networkSocket, qmp->pending + qmp->pendingSize, freeSize, fplNetworkReceiveFlags_None, &receivedSize) != fplNetworkResult_Success) {
+				return false;
+			}
+			qmp->pendingSize += receivedSize;
+		}
+	}
+
+	static bool QmpSend(QmpConnection *qmp, const char *command) {
+		size_t length = fplGetStringLength(command);
+		size_t offset = 0;
+		while (offset < length) {
+			size_t sentSize = 0;
+			if (fplNetworkSocketSend(&qmp->networkSocket, command + offset, length - offset, &sentSize) != fplNetworkResult_Success) {
+				return false;
+			}
+			offset += sentSize;
+		}
+		return true;
+	}
+
+	// Sends a command and reads until its reply, events in between are printed
+	static bool QmpExecute(QmpConnection *qmp, const char *command, char *reply, const size_t maxReplySize) {
+		if (!QmpSend(qmp, command)) {
+			return false;
+		}
+		while (QmpReadObject(qmp, reply, maxReplySize)) {
+			if (strstr(reply, "\"event\"") != fpl_null) {
+				fplConsoleFormatOut("Event: %s\n", reply);
+				continue;
+			}
+			return true;
+		}
+		return false;
+	}
+
+	int main(int argc, char **argv) {
+		(void)argc;
+		(void)argv;
+		if (!fplPlatformInit(fplInitFlags_Console | fplInitFlags_Network, fpl_null)) {
+			return 1;
+		}
+		fplNetworkEndpoint endpoint;
+		fplNetworkMakeEndpointLocal("/tmp/qmp.sock", &endpoint);
+
+		QmpConnection qmp = fplZeroInit;
+		char message[4096];
+		if (QmpConnect(&qmp, &endpoint, 10) && QmpReadObject(&qmp, message, sizeof(message))) {
+			fplConsoleFormatOut("Greeting: %s\n", message);
+			// Nothing but qmp_capabilities is accepted before the negotiation
+			if (QmpExecute(&qmp, "{\"execute\": \"qmp_capabilities\"}\n", message, sizeof(message)) &&
+				QmpExecute(&qmp, "{\"execute\": \"query-status\"}\n", message, sizeof(message))) {
+				fplConsoleFormatOut("Status: %s\n", message);
+			}
+		}
+		fplNetworkSocketClose(&qmp.networkSocket);
+		fplPlatformRelease();
+		return 0;
+	}
+	@endcode
+
+	@note Over TCP the endpoint comes from @ref fplNetworkParseEndpoint() with "127.0.0.1:4444" instead, the rest stays the same.
+	@note After "quit", QEMU often ends the connection right after its SHUTDOWN event, before the reply has gone out. A client that sends "quit" should take a closed or reset connection as success.
+	@note The demos FPL_NetworkClient (option --qmp) and FPL_NetworkHost (option --mode qmp, an imitation of the QMP server) show the same in full.
 */
 
 /*!
@@ -4308,6 +5777,7 @@
 	@section section_console_examples Console examples
 
 	- @subpage page_example_helloworld_console
+	- @subpage page_example_process_capture
 	- @subpage page_example_simple_audio
 
 	@section section_windowed_examples Window examples
@@ -4457,6 +5927,7 @@
 			<td>FPL_NO_RUNTIME_LINKING</td>
 			<td>
 				Define this to disable runtime linking of libraries.<br>
+				The libraries have to be linked then, e.g. ws2_32 and iphlpapi for the network on Win32.
 			</td>
 			<td>Not set by default</td>
 		</tr>
@@ -4473,6 +5944,16 @@
 			<td>FPL_OPAQUE_HANDLES</td>
 			<td>
 				Define this to force the use of opaque handles in the API.<br>
+			</td>
+			<td>Not set by default</td>
+		</tr>
+		<tr>
+			<td>System</td>
+			<td>FPL_MULTI_TRANSLATION_UNIT</td>
+			<td>
+				Define this when FPL is included in more than one translation-unit of a C build.<br>
+				It switches the internal inline functions from "extern inline" (which is unity/single-TU only) to the multi-TU-safe "static inline", preventing duplicate/missing symbol linker errors.<br>
+				@note This only affects C builds, in C++ inline functions are already multi-TU-safe.
 			</td>
 			<td>Not set by default</td>
 		</tr>
@@ -4506,6 +5987,24 @@
 			<td>Window</td>
 			<td>FPL_NO_WINDOW</td>
 			<td>Define this to disable Window Support entirely.</td>
+			<td>Not set by default</td>
+		</tr>
+		<tr>
+			<td>Window</td>
+			<td>FPL_NO_X11_XINPUT2</td>
+			<td>
+				[X11] Define this to leave out XInput2 (libXi), which the relative mouse mode uses for the raw movement.<br>
+				The relative mode then warps the cursor back to the window center, and its deltas are accelerated like the cursor. Builds with FPL_NO_RUNTIME_LINKING need no -lXi then.
+			</td>
+			<td>Not set by default</td>
+		</tr>
+		<tr>
+			<td>Window</td>
+			<td>FPL_NO_X11_DRM</td>
+			<td>
+				[X11] Define this to leave out DRM/KMS (libdrm), which the display modes under XWayland come from.<br>
+				The display functions then return the modes XWayland makes up. Builds with FPL_NO_RUNTIME_LINKING need no -ldrm then.
+			</td>
 			<td>Not set by default</td>
 		</tr>
 
@@ -4621,6 +6120,16 @@
 		</tr>
 
 		<tr>
+			<td>Network</td>
+			<td>FPL_NO_NETWORK</td>
+			<td>
+				Define this to disable the network subsystem entirely (sockets, polling, name resolution and ping).<br>
+				The pure helpers for byte order, addresses and endpoints stay available.
+			</td>
+			<td>Not set by default</td>
+		</tr>
+
+		<tr>
 			<td>Logging</td>
 			<td>FPL_LOGGING</td>
 			<td>Define this to enable logging.</td>
@@ -4729,6 +6238,55 @@
 			result = 0;
 		} else {
 			result = -1;
+		}
+		return(result);
+	}
+	@endcode
+
+*/
+
+/*!
+	@page page_example_process_capture Start a program and capture its output
+	@tableofcontents
+
+	@section section_maincprocess main.c
+
+	@code{.c}
+	#define FPL_IMPLEMENTATION
+	#include "final_platform_layer.h"
+
+	int main(int argc, char **argv) {
+		int result = -1;
+		if (fplPlatformInit(fplInitFlags_Console, fpl_null)) {
+			fplProcessContext context = fplZeroInit;
+	#if defined(FPL_PLATFORM_WINDOWS)
+			context.name = "cmd.exe";
+			context.argumentLine = "/c ver";
+	#else
+			context.name = "uname";
+			context.argumentLine = "-a";
+	#endif
+			// Both streams end up merged in the output buffer and the start waits for the program
+			context.captureFlags = fplProcessCaptureFlags_CaptureBoth;
+			context.flags = fplProcessFlags_AutoWait;
+
+			fplProcessHandle handle = fplZeroInit;
+			fplProcessResult processResult = fplZeroInit;
+			if (fplProcessStart(&context, &handle, &processResult)) {
+				fplConsoleFormatOut("'%s' has exited with %d and has written:\n", context.name, processResult.exitCode);
+				if (processResult.output.text != fpl_null) {
+					fplConsoleOut(processResult.output.text);
+				}
+				result = 0;
+			} else {
+				fplConsoleFormatOut("could not start '%s'\n", context.name);
+			}
+
+			// The captured buffers and the handle are released in any case
+			fplProcessFreeResult(&processResult);
+			fplProcessClose(&handle);
+
+			fplPlatformRelease();
 		}
 		return(result);
 	}

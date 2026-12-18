@@ -148,7 +148,7 @@ SOFTWARE.
 
 /*!
 	\file final_memory.h
-	\version v1.0.1
+	\version v1.0.2
 	\author Torsten Spaete
 	\brief Final Memory (FMEM) - An open source C99 single file header memory library.
 */
@@ -156,6 +156,15 @@ SOFTWARE.
 /*!
 	\page page_changelog Changelog
 	\tableofcontents
+
+	## v1.0.2:
+	- Fixed: fmemGetHeader returned the start of the block's memory instead of the header in front of it; it returns null for borrowed and temporary blocks now
+	- Fixed: totalBlockCount stayed zero for the first block fmemInit allocates, so it was one too low
+	- Fixed: Block sizes that already were a multiple were rounded one step further, so a minimum block size of 16 MB became 16 MB + 4 KB
+	- Fixed: fmemReset only emptied the first block of a growable arena, the following blocks stayed used and an arena reset each frame grew with every reset; now every block of the chain is emptied and kept
+	- Fixed: fmemFree never freed an owned block (its guard required source != null, but owned blocks have source == null) so growable/fixed arenas leaked entirely; guard corrected to source == null
+	- Fixed: fmemBeginTemporary on a multi-block growable arena granted the cross-chain remaining while base was only contiguous in one block (heap overflow); now clamped to this block's remaining
+	- Fixed: fmemPushAligned now aligns the returned address (it previously only padded the size, so the pointer was not actually aligned)
 
 	## v1.0.1:
 	- Changed: Moved FMEM_MEMSET, FMEM_MALLOC, FMEM_ASSERT into the implementation block
@@ -217,6 +226,25 @@ SOFTWARE.
 #else
 #	define fmem_api extern
 #endif
+
+//
+// Version
+//
+
+//! Version of this library, so an application can report which build it was compiled against
+#define FMEM_VERSION_MAJOR 1
+#define FMEM_VERSION_MINOR 0
+#define FMEM_VERSION_PATCH 2
+
+// Two expansion steps are required here, because the argument of the # operator is not macro-expanded, so the outer macro expands the version constant to its number first
+#define FMEM__STRINGIFY_EXPANDED(value) #value
+#define FMEM__STRINGIFY(value) FMEM__STRINGIFY_EXPANDED(value)
+
+//! Full version as a string literal, in the form of "major.minor.patch"
+#define FMEM_VERSION_STRING FMEM__STRINGIFY(FMEM_VERSION_MAJOR) "." FMEM__STRINGIFY(FMEM_VERSION_MINOR) "." FMEM__STRINGIFY(FMEM_VERSION_PATCH)
+
+//! Returns the null-terminated version string of this library, in the form of "major.minor.patch"
+fmem_api const char *fmemGetVersion(void);
 
 #if defined(FMEM_IS_C99)
 	//! Initialize a struct to zero (C99)
@@ -321,13 +349,13 @@ fmem_api bool fmemPushBlock(fmemMemoryBlock *src, fmemMemoryBlock *dst, const si
 fmem_api size_t fmemGetRemainingSize(fmemMemoryBlock *block);
 //! Returns the total size of all blocks starting by the given block
 fmem_api size_t fmemGetTotalSize(fmemMemoryBlock *block);
-//! Resets the given block usage to zero without freeing any memory
+//! Resets the usage of the given block, and of every following block of a growable arena, to zero without freeing any memory
 fmem_api void fmemReset(fmemMemoryBlock *block);
 //! Initializes a temporary block with the remaining size of the source block
 fmem_api bool fmemBeginTemporary(fmemMemoryBlock *source, fmemMemoryBlock *temporary);
 //! Gives the memory back to source block from the temporary block
 fmem_api void fmemEndTemporary(fmemMemoryBlock *temporary);
-//! Returns the block header pointer for the given block
+//! Returns the header in front of a block fmem allocated itself, null for a borrowed or temporary block
 fmem_api fmemBlockHeader *fmemGetHeader(fmemMemoryBlock *block);
 
 //! Gets memory for a struct from the block and return a pointer to the struct
@@ -343,6 +371,10 @@ fmem_api fmemBlockHeader *fmemGetHeader(fmemMemoryBlock *block);
 
 #if defined(FMEM_IMPLEMENTATION) && !defined(FMEM_IMPLEMENTED)
 #define FMEM_IMPLEMENTED
+
+fmem_api const char *fmemGetVersion(void) {
+	return FMEM_VERSION_STRING;
+}
 
 // Functions override
 #ifndef FMEM_MEMSET
@@ -379,7 +411,11 @@ static size_t fmem__GetSpaceAvailableFor(const fmemMemoryBlock *block, const siz
 }
 
 static size_t fmem__RoundToSize(const size_t size, const size_t roundSize) {
-	size_t count = (size / roundSize) + 1;
+	// Up to the next multiple, a size that already is one stays as it is
+	size_t count = size / roundSize;
+	if ((size % roundSize) != 0) {
+		count++;
+	}
 	size_t result = count * roundSize;
 	return(result);
 }
@@ -406,10 +442,11 @@ fmem_api fmemBlockHeader *fmemGetHeader(fmemMemoryBlock *block) {
 	if (block == fmem_null) {
 		return fmem_null;
 	}
-	if (block->base == fmem_null) {
+	// Only a block fmem allocated itself has a header, in front of its memory; borrowed and temporary blocks have none
+	if (block->base == fmem_null || block->size == 0 || block->source != fmem_null) {
 		return fmem_null;
 	}
-	fmemBlockHeader *header = (fmemBlockHeader *)block->base;
+	fmemBlockHeader *header = FMEM__GETHEADER(block);
 	return(header);
 }
 
@@ -499,6 +536,7 @@ fmem_api bool fmemInit(fmemMemoryBlock *block, const fmemType type, const size_t
 		}
 		block->base = (uint8_t *)header + FMEM__BLOCK_META_SIZE;
 		block->size = blockSize - FMEM__BLOCK_META_SIZE;
+		block->totalBlockCount = 1;
 	}
 
 	return(true);
@@ -520,9 +558,11 @@ fmem_api bool fmemInitFromSource(fmemMemoryBlock *block, void *sourceMemory, con
 }
 
 fmem_api void fmemFree(fmemMemoryBlock *block) {
+	// Only owned blocks (allocated by fmemInit/fmemPush, source == null) may be freed here; borrowed blocks
+	// (fmemInitFromSource / fmemPushBlock, source != null) are owned by their source and must not be freed.
 	if ((block != fmem_null) &&
 		(block->temporary == fmem_null) &&
-		(block->source != fmem_null)) {
+		(block->source == fmem_null)) {
 		fmemMemoryBlock *freeBlock = block;
 		while (freeBlock != fmem_null) {
 			if (freeBlock->base == fmem_null || freeBlock->size == 0 || freeBlock->source != fmem_null) {
@@ -563,6 +603,10 @@ fmem_api uint8_t *fmemPush(fmemMemoryBlock *block, const size_t size, const fmem
 	if (block->temporary != fmem_null) {
 		return fmem_null;
 	}
+
+	// NOTE: fmemPush packs allocations exactly (used advances by size, no alignment padding). This is a
+	// documented contract (see FMEM_Test) that command-stream consumers rely on for tight, walkable packing.
+	// Callers that need an aligned allocation must use fmemPushAligned.
 
 	fmemMemoryBlock *bestBlock = fmem_null;
 
@@ -681,14 +725,22 @@ fmem_api uint8_t *fmemPushAligned(fmemMemoryBlock *block, const size_t size, con
 	if (block == fmem_null || size == 0) {
 		return fmem_null;
 	}
-	if (alignment < 1) {
+	if (alignment <= 1) {
 		return fmemPush(block, size, flags);
 	}
-	size_t offset = ((((alignment) > 1) && (((size) & ((alignment)-1)) != 0)) ? ((alignment)-((size) & (alignment - 1))) : 0);
-	size_t alignedSize = size + offset;
-
-	uint8_t *result = fmemPush(block, alignedSize, flags);
-
+	// Over-allocate by (alignment - 1) so the returned pointer can be bumped up to the requested alignment.
+	// The old code aligned the size instead of the address, so the returned pointer was not actually aligned.
+	const fmemPushFlags rawFlags = (fmemPushFlags)(flags & ~fmemPushFlags_Clear);
+	uint8_t *raw = fmemPush(block, size + (alignment - 1), rawFlags);
+	if (raw == fmem_null) {
+		return fmem_null;
+	}
+	uintptr_t rawAddress = (uintptr_t)raw;
+	uintptr_t alignedAddress = (rawAddress + (alignment - 1)) & ~((uintptr_t)alignment - 1);
+	uint8_t *result = (uint8_t *)alignedAddress;
+	if (flags & fmemPushFlags_Clear) {
+		FMEM_MEMSET(result, 0, size);
+	}
 	return(result);
 }
 
@@ -709,8 +761,18 @@ fmem_api bool fmemPushBlock(fmemMemoryBlock *src, fmemMemoryBlock *dst, const si
 }
 
 fmem_api void fmemReset(fmemMemoryBlock *block) {
-	if (block != fmem_null && block->temporary == fmem_null) {
-		block->used = 0;
+	if (block == fmem_null || block->temporary != fmem_null) {
+		return;
+	}
+	// Every block of a growable chain is emptied and kept, not just the first one, otherwise an arena that is reset each frame grows with every reset
+	fmemMemoryBlock *resetBlock = block;
+	while (resetBlock != fmem_null) {
+		resetBlock->used = 0;
+		if (resetBlock->type != fmemType_Growable || resetBlock->base == fmem_null || resetBlock->size == 0) {
+			break;
+		}
+		fmemBlockHeader *header = FMEM__GETHEADER(resetBlock);
+		resetBlock = header->next;
 	}
 }
 
@@ -721,7 +783,13 @@ fmem_api bool fmemBeginTemporary(fmemMemoryBlock *source, fmemMemoryBlock *tempo
 	if (source->base == fmem_null || source->size == 0) {
 		return(false);
 	}
-	size_t remainingSize = fmemGetRemainingSize(source);
+	// Temporary memory must be a single contiguous region, so it can only take the remaining space of THIS block.
+	// Using fmemGetRemainingSize here would sum the remaining across every block in a growable chain while
+	// temporary->base only points into this block -> the temporary would overflow this block's payload.
+	if (source->used > source->size) {
+		return(false);
+	}
+	size_t remainingSize = source->size - source->used;
 	if (remainingSize == 0) {
 		return(false);
 	}
