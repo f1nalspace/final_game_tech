@@ -50,6 +50,16 @@ elseif(UNIX)
 	else()
 		set(MY_NO_XINPUT2 ON)
 	endif()
+	# Display modes under XWayland (libdrm), without the library FPL_NO_X11_DRM leaves it out
+	find_package(PkgConfig QUIET)
+	if(PkgConfig_FOUND)
+		pkg_check_modules(LIBDRM QUIET libdrm)
+	endif()
+	if(LIBDRM_FOUND)
+		list(APPEND MY_EXTERNAL_LIBS ${LIBDRM_LIBRARIES})
+	else()
+		set(MY_NO_DRM ON)
+	endif()
 
 	# Video (OpenGL + GLX)
 	find_package(OpenGL REQUIRED)
@@ -101,6 +111,9 @@ set(MY_DEFINES
 	)
 if(MY_NO_XINPUT2)
 	list(APPEND MY_DEFINES -DFPL_NO_X11_XINPUT2)
+endif()
+if(MY_NO_DRM)
+	list(APPEND MY_DEFINES -DFPL_NO_X11_DRM)
 endif()
 
 # -----------------------------------------------------------------------------
