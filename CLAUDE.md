@@ -12,6 +12,7 @@ C99/C17 and C++11 game/multimedia codebase built around single-header libraries 
 - `final_tiletrace.hpp` — C++11 tilemap contour tracing.
 - `final_ui.h` — renderer agnostic immediate mode user interface.
 - `final_ui_texteditor.h` — code and text editor widget for `final_ui.h`.
+- `final_font.h` — font atlas generator and text layout, full Unicode with UTF-8, several fonts and atlas textures.
 
 ## Layout
 
