@@ -328,6 +328,7 @@ SOFTWARE.
 
 	#### Audio
 	- Fixed: Releasing audio with an async backend (e.g. PipeWire) logged an argument error, because it waited on and terminated a worker thread that async backends never create
+	- Fixed: [PipeWire] FPL_NO_RUNTIME_LINKING builds with the PipeWire headers in the include path did not compile
 	- Changed: While the backends are probed, a backend that cannot be loaded or rejects the audio format only logs info ("Unable to ...") instead of an error or warning, and no longer pushes an error - only when no backend could be used at all, one error names the last result of every backend
 	- Fixed: [PipeWire] Audio initialization could hang forever when no PipeWire server was reachable, because stopping a thread loop right after starting it deadlocks inside libpipewire - the thread loop now waits until its thread has entered the loop (PipeWire 0.3.80 or newer)
 	- Fixed: [PipeWire] The target device was ignored, the stream always played on the default device
@@ -355,6 +356,9 @@ SOFTWARE.
 	- Fixed: [X11] Media and volume keys were reported as fplKey_None
 	- New: [X11] Media and volume keys reach the focused window even while the desktop uses them as global shortcuts, read from XInput2 raw key events
 	- Fixed: [X11/Win32] Undefined behavior (1 << 31) in the key press handling
+	- Fixed: [Win32] The virtual keys 0x01 and 0x03 (Ctrl+Break) were reported as Escape
+	- Fixed: [Win32] NumLock and ScrollLock were reported as fplKey_None
+	- Fixed: [XInput] The gamepad update frequency had almost no effect
 
 	#### Window
 	- New: Added field initialState to fplWindowSettings, the fplWindowState the window starts in (fplWindowState_Fullscreen is the same as isFullscreen)
@@ -430,6 +434,9 @@ SOFTWARE.
 	- New: Added function fplGetCurrentDisplayMode()
 	- New: [Win32] Exact refresh rate of the current display mode from QueryDisplayConfig()
 	- Fixed: [Win32] fplGetDisplayModes() did not set the DEVMODE size
+	- Fixed: [Win32] A fullscreen with a resolution change passed a display mode without dmSize
+	- Fixed: [Win32] A fullscreen without a resolution change after one with a change never restored the resolution
+	- Fixed: [Win32] fplSetWindowResizeable() did not update the window frame
 
 	#### Video
 	- New: Added field contextFlags to fplOpenGLSettings for debug and no error contexts (fplOpenGLContextFlags)
@@ -450,6 +457,7 @@ SOFTWARE.
 	- New: The clipboard releases the text it owns when another application takes the selection away
 	- New: XInput2 (libXi) is loaded at runtime when it is available, it gives the raw movement of the relative mouse mode - without it the mode warps the cursor back to the window center
 	- Fixed: fplPollEvent(), fplPollEvents(), fplQueryCursorPosition() and the display functions crashed without fplInitFlags_Window
+	- Fixed: C++ builds with FPL_NO_RUNTIME_LINKING and FPL_NO_PLATFORM_INCLUDES did not link
 	- Fixed: fplClipboardGetText() failed or reserved too much memory when the owner announced a huge INCR size
 	- Fixed: A drag source that was gone or made up ended the process
 	- Fixed: A chunked clipboard transfer kept the property events of the receiving window selected
@@ -15606,7 +15614,11 @@ typedef FPL__FUNC_X11_XRaiseWindow(fpl__func_x11_XRaiseWindow);
 
 
 // Direct extern declarations for non-runtime-linking builds (no X11 headers present)
+// The X11 library exports C symbols - C linkage is required so C++ builds do not mangle them
 #if defined(FPL_NO_RUNTIME_LINKING) && !defined(FPL__HAS_PLATFORM_INCLUDES)
+#if defined(__cplusplus)
+extern "C" {
+#endif
 extern FPL__FUNC_X11_XAllocSizeHints(XAllocSizeHints);
 extern FPL__FUNC_X11_XChangeProperty(XChangeProperty);
 extern FPL__FUNC_X11_XCheckTypedWindowEvent(XCheckTypedWindowEvent);
@@ -15699,6 +15711,9 @@ extern FPL__FUNC_X11_XNextRequest(XNextRequest);
 extern FPL__FUNC_X11_XUnmapWindow(XUnmapWindow);
 extern FPL__FUNC_X11_XUnsetICFocus(XUnsetICFocus);
 extern FPL__FUNC_X11_Xutf8LookupString(Xutf8LookupString);
+#if defined(__cplusplus)
+}
+#endif
 #endif
 
 typedef struct fpl__X11Api {
@@ -23106,14 +23121,15 @@ fpl_internal bool fpl__Win32LeaveFullscreen(fplWindowHandle *window) {
 	const fpl__Win32AppState *win32State = &platState->win32;
 	const fpl__Win32Api *wapi = &win32State->winApi;
 	const fplWindowSettings *settings = window->settings;
-	const fpl__Win32WindowState *win32Window = &window->state->win32;
-	const fpl__Win32LastWindowInfo *fullscreenInfo = &win32Window->lastFullscreenInfo;
+	fpl__Win32WindowState *win32Window = &window->state->win32;
+	fpl__Win32LastWindowInfo *fullscreenInfo = &win32Window->lastFullscreenInfo;
 	HWND windowHandle = win32Window->windowHandle;
 	bool isShownWithoutActivation = win32Window->isShownWithoutActivation != 0;
 	fpl__Win32RestoreWindowState(wapi, fullscreenInfo, windowHandle, isShownWithoutActivation);
 	bool result;
 	if (fullscreenInfo->wasResolutionChanged) {
 		result = (wapi->user.ChangeDisplaySettingsW(fpl_null, CDS_RESET) == DISP_CHANGE_SUCCESSFUL);
+		fullscreenInfo->wasResolutionChanged = false;
 	} else {
 		result = true;
 	}
@@ -23136,12 +23152,19 @@ fpl_internal bool fpl__Win32EnterFullscreen(fplWindowHandle *window, const int32
 	fpl__win32_SetWindowLong(windowHandle, GWL_STYLE, fullscreenInfo->style & ~(WS_CAPTION | WS_THICKFRAME));
 	fpl__win32_SetWindowLong(windowHandle, GWL_EXSTYLE, fullscreenInfo->exStyle & ~(WS_EX_DLGMODALFRAME | WS_EX_WINDOWEDGE | WS_EX_CLIENTEDGE | WS_EX_STATICEDGE));
 
+	// A fullscreen without a resolution change starts from the desktop resolution, an earlier change goes back first
+	bool changeResolution = allowResolutionChange && (fullscreenWidth > 0) && (fullscreenHeight > 0);
+	if (!changeResolution && fullscreenInfo->wasResolutionChanged) {
+		wapi->user.ChangeDisplaySettingsW(fpl_null, CDS_RESET);
+		fullscreenInfo->wasResolutionChanged = false;
+	}
+
 	MONITORINFO monitor = fplZeroInit;
 	monitor.cbSize = sizeof(monitor);
 	wapi->user.GetMonitorInfoW(wapi->user.MonitorFromWindow(windowHandle, MONITOR_DEFAULTTONEAREST), &monitor);
 
 	bool result;
-	if (allowResolutionChange && (fullscreenWidth > 0) && (fullscreenHeight > 0)) {
+	if (changeResolution) {
 		int32_t useFullscreenWidth = fullscreenWidth;
 		int32_t useFullscreenHeight = fullscreenHeight;
 
@@ -23176,6 +23199,7 @@ fpl_internal bool fpl__Win32EnterFullscreen(fplWindowHandle *window, const int32
 		wapi->user.SetWindowPos(windowHandle, fpl_null, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
 
 		DEVMODEW fullscreenSettings = fplZeroInit;
+		fullscreenSettings.dmSize = sizeof(fullscreenSettings);
 		wapi->user.EnumDisplaySettingsW(fpl_null, 0, &fullscreenSettings);
 		fullscreenSettings.dmPelsWidth = useFullscreenWidth;
 		fullscreenSettings.dmPelsHeight = useFullscreenHeight;
@@ -23183,7 +23207,10 @@ fpl_internal bool fpl__Win32EnterFullscreen(fplWindowHandle *window, const int32
 		fullscreenSettings.dmDisplayFrequency = useRefreshRate;
 		fullscreenSettings.dmFields = DM_PELSWIDTH | DM_PELSHEIGHT | DM_BITSPERPEL | DM_DISPLAYFREQUENCY;
 		result = (wapi->user.ChangeDisplaySettingsW(&fullscreenSettings, CDS_FULLSCREEN) == DISP_CHANGE_SUCCESSFUL);
-		fullscreenInfo->wasResolutionChanged = true;
+		// A failed change keeps the resolution as it was, so the flag only follows a successful one
+		if (result) {
+			fullscreenInfo->wasResolutionChanged = true;
+		}
 	} else {
 		RECT windowRect = fplZeroInit;
 		if ((xpos != INT32_MAX) && (ypos != INT32_MAX) && (fullscreenWidth != 0) && (fullscreenHeight != 0)) {
@@ -23202,7 +23229,6 @@ fpl_internal bool fpl__Win32EnterFullscreen(fplWindowHandle *window, const int32
 		wapi->user.SetWindowPlacement(windowHandle, &placement);
 		wapi->user.SetWindowPos(windowHandle, fpl_null, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
 		result = true;
-		fullscreenInfo->wasResolutionChanged = false;
 	}
 
 	return(result);
@@ -24616,6 +24642,10 @@ fpl_internal fplKey fpl__Win32TranslateVirtualKey(const fpl__Win32Api *wapi, con
 			return fplKey_Decimal;
 		case VK_DIVIDE:
 			return fplKey_Divide;
+		case VK_NUMLOCK:
+			return fplKey_NumLock;
+		case VK_SCROLL:
+			return fplKey_Scroll;
 		case VK_F1:
 			return fplKey_F1;
 		case VK_F2:
@@ -24733,12 +24763,9 @@ fpl_internal bool fpl__Win32InitWindow(fplWindowHandle *window, const fplSetting
 	if (window->isMain) {
 		// Init keymap
 		fplClearStruct(platformWindow->keyMap);
-		for (int i = 0; i < 256; ++i) {
-			int vk = wapi->user.MapVirtualKeyW(MAPVK_VSC_TO_VK, i);
-			if (vk == 0) {
-				vk = i;
-			}
-			platformWindow->keyMap[i] = fpl__Win32TranslateVirtualKey(wapi, vk);
+		// The key map is indexed by the virtual key
+		for (int virtualKey = 0; virtualKey < 256; ++virtualKey) {
+			platformWindow->keyMap[virtualKey] = fpl__Win32TranslateVirtualKey(wapi, virtualKey);
 		}
 
 		// Hint for windows to know, that the application is in use always
@@ -25156,7 +25183,7 @@ static size_t fpl__InputWin32XInput_CreateEventsForStates(const fplGamepadSettin
 	const uint64_t updateFrequency = gamepadSettings->updateFrequency;
 
 	fplMilliseconds currentTime = fplMillisecondsQuery();
-	uint64_t deltaTime = (currentTime - backend->lastDeviceSearchTime);
+	uint64_t deltaTime = (currentTime - backend->lastUpdateStatesTime);
 
 	if (updateFrequency > 0 && deltaTime > 0 && deltaTime < updateFrequency) {
 		return false;
@@ -25854,12 +25881,9 @@ fpl_internal bool fpl__InputBackendWin32_PollKeyboard(fpl__InputBackendWin32 *ba
 	const fpl__Win32Api *wapi = &appState->winApi;
 	fplClearStruct(outState);
 	outState->modifiers = fpl__Win32GetKeyboardModifiers(wapi);
+	// The key code is the virtual key
 	for (uint32_t keyCode = 0; keyCode < 256; ++keyCode) {
-		int k = wapi->user.MapVirtualKeyW(MAPVK_VSC_TO_VK, keyCode);
-		if (k == 0) {
-			k = (int)keyCode;
-		}
-		bool down = fpl__Win32IsKeyDown(wapi, k);
+		bool down = fpl__Win32IsKeyDown(wapi, (int)keyCode);
 		outState->keyStatesRaw[keyCode] = down;
 #		if defined(FPL__ENABLE_WINDOW)
 		if (!backend->detached) {
@@ -28359,6 +28383,8 @@ fpl_internal bool fpl__Win32Window_SetSize(fplWindowHandle *window, const uint32
 }
 
 fpl_internal bool fpl__Win32Window_SetResizable(fplWindowHandle *window, const bool value) {
+	fpl__PlatformAppState *appState = fpl__global__AppState;
+	const fpl__Win32Api *wapi = &appState->win32.winApi;
 	fplWindowSettings *windowSettings = window->settings;
 	const fpl__Win32WindowState *windowState = &window->state->win32;
 	bool result = false;
@@ -28371,6 +28397,8 @@ fpl_internal bool fpl__Win32Window_SetResizable(fplWindowHandle *window, const b
 			style &= ~(WS_MAXIMIZEBOX | WS_THICKFRAME);
 		}
 		fpl__win32_SetWindowLong(windowState->windowHandle, GWL_STYLE, style);
+		// A changed frame style only takes effect with SWP_FRAMECHANGED
+		wapi->user.SetWindowPos(windowState->windowHandle, fpl_null, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
 		windowSettings->isResizable = value;
 		result = true;
 	}
@@ -44387,7 +44415,11 @@ typedef FPL__FUNC_GLX_glXSwapIntervalSGI(fpl__func_glx_glXSwapIntervalSGI);
 
 
 // Direct extern declarations for non-runtime-linking builds (no X11 headers present)
+// The GL library exports C symbols - C linkage is required so C++ builds do not mangle them
 #if defined(FPL_NO_RUNTIME_LINKING) && !defined(FPL__HAS_PLATFORM_INCLUDES)
+#if defined(__cplusplus)
+extern "C" {
+#endif
 extern FPL__FUNC_GLX_glXChooseFBConfig(glXChooseFBConfig);
 extern FPL__FUNC_GLX_glXChooseVisual(glXChooseVisual);
 extern FPL__FUNC_GLX_glXCreateContext(glXCreateContext);
@@ -44405,6 +44437,9 @@ extern FPL__FUNC_GLX_glXQueryExtension(glXQueryExtension);
 extern FPL__FUNC_GLX_glXQueryExtensionsString(glXQueryExtensionsString);
 extern FPL__FUNC_GLX_glXQueryVersion(glXQueryVersion);
 extern FPL__FUNC_GLX_glXSwapBuffers(glXSwapBuffers);
+#if defined(__cplusplus)
+}
+#endif
 #endif
 
 typedef struct fpl__X11VideoOpenGLApi {
@@ -51713,6 +51748,11 @@ struct spa_pod;
 struct spa_pod_builder;
 struct spa_command;
 
+// Forward-declared PipeWire types of the event callbacks, so the callbacks have the same signatures as with the real headers
+struct pw_core_info;
+struct pw_stream_control;
+struct pw_buffer;
+
 // spa_dict is used both in function signatures and in the registry global callback where we dereference it.
 struct spa_dict_item {
 	const char *key;
@@ -51875,7 +51915,7 @@ enum spa_audio_channel {
 // the rest stay NULL which pipewire tolerates.
 struct pw_core_events {
 	uint32_t version;
-	void (*info)(void *data, const void *info);
+	void (*info)(void *data, const struct pw_core_info *info);
 	void (*done)(void *data, uint32_t id, int seq);
 	void (*ping)(void *data, uint32_t id, int seq);
 	void (*error)(void *data, uint32_t id, int seq, int res, const char *message);
@@ -51896,11 +51936,11 @@ struct pw_stream_events {
 	uint32_t version;
 	void (*destroy)(void *data);
 	void (*state_changed)(void *data, enum pw_stream_state old, enum pw_stream_state state, const char *error);
-	void (*control_info)(void *data, uint32_t id, const void *control);
+	void (*control_info)(void *data, uint32_t id, const struct pw_stream_control *control);
 	void (*io_changed)(void *data, uint32_t id, void *area, uint32_t size);
 	void (*param_changed)(void *data, uint32_t id, const struct spa_pod *param);
-	void (*add_buffer)(void *data, void *buffer);
-	void (*remove_buffer)(void *data, void *buffer);
+	void (*add_buffer)(void *data, struct pw_buffer *buffer);
+	void (*remove_buffer)(void *data, struct pw_buffer *buffer);
 	void (*process)(void *data);
 	void (*drained)(void *data);
 	void (*command)(void *data, const struct spa_command *command);
@@ -51946,6 +51986,15 @@ struct pw_buffer {
 #	include <spa/param/audio/raw.h>
 #	include <spa/param/audio/format-utils.h>
 #	include <spa/pod/builder.h>
+// The real headers only declare struct tags, FPL uses the names without struct like the anonymous headers
+typedef struct pw_thread_loop pw_thread_loop;
+typedef struct pw_loop pw_loop;
+typedef struct pw_context pw_context;
+typedef struct pw_core pw_core;
+typedef struct pw_registry pw_registry;
+typedef struct pw_stream pw_stream;
+typedef struct pw_proxy pw_proxy;
+typedef struct pw_properties pw_properties;
 #endif // FPL__PIPEWIRE_ANONYMOUS_HEADERS
 
 // Function typedefs for all PipeWire runtime-loaded functions
@@ -52548,7 +52597,7 @@ fpl_internal const char *fpl__PipeWireSpaDictLookup(const struct spa_dict *dict,
 // Enumeration-only core listener callbacks. These never touch the persistent
 // fpl__PipeWireAudioBackend state because the `data` pointer is a local
 // fpl__PipeWireEnumState allocated on the stack of GetAudioDevices.
-fpl_internal void fpl__PipeWireEnumCoreInfoCallback(void *data, const void *info) {
+fpl_internal void fpl__PipeWireEnumCoreInfoCallback(void *data, const struct pw_core_info *info) {
 	FPL__UNUSED(data);
 	FPL__UNUSED(info);
 }
@@ -52661,11 +52710,11 @@ fpl_globalvar struct pw_registry_events fpl__global_pipeWireEnumRegistryEvents =
 
 // Stream listener callbacks.
 fpl_internal void fpl__PipeWireStreamDestroyCallback(void *data) { FPL__UNUSED(data); }
-fpl_internal void fpl__PipeWireStreamControlInfoCallback(void *data, uint32_t id, const void *control) { FPL__UNUSED(data); FPL__UNUSED(id); FPL__UNUSED(control); }
+fpl_internal void fpl__PipeWireStreamControlInfoCallback(void *data, uint32_t id, const struct pw_stream_control *control) { FPL__UNUSED(data); FPL__UNUSED(id); FPL__UNUSED(control); }
 fpl_internal void fpl__PipeWireStreamIoChangedCallback(void *data, uint32_t id, void *area, uint32_t size) { FPL__UNUSED(data); FPL__UNUSED(id); FPL__UNUSED(area); FPL__UNUSED(size); }
 fpl_internal void fpl__PipeWireStreamParamChangedCallback(void *data, uint32_t id, const struct spa_pod *param) { FPL__UNUSED(data); FPL__UNUSED(id); FPL__UNUSED(param); }
-fpl_internal void fpl__PipeWireStreamAddBufferCallback(void *data, void *buffer) { FPL__UNUSED(data); FPL__UNUSED(buffer); }
-fpl_internal void fpl__PipeWireStreamRemoveBufferCallback(void *data, void *buffer) { FPL__UNUSED(data); FPL__UNUSED(buffer); }
+fpl_internal void fpl__PipeWireStreamAddBufferCallback(void *data, struct pw_buffer *buffer) { FPL__UNUSED(data); FPL__UNUSED(buffer); }
+fpl_internal void fpl__PipeWireStreamRemoveBufferCallback(void *data, struct pw_buffer *buffer) { FPL__UNUSED(data); FPL__UNUSED(buffer); }
 fpl_internal void fpl__PipeWireStreamDrainedCallback(void *data) { FPL__UNUSED(data); }
 fpl_internal void fpl__PipeWireStreamCommandCallback(void *data, const struct spa_command *command) { FPL__UNUSED(data); FPL__UNUSED(command); }
 fpl_internal void fpl__PipeWireStreamTriggerDoneCallback(void *data) { FPL__UNUSED(data); }
