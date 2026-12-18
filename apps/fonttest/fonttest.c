@@ -8,7 +8,8 @@ Description:
 
 	Covers UTF-8 decoding (valid sequences, every kind of malformed input, a short fuzz run),
 	the code point lookup over all unicode planes, font fallback between pages, packing into several bitmaps,
-	kerning and layout against demos/additions/final_fontloader.h, line breaks, tabs, missing glyphs and UTF-32 input.
+	kerning and layout against demos/additions/final_fontloader.h, kerning tables against stb_truetype,
+	line breaks, tabs, missing glyphs and UTF-32 input.
 
 	With --bench it compares bake and layout times against final_fontloader.h.
 
@@ -570,6 +571,94 @@ static void TestAgainstOldLoader(void) {
 }
 
 //
+// Kerning tables
+//
+
+// Every pair against stbtt_GetGlyphKernAdvance(), the pages come one by one so both new and old left glyphs are read
+static void TestKerningTables(void) {
+	Section("Kerning tables against stb_truetype");
+
+	const float fontSize = 32.0f;
+	const uint32_t atlasSize = 1024;
+	const uint32_t maxPrintedMismatches = 3;
+
+	// HemiHead has a kern and a GPOS table, Bitstream Vera a kern table only, the others GPOS only
+	typedef struct KerningFont {
+		const char *name;
+		const uint8_t *data;
+		size_t size;
+	} KerningFont;
+	KerningFont kerningFonts[] = {
+		{ "Sulphur Point", ptr_fontSulphurPointRegular, sizeOf_fontSulphurPointRegular },
+		{ "HemiHead", ptr_fontHemiHeadBoldItalic, sizeOf_fontHemiHeadBoldItalic },
+		{ "Noto Sans", ptr_fontNotoSansRegular, sizeOf_fontNotoSansRegular },
+		{ "Arimo", ptr_fontArimoRegular, sizeOf_fontArimoRegular },
+		{ "Bitstream Vera Sans", ptr_fontBitstreamVeraRegular, sizeOf_fontBitstreamVeraRegular },
+		{ "Fira Code", ptr_fontFiraCodeRegular, sizeOf_fontFiraCodeRegular },
+	};
+
+	typedef struct KerningRange {
+		fntCodePoint first;
+		fntCodePoint last;
+	} KerningRange;
+	const KerningRange kerningRanges[] = {
+		{ 0x20, 0x7E }, // ASCII
+		{ 0xA0, 0x17F }, // Latin-1 and Latin Extended-A
+		{ 0x370, 0x3FF }, // Greek
+		{ 0x400, 0x4FF }, // Cyrillic
+	};
+
+	for (size_t fontIndex = 0; fontIndex < FNT_ARRAYCOUNT(kerningFonts); ++fontIndex) {
+		const KerningFont *kerningFont = kerningFonts + fontIndex;
+
+		fntFontAtlas atlas;
+		fntInitFontAtlas(&atlas);
+		uint32_t atlasFontIndex = AddEmbeddedFont(&atlas, kerningFont->data, kerningFont->size, kerningFont->name, fontSize);
+		fntFontContext *context = fntCreateFontContext(atlasSize);
+		bool allAdded = true;
+		for (size_t rangeIndex = 0; rangeIndex < FNT_ARRAYCOUNT(kerningRanges); ++rangeIndex) {
+			const KerningRange *range = kerningRanges + rangeIndex;
+			bool added = fntAddCodePoints(context, &atlas, atlasFontIndex, range->first, range->last, fntCodePointFlags_Kerning);
+			allAdded = allAdded && added;
+		}
+		fntReleaseFontContext(context);
+		CHECK(allAdded);
+
+		const fntFont *font = fntGetFont(&atlas, atlasFontIndex);
+		const float rawToUnits = font->rawToPixels * font->size.inverse;
+		int fontOffset = stbtt_GetFontOffsetForIndex(kerningFont->data, 0);
+		stbtt_fontinfo fontInfo;
+		bool initialized = stbtt_InitFont(&fontInfo, kerningFont->data, fontOffset) != 0;
+		CHECK(initialized);
+
+		uint32_t mismatches = 0;
+		uint32_t kernedPairs = 0;
+		for (uint32_t leftIndex = 0; leftIndex < font->kerningCandidateCount; ++leftIndex) {
+			const fntFontGlyph *leftGlyph = atlas.glyphs + font->kerningCandidates[leftIndex];
+			for (uint32_t rightIndex = 0; rightIndex < font->kerningCandidateCount; ++rightIndex) {
+				const fntFontGlyph *rightGlyph = atlas.glyphs + font->kerningCandidates[rightIndex];
+				int expectedRaw = stbtt_GetGlyphKernAdvance(&fontInfo, leftGlyph->fontGlyphIndex, rightGlyph->fontGlyphIndex);
+				float expected = (float)expectedRaw * rawToUnits;
+				float kerning = fntGetKerning(&atlas, leftGlyph, rightGlyph);
+				if (kerning != expected) {
+					if (mismatches < maxPrintedMismatches) {
+						printf("       U+%04X U+%04X: table %f, stb_truetype %f\n", leftGlyph->codePoint, rightGlyph->codePoint, kerning, expected);
+					}
+					++mismatches;
+				}
+				if (kerning != 0.0f) {
+					++kernedPairs;
+				}
+			}
+		}
+		printf("  %-20s %4u glyphs, %6u kerned pairs\n", kerningFont->name, font->kerningCandidateCount, kernedPairs);
+		CHECK(mismatches == 0);
+
+		fntFreeFontAtlas(&atlas);
+	}
+}
+
+//
 // Layout
 //
 
@@ -872,6 +961,7 @@ int main(int argc, char **argv) {
 		TestFallback();
 		TestBitmaps();
 		TestAgainstOldLoader();
+		TestKerningTables();
 		TestLayout();
 		printf("\n%d checks, %d failed\n", g_total, g_failed);
 	}
