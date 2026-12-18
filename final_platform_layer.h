@@ -11294,8 +11294,10 @@ typedef struct fplDisplayMode {
 	uint32_t height;
 	//! Color depth in bits per pixel.
 	uint32_t colorBits;
-	//! The refresh rate in Hz.
+	//! The refresh rate in whole Hz as the platform reports it: X11 rounds (59.94 Hz is 60), Win32 mostly cuts off (59). Zero when unknown.
 	uint32_t refreshRate;
+	//! The exact refresh rate in millihertz (143.995 Hz is 143995). Zero when unknown. A platform that only knows whole Hz reports refreshRate * 1000.
+	uint32_t refreshRateMillihertz;
 } fplDisplayMode;
 
 /**
@@ -11341,8 +11343,20 @@ fpl_platform_api bool fplGetDisplayFromPosition(const int32_t x, const int32_t y
 * @param[out] outModes The array of display modes @ref fplDisplayMode.
 * @param[in] maxDisplayModeCount The maximum number of display modes available in the output array.
 * @return Returns the number of found display modes.
+* @note [Win32] The mode list only knows whole Hz, refreshRateMillihertz is refreshRate * 1000 there. Use fplGetCurrentDisplayMode() for the exact rate of the active mode.
+* @note [X11] Under XWayland the RandR modes are made up from the current Wayland mode, so FPL reads the modes of the connector with the same name from the kernel (DRM/KMS, libdrm loaded at runtime). Without libdrm, without access to /dev/dri/card* or with FPL_NO_X11_DRM the made-up RandR modes are returned.
 */
 fpl_platform_api size_t fplGetDisplayModes(const char *id, fplDisplayMode *outModes, const size_t maxDisplayModeCount);
+
+/**
+* @brief Gets the display mode that is active right now on the given display id.
+* @param[in] id The display id.
+* @param[out] outMode Reference to the display mode @ref fplDisplayMode.
+* @return Returns true when the display and its active mode were found, false otherwise.
+* @note [Win32] The exact rate comes from QueryDisplayConfig() (Windows 7 or higher), older versions report whole Hz only.
+* @note [X11] Under XWayland the mode comes from the kernel like in fplGetDisplayModes(). Without RandR the size of the screen is returned with a refresh rate of zero.
+*/
+fpl_platform_api bool fplGetCurrentDisplayMode(const char *id, fplDisplayMode *outMode);
 
 /** @} */
 
