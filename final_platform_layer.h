@@ -302,6 +302,12 @@ SOFTWARE.
 	- Changed: [POSIX] fplAtomicExchange* are sequentially consistent exchanges (__atomic_exchange_n), ThreadSanitizer did not see the fence in front of them
 	- New: Added field generation to fplThreadHandle
 	- Fixed: fplPlatformRelease() freed the slots of threads that still ran, it waits up to one second for them and keeps their slots after that
+	- Fixed: [Win32] fplSignalWaitForAll/Any returned true on a timeout or an error
+	- Fixed: [Linux] fplSignalReset was missing
+	- Fixed: [Linux] fplSignalWaitForOne with a timeout never saw the signal and did not reset it
+	- Fixed: [Linux] fplSignalWaitForAny/All did not reset the signals, and a signal of the process (EINTR) ended or restarted the wait
+	- Changed: fplSignalWaitForAll/Any reject an empty list and a signal that appears twice
+	- Fixed: [POSIX] fplThreadCreate, fplMutexInit and fplConditionInit spun forever without resources (EAGAIN)
 
 	#### IO
 	- Fixed: [POSIX] fplDirectoryRemove() was missing, its implementation was named fplRemoveDirectory()
@@ -8298,6 +8304,7 @@ fpl_platform_api void fplProcessCloseInput(fplProcessHandle *handle);
 * @param[in] handle Reference to the process handle @ref fplProcessHandle.
 * @return Returns true when the request was sent, false otherwise.
 * @note On POSIX this sends a SIGTERM. Windows has no equivalent, so a console control event is sent instead, which requires @ref fplProcessFlags_KillProcessTree to be set.
+* @note On Windows the control event only reaches processes on the console of the caller, so the calling process needs a console: without one, e.g. in a GUI application, the request fails.
 * @note On Windows the control event only reaches a child that is already attached to the console, so it must not be sent right after @ref fplProcessStart. A child that is not attached yet either never sees the event and keeps running, or it is ended while it is still initializing with 0xC0000142 (STATUS_DLL_INIT_FAILED) instead of the control-event exit code, and Windows shows an error dialog that keeps it alive until somebody closes it. Ask for a stop only once the child runs, for example after its first output.
 */
 fpl_platform_api bool fplProcessRequestStop(const fplProcessHandle *handle);
@@ -8855,40 +8862,44 @@ fpl_platform_api bool fplSignalInit(fplSignalHandle *signal, const fplSignalValu
 fpl_platform_api void fplSignalDestroy(fplSignalHandle *signal);
 
 /**
-* @brief Waits until the given signal is woken up.
+* @brief Waits until the given signal is set.
 * @param[in, out] signal Reference to the signal handle structure @ref fplSignalHandle.
 * @param[in] timeout The number of milliseconds to wait. When this is set to @ref FPL_TIMEOUT_INFINITE, it will wait indefinitely.
-* @return Returns true when the signal woke up or the timeout has been reached, false otherwise.
+* @return Returns true when the signal was set, false when the timeout has been reached or on an error.
+* @note The wait resets the signal, so one @ref fplSignalSet() releases one waiting thread.
 * @see @ref subsection_category_threading_signals_wait_single
 */
 fpl_platform_api bool fplSignalWaitForOne(fplSignalHandle *signal, const fplTimeoutValue timeout);
 
 /**
-* @brief Waits until all the given signals are woken up.
+* @brief Waits until all the given signals are set.
 * @param[in, out] signals Reference to the first signal handle structure @ref fplSignalHandle.
-* @param[in] count The number of signals.
+* @param[in] count The number of signals, at least one and at most @ref FPL_MAX_SIGNAL_WAIT_COUNT (64 on Windows).
 * @param[in] stride The size in bytes to the next signal handle. When this is set to zero, the array default is used.
 * @param[in] timeout The number of milliseconds to wait. When this is set to @ref FPL_TIMEOUT_INFINITE, it will wait indefinitely.
-* @return Returns true when all signals woke up or the timeout has been reached, false otherwise.
+* @return Returns true when all signals were set, false when the timeout has been reached or on an error.
+* @note The signals are reset only when all of them are set, a signal must not appear twice.
 * @see @ref subsection_category_threading_signals_wait_all
 */
 fpl_platform_api bool fplSignalWaitForAll(fplSignalHandle **signals, const size_t count, const size_t stride, const fplTimeoutValue timeout);
 
 /**
-* @brief Waits until any of the given signals wakes up or the timeout has been reached.
+* @brief Waits until any of the given signals is set or the timeout has been reached.
 * @param[in, out] signals Reference to the first signal handle structure @ref fplSignalHandle.
-* @param[in] count The number of signals.
+* @param[in] count The number of signals, at least one and at most @ref FPL_MAX_SIGNAL_WAIT_COUNT (64 on Windows).
 * @param[in] stride The size in bytes to the next signal handle. When this is set to zero, the array default is used.
 * @param[in] timeout The number of milliseconds to wait. When this is set to @ref FPL_TIMEOUT_INFINITE, it will wait indefinitely.
-* @return Returns true when any of the signals woke up or the timeout has been reached, false otherwise.
+* @return Returns true when one of the signals was set, false when the timeout has been reached or on an error.
+* @note Only the set signal with the lowest index is reset, a signal must not appear twice.
 * @see @ref subsection_category_threading_signals_wait_any
 */
 fpl_platform_api bool fplSignalWaitForAny(fplSignalHandle **signals, const size_t count, const size_t stride, const fplTimeoutValue timeout);
 
 /**
-* @brief Sets the signal and wakes up the given signal.
+* @brief Sets the signal, which releases one waiting thread.
 * @param[in, out] signal Reference to the signal handle structure @ref fplSignalHandle.
-* @return Returns true when the signal was set and broadcasted, false otherwise.
+* @return Returns true when the signal was set, false otherwise.
+* @note Setting a signal that is set already changes nothing, it still releases only one wait.
 * @see @ref section_category_threading_signals_set
 */
 fpl_platform_api bool fplSignalSet(fplSignalHandle *signal);

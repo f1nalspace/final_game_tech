@@ -5041,7 +5041,7 @@
 	This section explains how to create and manage Signals.<br>
 	A Signal is a Kernel-Level object used to notify one or multiple waiting Threads.<br>
 	It internally contains a Value which is either @ref fplSignalValue_Set or @ref fplSignalValue_Unset.<br>
-	When this value gets changed, all Threads which wait on that Signal will wake up.<br>
+	When the Signal is set, one Thread that waits on it wakes up, and its wait resets the Signal again.<br>
 	They can be shared across process boundaries and may be used as standalone locks to shared data, but the number of Signals is limited by the OS that can be allocated at a time.<br>
 	<br>
 	See @ref page_category_threading_sync for a comparison with the other synchronization primitives.
@@ -5155,7 +5155,7 @@
 
 	@section section_category_threading_signals_set Setting a Signal
 
-	Call @ref fplSignalSet() with a pointer to @ref fplSignalHandle as an argument, to set a Signal and wakeup all waiting Threads.<br>
+	Call @ref fplSignalSet() with a pointer to @ref fplSignalHandle as an argument, to set a Signal and wake up one waiting Thread.<br>
 	@note Unlike @ref fplConditionVariable , setting a Signal is not Thread-Safe so you should ensure that only one thread at a time will set it!
 
 	@code{.c}
