@@ -32079,38 +32079,35 @@ void *fpl__PosixThreadProc(void *data) {
 	return 0;
 }
 
+// EAGAIN from creating a thread, mutex or condition is a temporary lack of resources, the call is tried again a few times with a short pause
+#define FPL__POSIX_RESOURCE_RETRY_COUNT 10
+#define FPL__POSIX_RESOURCE_RETRY_DELAY_MILLISECONDS 1
+
+// EAGAIN of a lock means too many recursive locks, trying again can never succeed
 fpl_internal bool fpl__PosixMutexLock(const fpl__PThreadApi *pthreadApi, pthread_mutex_t *handle) {
-	int lockRes;
-	do {
-		lockRes = pthreadApi->pthread_mutex_lock(handle);
-	} while (lockRes == EAGAIN);
+	int lockRes = pthreadApi->pthread_mutex_lock(handle);
 	bool result = (lockRes == 0);
 	return(result);
 }
 
 fpl_internal bool fpl__PosixMutexTryLock(const fpl__PThreadApi *pthreadApi, pthread_mutex_t *handle) {
-	int lockRes;
-	do {
-		lockRes = pthreadApi->pthread_mutex_trylock(handle);
-	} while (lockRes == EAGAIN);
+	int lockRes = pthreadApi->pthread_mutex_trylock(handle);
 	bool result = (lockRes == 0);
 	return(result);
 }
 
 fpl_internal bool fpl__PosixMutexUnlock(const fpl__PThreadApi *pthreadApi, pthread_mutex_t *handle) {
-	int unlockRes;
-	do {
-		unlockRes = pthreadApi->pthread_mutex_unlock(handle);
-	} while (unlockRes == EAGAIN);
+	int unlockRes = pthreadApi->pthread_mutex_unlock(handle);
 	bool result = (unlockRes == 0);
 	return(result);
 }
 
 fpl_internal int fpl__PosixMutexCreate(const fpl__PThreadApi *pthreadApi, pthread_mutex_t *handle) {
-	int mutexRes;
-	do {
+	int mutexRes = pthreadApi->pthread_mutex_init(handle, fpl_null);
+	for (uint32_t retry = 0; (retry < FPL__POSIX_RESOURCE_RETRY_COUNT) && (mutexRes == EAGAIN); ++retry) {
+		fplThreadSleep(FPL__POSIX_RESOURCE_RETRY_DELAY_MILLISECONDS);
 		mutexRes = pthreadApi->pthread_mutex_init(handle, fpl_null);
-	} while (mutexRes == EAGAIN);
+	}
 	return(mutexRes);
 }
 
@@ -32452,10 +32449,11 @@ fpl_platform_api fplThreadHandle *fplThreadCreateWithParameters(fplThreadParamet
 
 		// Create thread, it waits in fpl__PosixThreadProc until the slot is complete
 		pthread_t posixThread;
-		int threadRes;
-		do {
+		int threadRes = pthreadApi->pthread_create(&posixThread, attrPtr, fpl__PosixThreadProc, (void *)thread);
+		for (uint32_t retry = 0; (retry < FPL__POSIX_RESOURCE_RETRY_COUNT) && (threadRes == EAGAIN); ++retry) {
+			fplThreadSleep(FPL__POSIX_RESOURCE_RETRY_DELAY_MILLISECONDS);
 			threadRes = pthreadApi->pthread_create(&posixThread, attrPtr, fpl__PosixThreadProc, (void *)thread);
-		} while (threadRes == EAGAIN);
+		}
 		if (threadRes != 0) {
 			FPL__ERROR(FPL__MODULE_THREADING, "Failed creating thread, error code: %d", threadRes);
 		}
@@ -32730,10 +32728,11 @@ fpl_platform_api bool fplConditionInit(fplConditionVariable *condition) {
 	const fpl__PThreadApi *pthreadApi = &appState->posix.pthreadApi;
 	fplAssert(sizeof(fpl__POSIXConditionVariable) >= sizeof(pthread_cond_t));
 	pthread_cond_t handle = PTHREAD_COND_INITIALIZER;
-	int condRes;
-	do {
+	int condRes = pthreadApi->pthread_cond_init(&handle, fpl_null);
+	for (uint32_t retry = 0; (retry < FPL__POSIX_RESOURCE_RETRY_COUNT) && (condRes == EAGAIN); ++retry) {
+		fplThreadSleep(FPL__POSIX_RESOURCE_RETRY_DELAY_MILLISECONDS);
 		condRes = pthreadApi->pthread_cond_init(&handle, fpl_null);
-	} while (condRes == EAGAIN);
+	}
 	if (condRes == 0) {
 		fplClearStruct(condition);
 		fplMemoryCopy(&handle, sizeof(handle), &condition->internalHandle.posixCondition);
