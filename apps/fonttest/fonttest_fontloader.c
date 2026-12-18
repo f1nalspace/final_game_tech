@@ -106,8 +106,7 @@ extern bool OldLoaderCopyGlyphPixels(const OldLoaderFont *font, const uint32_t c
 	if (codePoint < loaded->firstChar || codePoint >= loaded->firstChar + loaded->charCount) {
 		return false;
 	}
-	// FontGetGlyph is a plain C99 inline without an external definition, so it does not link at -O0
-	const FontGlyph *glyph = loaded->glyphs + (codePoint - loaded->firstChar);
+	const FontGlyph *glyph = FontGetGlyph(loaded, codePoint);
 	// uvMax.y holds the top row, uvMin.y the bottom row
 	const float roundingOffset = 0.5f;
 	uint32_t left = (uint32_t)(glyph->uvMin.x * (float)loaded->atlasWidth + roundingOffset);
