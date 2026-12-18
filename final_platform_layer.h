@@ -434,6 +434,7 @@ SOFTWARE.
 	- Fixed: [GLX] A context version the driver rejects ended the process with an X error
 	- Fixed: [GLX] An uninitialized context was destroyed when neither a visual nor a frame buffer config was found
 	- Fixed: [WGL] The legacy context leaked when no modern context could be requested
+	- Fixed: [WGL] An uninitialized pixel format was used when no format matched the multisampling count
 	- Fixed: [Vulkan] 32-bit builds used pointers for the 64-bit surface and debug messenger handles
 
 	#### X11
@@ -43961,10 +43962,14 @@ fpl_internal FPL__FUNC_VIDEO_BACKEND_PREPAREWINDOW(fpl__VideoBackend_Win32OpenGL
 												FPL__WGL_SAMPLES_ARB, multisampleCount,
 												0
 											};
-											int pixelFormat;
-											UINT numFormats;
-											if (glApi.wglChoosePixelFormatARB(tempDC, pixelAttribs, NULL, 1, &pixelFormat, &numFormats)) {
+											// The call succeeds without a matching format too, then numFormats is zero and pixelFormat untouched
+											int pixelFormat = 0;
+											UINT numFormats = 0;
+											BOOL choosePixelFormatResult = glApi.wglChoosePixelFormatARB(tempDC, pixelAttribs, NULL, 1, &pixelFormat, &numFormats);
+											if (choosePixelFormatResult && numFormats > 0) {
 												nativeWindowState->pixelFormat = pixelFormat;
+											} else {
+												FPL__WARNING(FPL__MODULE_VIDEO_OPENGL, "No pixel format with %d samples found, falling back to the legacy pixel format", multisampleCount);
 											}
 										}
 										glApi.wglMakeCurrent(fpl_null, fpl_null);
