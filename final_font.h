@@ -17,7 +17,8 @@ for rendering text in custom rendering engines.
 - Full unicode code space (U+0000 to U+10FFFF, all 17 planes)
 - UTF-8 and UTF-32 text input, malformed UTF-8 shows up as U+FFFD instead of being dropped
 - Any number of code point ranges (pages) from any number of fonts in one atlas
-- Font fallback: a code point the first font lacks is taken from the next page that has it
+- Font fallback: a code point the first font lacks is taken from the next page that has it,
+  further fonts are scaled to the em size of the first font, so mixed scripts match in size
 - Any number of alpha bitmaps per atlas, glyphs flow into the next bitmap when one is full
 - Kerning per font, also across pages of the same font
 - Multiple lines, Y-down or cartesian coordinates
@@ -122,7 +123,7 @@ SOFTWARE.
 
 /*!
 	\file final_font.h
-	\version v0.2.0 alpha
+	\version v0.5.0 alpha
 	\author Torsten Spaete
 	\brief Final Font (FNT) - A open source C99 single header file bitmap font atlas creator library.
 */
@@ -137,10 +138,11 @@ SOFTWARE.
 	\page page_changelog Changelog
 	\tableofcontents
 
-	# v0.2.0 alpha:
+	# v0.5.0 alpha:
 	- New: Full unicode code space, fntCodePoint is 32-bit
 	- New: Two-level code point lookup instead of a flat BMP table
 	- New: Font fallback, code points a font lacks are left for later pages
+	- New: Fonts after the first are scaled to its em size
 	- New: Glyphs of a page flow over into further bitmaps, sorted by height
 	- New: Kerning per font with fntCodePointFlags_Kerning, also across pages
 	- New: Line breaks, tabs and U+FFFD for malformed UTF-8 and missing glyphs
@@ -409,6 +411,12 @@ extern "C" {
 		fntFontSize size;
 		//! The font metrics in pixels
 		fntFontMetrics metrics;
+		//! The scale from font units to pixels
+		float rawToPixels;
+		//! The font size handed to stb_truetype for packing, negative for an em size
+		float packFontSize;
+		//! The em size relative to ascent - descent
+		float emPerHeight;
 		//! The dense kerning table of (kerningGlyphCount + 1) x (kerningGlyphCount + 1) values, normalized to the font size, the row is the left glyph, row and column 0 stand for glyphs without kerning and are zero
 		float *kerningValues;
 		//! All kerning pairs with a value, the table is rebuilt from these when kerning ranges are added
@@ -497,6 +505,7 @@ extern "C" {
 	fnt_api bool fntInitFontAtlas(fntFontAtlas *atlas);
 	fnt_api void fntFreeFontAtlas(fntFontAtlas *atlas);
 
+	//! Adds a font. The first font of an atlas defines the scale: its ascent - descent is the font size. Every further font is scaled to the em size of the first one.
 	fnt_api uint32_t fntAddFont(fntFontAtlas *atlas, const fntFontData *data, const fntFontSize size);
 
 	fnt_api uint32_t fntFontCount(const fntFontAtlas *atlas);
@@ -1139,7 +1148,24 @@ extern "C" {
 			return FNT__INVALID_INDEX; // No font for index found or invalid data
 		}
 
-		const float rawToPixels = stbtt_ScaleForPixelHeight(&fontInfo, size.value);
+		// The em relative to ascent - descent, from the scales at size 1
+		const float unitSize = 1.0f;
+		const float heightScale = stbtt_ScaleForPixelHeight(&fontInfo, unitSize);
+		const float emScale = stbtt_ScaleForMappingEmToPixels(&fontInfo, unitSize);
+		newFont.emPerHeight = heightScale / emScale;
+
+		// The first font maps ascent - descent to the size, the others get its em size, otherwise fallback glyphs come out larger or smaller
+		float rawToPixels;
+		if (atlas->fontCount == 0) {
+			rawToPixels = stbtt_ScaleForPixelHeight(&fontInfo, size.value);
+			newFont.packFontSize = size.value;
+		} else {
+			const fntFont *primaryFont = atlas->fonts;
+			float emPixels = size.value * primaryFont->emPerHeight;
+			rawToPixels = stbtt_ScaleForMappingEmToPixels(&fontInfo, emPixels);
+			newFont.packFontSize = -emPixels;
+		}
+		newFont.rawToPixels = rawToPixels;
 
 		int ascentRaw, descentRaw, lineGapRaw;
 		stbtt_GetFontVMetrics(&fontInfo, &ascentRaw, &descentRaw, &lineGapRaw);
@@ -1413,7 +1439,7 @@ extern "C" {
 
 		stbtt_pack_range range;
 		FNT_MEMSET(&range, 0, sizeof(range));
-		range.font_size = font->size.value;
+		range.font_size = font->packFontSize;
 		range.array_of_unicode_codepoints = codePoints;
 		range.num_chars = (int)itemCount;
 		range.chardata_for_range = packedChars;
@@ -1733,8 +1759,7 @@ extern "C" {
 			return(false);
 		}
 
-		const float rawToPixels = stbtt_ScaleForPixelHeight(&fontInfo, font->size.value);
-		const float rawToUnits = rawToPixels * font->size.inverse;
+		const float rawToUnits = font->rawToPixels * font->size.inverse;
 
 		// Glyphs for all code points the font has and the atlas has not
 		const uint32_t firstGlyphIndex = atlas->glyphCount;

@@ -340,6 +340,18 @@ static void TestFallback(void) {
 	const fntFontGlyph *alpha = fntFindGlyph(&atlas, 0x3B1);
 	CHECK(alpha != NULL && alpha->fontIndex == notoIndex);
 
+	// The fallback font gets the em size of the first font: one em is the same in normalized units
+	const fntFont *sulphurFont = fntGetFont(&atlas, sulphurIndex);
+	const fntFont *notoFont = fntGetFont(&atlas, notoIndex);
+	stbtt_fontinfo notoInfo;
+	stbtt_InitFont(&notoInfo, ptr_fontNotoSansRegular, 0);
+	const float unitSize = 1.0f;
+	float sulphurEm = sulphurFont->rawToPixels / stbtt_ScaleForMappingEmToPixels(&sulphurInfo, unitSize) * sulphurFont->size.inverse;
+	float notoEm = notoFont->rawToPixels / stbtt_ScaleForMappingEmToPixels(&notoInfo, unitSize) * notoFont->size.inverse;
+	printf("       em in normalized units: Sulphur Point %f, Noto Sans %f\n", sulphurEm, notoEm);
+	CHECK(NearlyEqual(sulphurEm, notoEm, UnitEpsilon));
+	CHECK(sulphurFont->packFontSize > 0.0f && notoFont->packFontSize < 0.0f);
+
 	// Mixed text takes quads from both fonts
 	const char *mixedText = "A\xC5\x9F\xCE\xB1"; // A, s with cedilla, alpha
 	fntFontQuad quads[4];
