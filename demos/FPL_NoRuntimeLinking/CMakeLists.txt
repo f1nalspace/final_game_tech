@@ -17,15 +17,16 @@ set(MY_EXTERNAL_LIBS "")
 #
 # FPL normally dlopen()'s its platform libraries at runtime. With runtime
 # linking disabled FPL references those symbols directly, so every platform
-# library FPL touches (window, video, audio) must be link-time linked here.
+# library FPL touches (window, video, audio, network) must be link-time linked here.
 # Done per-platform - only the libs the current OS actually uses.
 # -----------------------------------------------------------------------------
 
 if(WIN32)
-	# Win32 libraries (window, input, video, audio)
+	# Win32 libraries (window, input, video, audio, network)
 	list(APPEND MY_EXTERNAL_LIBS
 		kernel32 user32 shell32 gdi32 ole32
 		opengl32 xinput dsound
+		ws2_32 iphlpapi
 		)
 	find_package(Vulkan)
 	if(Vulkan_FOUND)
