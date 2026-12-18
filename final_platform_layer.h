@@ -13408,6 +13408,7 @@ fpl_common_api const char *fplGetVersion(void) {
 #define FPL__MODULE_XRANDR "XrandR"
 #define FPL__MODULE_XINERAMA "Xinerama"
 #define FPL__MODULE_XINPUT2 "XInput2"
+#define FPL__MODULE_DRM "DRM"
 #define FPL__MODULE_GLX "GLX"
 
 //
@@ -14258,6 +14259,68 @@ typedef struct fpl__Win32ShellApi {
 	fpl__win32_func_DragFinish *DragFinish;
 } fpl__Win32ShellApi;
 
+// The display configuration of Windows 7 or higher (QueryDisplayConfig), FPL defines the types itself, they depend on _WIN32_WINNT 0x0601 otherwise
+#define FPL__WIN32_QDC_ONLY_ACTIVE_PATHS 0x00000002
+#define FPL__WIN32_DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME 1
+
+typedef struct fpl__Win32DisplayConfigRational {
+	UINT32 Numerator;
+	UINT32 Denominator;
+} fpl__Win32DisplayConfigRational;
+
+typedef struct fpl__Win32DisplayConfigPathSourceInfo {
+	LUID adapterId;
+	UINT32 id;
+	UINT32 modeInfoIdx;
+	UINT32 statusFlags;
+} fpl__Win32DisplayConfigPathSourceInfo;
+
+typedef struct fpl__Win32DisplayConfigPathTargetInfo {
+	LUID adapterId;
+	UINT32 id;
+	UINT32 modeInfoIdx;
+	UINT32 outputTechnology;
+	UINT32 rotation;
+	UINT32 scaling;
+	fpl__Win32DisplayConfigRational refreshRate;
+	UINT32 scanLineOrdering;
+	BOOL targetAvailable;
+	UINT32 statusFlags;
+} fpl__Win32DisplayConfigPathTargetInfo;
+
+typedef struct fpl__Win32DisplayConfigPathInfo {
+	fpl__Win32DisplayConfigPathSourceInfo sourceInfo;
+	fpl__Win32DisplayConfigPathTargetInfo targetInfo;
+	UINT32 flags;
+} fpl__Win32DisplayConfigPathInfo;
+
+typedef struct fpl__Win32DisplayConfigModeInfo {
+	UINT32 infoType;
+	UINT32 id;
+	LUID adapterId;
+	// The target mode, source mode or desktop image info, FPL reads none of them
+	UINT64 modeData[6];
+} fpl__Win32DisplayConfigModeInfo;
+
+typedef struct fpl__Win32DisplayConfigDeviceInfoHeader {
+	UINT32 type;
+	UINT32 size;
+	LUID adapterId;
+	UINT32 id;
+} fpl__Win32DisplayConfigDeviceInfoHeader;
+
+typedef struct fpl__Win32DisplayConfigSourceDeviceName {
+	fpl__Win32DisplayConfigDeviceInfoHeader header;
+	WCHAR viewGdiDeviceName[CCHDEVICENAME];
+} fpl__Win32DisplayConfigSourceDeviceName;
+
+#define FPL__FUNC_WIN32_GetDisplayConfigBufferSizes(name) LONG WINAPI name(UINT32 flags, UINT32 *numPathArrayElements, UINT32 *numModeInfoArrayElements)
+typedef FPL__FUNC_WIN32_GetDisplayConfigBufferSizes(fpl__win32_func_GetDisplayConfigBufferSizes);
+#define FPL__FUNC_WIN32_QueryDisplayConfig(name) LONG WINAPI name(UINT32 flags, UINT32 *numPathArrayElements, fpl__Win32DisplayConfigPathInfo *pathArray, UINT32 *numModeInfoArrayElements, fpl__Win32DisplayConfigModeInfo *modeInfoArray, void *currentTopologyId)
+typedef FPL__FUNC_WIN32_QueryDisplayConfig(fpl__win32_func_QueryDisplayConfig);
+#define FPL__FUNC_WIN32_DisplayConfigGetDeviceInfo(name) LONG WINAPI name(fpl__Win32DisplayConfigDeviceInfoHeader *requestPacket)
+typedef FPL__FUNC_WIN32_DisplayConfigGetDeviceInfo(fpl__win32_func_DisplayConfigGetDeviceInfo);
+
 typedef struct fpl__Win32UserApi {
 	HMODULE userLibrary;
 	fpl__win32_func_RegisterClassExW *RegisterClassExW;
@@ -14343,6 +14406,10 @@ typedef struct fpl__Win32UserApi {
 	fpl__win32_func_SetFocus *SetFocus;
 	fpl__win32_func_SetTimer *SetTimer;
 	fpl__win32_func_GetSysColorBrush *GetSysColorBrush;
+	// Windows 7 or higher, null on older versions
+	fpl__win32_func_GetDisplayConfigBufferSizes *GetDisplayConfigBufferSizes;
+	fpl__win32_func_QueryDisplayConfig *QueryDisplayConfig;
+	fpl__win32_func_DisplayConfigGetDeviceInfo *DisplayConfigGetDeviceInfo;
 } fpl__Win32UserApi;
 
 typedef struct fpl__Win32OleApi {
@@ -14487,6 +14554,13 @@ fpl_internal bool fpl__Win32LoadApi(fpl__Win32Api *wapi) {
 		FPL__WIN32_GET_FUNCTION_ADDRESS(FPL__MODULE_WIN32, userLibrary, userLibraryName, &wapi->user, fpl__win32_func_SetFocus, SetFocus);
 		FPL__WIN32_GET_FUNCTION_ADDRESS(FPL__MODULE_WIN32, userLibrary, userLibraryName, &wapi->user, fpl__win32_func_SetTimer, SetTimer);
 		FPL__WIN32_GET_FUNCTION_ADDRESS(FPL__MODULE_WIN32, userLibrary, userLibraryName, &wapi->user, fpl__win32_func_GetSysColorBrush, GetSysColorBrush);
+		// The exact refresh rate of the current display mode, looked up without failing so the executable still starts before Windows 7. Without runtime linking user32.dll is linked, so it is loaded either way.
+		HMODULE displayConfigLibrary = GetModuleHandleW(L"user32.dll");
+		if (displayConfigLibrary != fpl_null) {
+			wapi->user.GetDisplayConfigBufferSizes = (fpl__win32_func_GetDisplayConfigBufferSizes *)(void *)GetProcAddress(displayConfigLibrary, "GetDisplayConfigBufferSizes");
+			wapi->user.QueryDisplayConfig = (fpl__win32_func_QueryDisplayConfig *)(void *)GetProcAddress(displayConfigLibrary, "QueryDisplayConfig");
+			wapi->user.DisplayConfigGetDeviceInfo = (fpl__win32_func_DisplayConfigGetDeviceInfo *)(void *)GetProcAddress(displayConfigLibrary, "DisplayConfigGetDeviceInfo");
+		}
 
 		// GDI32
 		const char *gdiLibraryName = "gdi32.dll";
@@ -16156,6 +16230,163 @@ fpl_internal bool fpl__LoadXInput2Api(fpl__XInput2Api *xinput2Api) {
 }
 #endif // !FPL_NO_X11_XINPUT2
 
+// DRM/KMS Api (optional, libdrm), the display modes and refresh rates of the kernel. Only used under XWayland, its RandR modes are made up from the current Wayland mode. FPL_NO_X11_DRM leaves it out.
+#if !defined(FPL_NO_X11_DRM)
+
+// The mirrors of the libdrm structures, FPL never includes the libdrm headers
+#define FPL__DRM_DISPLAY_MODE_LEN 32
+#define FPL__DRM_MODE_FLAG_INTERLACE (1 << 4)
+#define FPL__DRM_MODE_FLAG_DBLSCAN (1 << 5)
+#define FPL__DRM_MODE_CONNECTED 1
+
+typedef struct fpl__DrmModeModeInfo {
+	uint32_t clock;
+	uint16_t hdisplay, hsync_start, hsync_end, htotal, hskew;
+	uint16_t vdisplay, vsync_start, vsync_end, vtotal, vscan;
+	uint32_t vrefresh;
+	uint32_t flags;
+	uint32_t type;
+	char name[FPL__DRM_DISPLAY_MODE_LEN];
+} fpl__DrmModeModeInfo;
+
+typedef struct fpl__DrmModeRes {
+	int count_fbs;
+	uint32_t *fbs;
+	int count_crtcs;
+	uint32_t *crtcs;
+	int count_connectors;
+	uint32_t *connectors;
+	int count_encoders;
+	uint32_t *encoders;
+	uint32_t min_width, max_width;
+	uint32_t min_height, max_height;
+} fpl__DrmModeRes;
+
+typedef struct fpl__DrmModeEncoder {
+	uint32_t encoder_id;
+	uint32_t encoder_type;
+	uint32_t crtc_id;
+	uint32_t possible_crtcs;
+	uint32_t possible_clones;
+} fpl__DrmModeEncoder;
+
+typedef struct fpl__DrmModeCrtc {
+	uint32_t crtc_id;
+	uint32_t buffer_id;
+	uint32_t x, y;
+	uint32_t width, height;
+	int mode_valid;
+	fpl__DrmModeModeInfo mode;
+	int gamma_size;
+} fpl__DrmModeCrtc;
+
+typedef struct fpl__DrmModeConnector {
+	uint32_t connector_id;
+	uint32_t encoder_id;
+	uint32_t connector_type;
+	uint32_t connector_type_id;
+	int connection;
+	uint32_t mmWidth, mmHeight;
+	int subpixel;
+	int count_modes;
+	fpl__DrmModeModeInfo *modes;
+	int count_props;
+	uint32_t *props;
+	uint64_t *prop_values;
+	int count_encoders;
+	uint32_t *encoders;
+} fpl__DrmModeConnector;
+
+#define FPL__FUNC_DRM_drmModeGetResources(name) fpl__DrmModeRes *name(int fd)
+typedef FPL__FUNC_DRM_drmModeGetResources(fpl__func_drm_drmModeGetResources);
+#define FPL__FUNC_DRM_drmModeFreeResources(name) void name(fpl__DrmModeRes *ptr)
+typedef FPL__FUNC_DRM_drmModeFreeResources(fpl__func_drm_drmModeFreeResources);
+#define FPL__FUNC_DRM_drmModeGetConnectorCurrent(name) fpl__DrmModeConnector *name(int fd, uint32_t connector_id)
+typedef FPL__FUNC_DRM_drmModeGetConnectorCurrent(fpl__func_drm_drmModeGetConnectorCurrent);
+#define FPL__FUNC_DRM_drmModeFreeConnector(name) void name(fpl__DrmModeConnector *ptr)
+typedef FPL__FUNC_DRM_drmModeFreeConnector(fpl__func_drm_drmModeFreeConnector);
+#define FPL__FUNC_DRM_drmModeGetEncoder(name) fpl__DrmModeEncoder *name(int fd, uint32_t encoder_id)
+typedef FPL__FUNC_DRM_drmModeGetEncoder(fpl__func_drm_drmModeGetEncoder);
+#define FPL__FUNC_DRM_drmModeFreeEncoder(name) void name(fpl__DrmModeEncoder *ptr)
+typedef FPL__FUNC_DRM_drmModeFreeEncoder(fpl__func_drm_drmModeFreeEncoder);
+#define FPL__FUNC_DRM_drmModeGetCrtc(name) fpl__DrmModeCrtc *name(int fd, uint32_t crtcId)
+typedef FPL__FUNC_DRM_drmModeGetCrtc(fpl__func_drm_drmModeGetCrtc);
+#define FPL__FUNC_DRM_drmModeFreeCrtc(name) void name(fpl__DrmModeCrtc *ptr)
+typedef FPL__FUNC_DRM_drmModeFreeCrtc(fpl__func_drm_drmModeFreeCrtc);
+
+// Direct extern declarations for non-runtime-linking builds, FPL never includes the libdrm headers. The library exports C symbols.
+#if defined(FPL_NO_RUNTIME_LINKING)
+#if defined(__cplusplus)
+extern "C" {
+#endif
+extern FPL__FUNC_DRM_drmModeGetResources(drmModeGetResources);
+extern FPL__FUNC_DRM_drmModeFreeResources(drmModeFreeResources);
+extern FPL__FUNC_DRM_drmModeGetConnectorCurrent(drmModeGetConnectorCurrent);
+extern FPL__FUNC_DRM_drmModeFreeConnector(drmModeFreeConnector);
+extern FPL__FUNC_DRM_drmModeGetEncoder(drmModeGetEncoder);
+extern FPL__FUNC_DRM_drmModeFreeEncoder(drmModeFreeEncoder);
+extern FPL__FUNC_DRM_drmModeGetCrtc(drmModeGetCrtc);
+extern FPL__FUNC_DRM_drmModeFreeCrtc(drmModeFreeCrtc);
+#if defined(__cplusplus)
+}
+#endif
+#endif
+
+typedef struct fpl__DrmApi {
+	void *libHandle;
+	fpl__func_drm_drmModeGetResources *drmModeGetResources;
+	fpl__func_drm_drmModeFreeResources *drmModeFreeResources;
+	fpl__func_drm_drmModeGetConnectorCurrent *drmModeGetConnectorCurrent;
+	fpl__func_drm_drmModeFreeConnector *drmModeFreeConnector;
+	fpl__func_drm_drmModeGetEncoder *drmModeGetEncoder;
+	fpl__func_drm_drmModeFreeEncoder *drmModeFreeEncoder;
+	fpl__func_drm_drmModeGetCrtc *drmModeGetCrtc;
+	fpl__func_drm_drmModeFreeCrtc *drmModeFreeCrtc;
+	fpl_b32 isLoaded;
+} fpl__DrmApi;
+
+fpl_internal void fpl__UnloadDrmApi(fpl__DrmApi *drmApi) {
+	fplAssert(drmApi != fpl_null);
+	if (drmApi->libHandle != fpl_null) {
+		dlclose(drmApi->libHandle);
+	}
+	fplClearStruct(drmApi);
+}
+
+fpl_internal bool fpl__LoadDrmApi(fpl__DrmApi *drmApi) {
+	fplAssert(drmApi != fpl_null);
+	const char *libFileNames[] = {
+		"libdrm.so.2",
+		"libdrm.so",
+	};
+	bool result = false;
+	for (uint32_t index = 0; index < fplArrayCount(libFileNames); ++index) {
+		const char *libName = libFileNames[index];
+		fplClearStruct(drmApi);
+		do {
+			void *libHandle = fpl_null;
+			FPL__POSIX_LOAD_LIBRARY(FPL__MODULE_DRM, libHandle, libName);
+			FPL__POSIX_GET_FUNCTION_ADDRESS(FPL__MODULE_DRM, libHandle, libName, drmApi, fpl__func_drm_drmModeGetResources, drmModeGetResources);
+			FPL__POSIX_GET_FUNCTION_ADDRESS(FPL__MODULE_DRM, libHandle, libName, drmApi, fpl__func_drm_drmModeFreeResources, drmModeFreeResources);
+			FPL__POSIX_GET_FUNCTION_ADDRESS(FPL__MODULE_DRM, libHandle, libName, drmApi, fpl__func_drm_drmModeGetConnectorCurrent, drmModeGetConnectorCurrent);
+			FPL__POSIX_GET_FUNCTION_ADDRESS(FPL__MODULE_DRM, libHandle, libName, drmApi, fpl__func_drm_drmModeFreeConnector, drmModeFreeConnector);
+			FPL__POSIX_GET_FUNCTION_ADDRESS(FPL__MODULE_DRM, libHandle, libName, drmApi, fpl__func_drm_drmModeGetEncoder, drmModeGetEncoder);
+			FPL__POSIX_GET_FUNCTION_ADDRESS(FPL__MODULE_DRM, libHandle, libName, drmApi, fpl__func_drm_drmModeFreeEncoder, drmModeFreeEncoder);
+			FPL__POSIX_GET_FUNCTION_ADDRESS(FPL__MODULE_DRM, libHandle, libName, drmApi, fpl__func_drm_drmModeGetCrtc, drmModeGetCrtc);
+			FPL__POSIX_GET_FUNCTION_ADDRESS(FPL__MODULE_DRM, libHandle, libName, drmApi, fpl__func_drm_drmModeFreeCrtc, drmModeFreeCrtc);
+			drmApi->libHandle = libHandle;
+			drmApi->isLoaded = true;
+			result = true;
+		} while (0);
+		if (result) {
+			break;
+		}
+		fpl__UnloadDrmApi(drmApi);
+	}
+	return(result);
+}
+#endif // !FPL_NO_X11_DRM
+
 // Display connection for the display and cursor queries, see fpl__X11GetDisplayConnection()
 typedef struct fpl__X11DisplayConnection {
 	fpl__X11_Display *display;
@@ -16169,6 +16400,9 @@ typedef struct fpl__X11SubplatformState {
 	fpl__XineramaApi xinerama;
 #if !defined(FPL_NO_X11_XINPUT2)
 	fpl__XInput2Api xinput2;
+#endif
+#if !defined(FPL_NO_X11_DRM)
+	fpl__DrmApi drm;
 #endif
 	// Opened by the first display or cursor query of an application without fplInitFlags_Window, closed with the subplatform
 	fpl__X11DisplayConnection windowlessConnection;
@@ -19816,6 +20050,21 @@ fpl_common_api bool fplGetWindowDisplay(fplDisplayInfo *outInfo) {
 	fplWindowHandle *mainWindow = fplWindowGetMain();
 	bool result = fplWindowGetDisplayMulti(mainWindow, outInfo);
 	return(result);
+}
+
+// Sets the refresh rate of a mode from a fraction, rounded to whole Hz and to millihertz: the pixel clock over the pixels per frame, or the rational of Win32
+fpl_internal void fpl__SetDisplayModeRefreshRate(const uint64_t numerator, const uint64_t denominator, fplDisplayMode *outMode) {
+	const uint64_t millihertzPerHertz = 1000;
+	if (denominator == 0) {
+		outMode->refreshRate = 0;
+		outMode->refreshRateMillihertz = 0;
+		return;
+	}
+	uint64_t halfDenominator = denominator / 2;
+	uint64_t hertz = (numerator + halfDenominator) / denominator;
+	uint64_t millihertz = (numerator * millihertzPerHertz + halfDenominator) / denominator;
+	outMode->refreshRate = (uint32_t)hertz;
+	outMode->refreshRateMillihertz = (uint32_t)millihertz;
 }
 
 //
@@ -28754,6 +29003,73 @@ fpl_platform_api bool fplGetDisplayFromPosition(const int32_t x, const int32_t y
 	return(result);
 }
 
+// The whole Hz of a DEVMODE, zero and one stand for the default of the hardware
+fpl_internal void fpl__Win32SetDisplayModeWholeRefreshRate(const DWORD displayFrequency, fplDisplayMode *outMode) {
+	const DWORD hardwareDefaultFrequency = 1;
+	const uint32_t millihertzPerHertz = 1000;
+	if (displayFrequency > hardwareDefaultFrequency) {
+		outMode->refreshRate = displayFrequency;
+		outMode->refreshRateMillihertz = displayFrequency * millihertzPerHertz;
+	} else {
+		outMode->refreshRate = 0;
+		outMode->refreshRateMillihertz = 0;
+	}
+}
+
+// The exact refresh rate of the active mode on the display with the GDI device name (Windows 7 or higher)
+fpl_internal bool fpl__Win32GetExactRefreshRate(const fpl__Win32UserApi *user, const wchar_t *deviceName, fpl__Win32DisplayConfigRational *outRate) {
+	if (user->GetDisplayConfigBufferSizes == fpl_null || user->QueryDisplayConfig == fpl_null || user->DisplayConfigGetDeviceInfo == fpl_null) {
+		return(false);
+	}
+	// A display change between the size query and the query fails it with ERROR_INSUFFICIENT_BUFFER, one more attempt with new sizes covers that
+	const uint32_t maxQueryAttempts = 2;
+	bool result = false;
+	for (uint32_t attempt = 0; attempt < maxQueryAttempts; ++attempt) {
+		UINT32 pathCount = 0;
+		UINT32 modeCount = 0;
+		LONG sizeResult = user->GetDisplayConfigBufferSizes(FPL__WIN32_QDC_ONLY_ACTIVE_PATHS, &pathCount, &modeCount);
+		if (sizeResult != ERROR_SUCCESS || pathCount == 0) {
+			break;
+		}
+		size_t pathsSize = sizeof(fpl__Win32DisplayConfigPathInfo) * pathCount;
+		size_t modesSize = sizeof(fpl__Win32DisplayConfigModeInfo) * modeCount;
+		void *memory = fpl__AllocateTemporaryMemory(pathsSize + modesSize, sizeof(UINT64));
+		if (memory == fpl_null) {
+			break;
+		}
+		fpl__Win32DisplayConfigPathInfo *paths = (fpl__Win32DisplayConfigPathInfo *)memory;
+		fpl__Win32DisplayConfigModeInfo *modes = (fpl__Win32DisplayConfigModeInfo *)((uint8_t *)memory + pathsSize);
+		LONG queryResult = user->QueryDisplayConfig(FPL__WIN32_QDC_ONLY_ACTIVE_PATHS, &pathCount, paths, &modeCount, modes, fpl_null);
+		if (queryResult == ERROR_SUCCESS) {
+			for (UINT32 pathIndex = 0; pathIndex < pathCount; ++pathIndex) {
+				const fpl__Win32DisplayConfigPathInfo *path = paths + pathIndex;
+				fpl__Win32DisplayConfigSourceDeviceName sourceName = fplZeroInit;
+				sourceName.header.type = FPL__WIN32_DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME;
+				sourceName.header.size = sizeof(sourceName);
+				sourceName.header.adapterId = path->sourceInfo.adapterId;
+				sourceName.header.id = path->sourceInfo.id;
+				if (user->DisplayConfigGetDeviceInfo(&sourceName.header) != ERROR_SUCCESS) {
+					continue;
+				}
+				if (lstrcmpW(sourceName.viewGdiDeviceName, deviceName) != 0) {
+					continue;
+				}
+				const fpl__Win32DisplayConfigRational *rate = &path->targetInfo.refreshRate;
+				if (rate->Numerator > 0 && rate->Denominator > 0) {
+					*outRate = *rate;
+					result = true;
+				}
+				break;
+			}
+		}
+		fpl__ReleaseTemporaryMemory(memory);
+		if (queryResult != ERROR_INSUFFICIENT_BUFFER) {
+			break;
+		}
+	}
+	return(result);
+}
+
 fpl_platform_api size_t fplGetDisplayModes(const char *id, fplDisplayMode *modes, const size_t maxDisplayModeCount) {
 	FPL__CheckArgumentNull(id, 0);
 	FPL__CheckPlatform(0);
@@ -28763,7 +29079,8 @@ fpl_platform_api size_t fplGetDisplayModes(const char *id, fplDisplayMode *modes
 	wchar_t deviceName[CCHDEVICENAME + 1];
 	fplUTF8StringToWideString(id, fplGetStringLength(id), deviceName, fplArrayCount(deviceName));
 	size_t result = 0;
-	DEVMODEW devMode;
+	DEVMODEW devMode = fplZeroInit;
+	devMode.dmSize = sizeof(devMode);
 	while (wapi->user.EnumDisplaySettingsW(deviceName, (DWORD)result, &devMode)) {
 		if (modes != fpl_null) {
 			if (result == maxDisplayModeCount) {
@@ -28774,11 +29091,40 @@ fpl_platform_api size_t fplGetDisplayModes(const char *id, fplDisplayMode *modes
 			outMode->width = devMode.dmPelsWidth;
 			outMode->height = devMode.dmPelsHeight;
 			outMode->colorBits = devMode.dmBitsPerPel;
-			outMode->refreshRate = devMode.dmDisplayFrequency;
+			fpl__Win32SetDisplayModeWholeRefreshRate(devMode.dmDisplayFrequency, outMode);
 		}
 		++result;
 	}
 	return(result);
+}
+
+fpl_platform_api bool fplGetCurrentDisplayMode(const char *id, fplDisplayMode *outMode) {
+	FPL__CheckArgumentNull(id, false);
+	FPL__CheckArgumentNull(outMode, false);
+	FPL__CheckPlatform(false);
+	const fpl__Win32AppState *appState = &fpl__global__AppState->win32;
+	const fpl__Win32Api *wapi = &appState->winApi;
+	wchar_t deviceName[CCHDEVICENAME + 1];
+	size_t idLength = fplGetStringLength(id);
+	fplUTF8StringToWideString(id, idLength, deviceName, fplArrayCount(deviceName));
+	DEVMODEW devMode = fplZeroInit;
+	devMode.dmSize = sizeof(devMode);
+	if (!wapi->user.EnumDisplaySettingsW(deviceName, ENUM_CURRENT_SETTINGS, &devMode)) {
+		return(false);
+	}
+	fplClearStruct(outMode);
+	outMode->width = devMode.dmPelsWidth;
+	outMode->height = devMode.dmPelsHeight;
+	outMode->colorBits = devMode.dmBitsPerPel;
+	fpl__Win32SetDisplayModeWholeRefreshRate(devMode.dmDisplayFrequency, outMode);
+	// The whole Hz stay as Windows reports them (59 for 59.94 Hz), so the mode is found in the mode list
+	fpl__Win32DisplayConfigRational exactRate = fplZeroInit;
+	if (fpl__Win32GetExactRefreshRate(&wapi->user, deviceName, &exactRate)) {
+		fplDisplayMode exactMode = fplZeroInit;
+		fpl__SetDisplayModeRefreshRate(exactRate.Numerator, exactRate.Denominator, &exactMode);
+		outMode->refreshRateMillihertz = exactMode.refreshRateMillihertz;
+	}
+	return(true);
 }
 
 fpl_platform_api bool fplQueryCursorPosition(int32_t *outX, int32_t *outY) {
@@ -36604,6 +36950,9 @@ fpl_internal void fpl__X11ReleaseSubplatform(fpl__X11SubplatformState *subplatfo
 		subplatform->api.XCloseDisplay(subplatform->windowlessConnection.display);
 		fplClearStruct(&subplatform->windowlessConnection);
 	}
+#if !defined(FPL_NO_X11_DRM)
+	fpl__UnloadDrmApi(&subplatform->drm);
+#endif
 #if !defined(FPL_NO_X11_XINPUT2)
 	fpl__UnloadXInput2Api(&subplatform->xinput2);
 #endif
@@ -36629,6 +36978,12 @@ fpl_internal bool fpl__X11InitSubplatform(fpl__X11SubplatformState *subplatform)
 	// Only the relative mouse mode needs it, without it the mode warps the cursor back to the window center
 	if (!fpl__LoadXInput2Api(&subplatform->xinput2)) {
 		FPL_LOG_INFO(FPL__MODULE_XINPUT2, "XInput2 not available, the relative mouse mode reports accelerated movement");
+	}
+#endif
+#if !defined(FPL_NO_X11_DRM)
+	// Only the display modes under XWayland need it, without it they are the made-up RandR modes
+	if (!fpl__LoadDrmApi(&subplatform->drm)) {
+		FPL_LOG_INFO(FPL__MODULE_DRM, "libdrm not available, the display modes under XWayland come from RandR");
 	}
 #endif
 	return true;
@@ -40735,6 +41090,226 @@ fpl_platform_api bool fplGetDisplayFromPosition(const int32_t x, const int32_t y
 	return(result);
 }
 
+// The mode flags of RandR for interlaced and double scan modes (RR_Interlace, RR_DoubleScan)
+#define FPL__X11_RR_INTERLACE 0x00000010
+#define FPL__X11_RR_DOUBLE_SCAN 0x00000020
+
+fpl_internal void fpl__X11FillDisplayModeFromRandR(const fpl__XRRModeInfo *modeInfo, const uint32_t colorBits, fplDisplayMode *outMode) {
+	fplClearStruct(outMode);
+	outMode->width = modeInfo->width;
+	outMode->height = modeInfo->height;
+	outMode->colorBits = colorBits;
+	const uint64_t interlacedFieldsPerFrame = 2;
+	const uint64_t doubleScanLineRepeats = 2;
+	uint64_t pixelsPerSecond = modeInfo->dotClock;
+	uint64_t pixelsPerFrame = (uint64_t)modeInfo->hTotal * (uint64_t)modeInfo->vTotal;
+	// An interlaced mode shows a half frame per refresh, a double scan mode every line twice
+	if ((modeInfo->modeFlags & FPL__X11_RR_INTERLACE) != 0) {
+		pixelsPerSecond *= interlacedFieldsPerFrame;
+	}
+	if ((modeInfo->modeFlags & FPL__X11_RR_DOUBLE_SCAN) != 0) {
+		pixelsPerFrame *= doubleScanLineRepeats;
+	}
+	fpl__SetDisplayModeRefreshRate(pixelsPerSecond, pixelsPerFrame, outMode);
+}
+
+fpl_internal const fpl__XRRModeInfo *fpl__X11FindRandRMode(const fpl__XRRScreenResources *res, const fpl__RRMode modeId) {
+	for (int modeIndex = 0; modeIndex < res->nmode; ++modeIndex) {
+		if (res->modes[modeIndex].id == modeId) {
+			return(&res->modes[modeIndex]);
+		}
+	}
+	return(fpl_null);
+}
+
+// The RandR output with the given name, the caller frees it with XRRFreeOutputInfo()
+fpl_internal fpl__XRROutputInfo *fpl__X11FindRandROutput(const fpl__XrandRApi *xrr, const fpl__X11DisplayConnection *connection, fpl__XRRScreenResources *res, const char *name) {
+	size_t nameLen = fplGetStringLength(name);
+	for (int outputIndex = 0; outputIndex < res->noutput; ++outputIndex) {
+		fpl__XRROutputInfo *outInfo = xrr->XRRGetOutputInfo(connection->display, res, res->outputs[outputIndex]);
+		if (outInfo == fpl_null) {
+			continue;
+		}
+		if (outInfo->name != fpl_null && outInfo->nameLen > 0 && (size_t)outInfo->nameLen == nameLen && fplIsStringEqualLen(outInfo->name, outInfo->nameLen, name, outInfo->nameLen)) {
+			return(outInfo);
+		}
+		xrr->XRRFreeOutputInfo(outInfo);
+	}
+	return(fpl_null);
+}
+
+#if !defined(FPL_NO_X11_DRM)
+// The kernel gives the primary nodes /dev/dri/card* the minors 0 to 63, a removed card leaves a gap
+#define FPL__DRM_MAX_CARD_COUNT 64
+
+// The connector names of the kernel (drm_connector_enum_list) by connector type, KWin and wlroots name their Wayland outputs the same
+fpl_globalvar const char *fpl__global__DrmConnectorTypeNames[] = {
+	"Unknown",
+	"VGA",
+	"DVI-I",
+	"DVI-D",
+	"DVI-A",
+	"Composite",
+	"SVIDEO",
+	"LVDS",
+	"Component",
+	"DIN",
+	"DP",
+	"HDMI-A",
+	"HDMI-B",
+	"TV",
+	"eDP",
+	"Virtual",
+	"DSI",
+	"DPI",
+	"Writeback",
+	"SPI",
+	"USB",
+};
+
+// The connector type of HDMI-A, Mutter names it just HDMI
+#define FPL__DRM_MODE_CONNECTOR_HDMIA 11
+
+// A connector found by its name, the open card stays open until fpl__DrmCloseConnector()
+typedef struct fpl__DrmConnectorHandle {
+	fpl__DrmModeConnector *connector;
+	int cardFileHandle;
+} fpl__DrmConnectorHandle;
+
+fpl_internal bool fpl__DrmIsConnectorName(const fpl__DrmModeConnector *connector, const char *name) {
+	if (connector->connector_type >= fplArrayCount(fpl__global__DrmConnectorTypeNames)) {
+		return(false);
+	}
+	const char *typeName = fpl__global__DrmConnectorTypeNames[connector->connector_type];
+	char connectorName[FPL_MAX_NAME_LENGTH];
+	fplStringFormat(connectorName, fplArrayCount(connectorName), "%s-%u", typeName, connector->connector_type_id);
+	if (fplIsStringEqual(connectorName, name)) {
+		return(true);
+	}
+	if (connector->connector_type == FPL__DRM_MODE_CONNECTOR_HDMIA) {
+		fplStringFormat(connectorName, fplArrayCount(connectorName), "HDMI-%u", connector->connector_type_id);
+		if (fplIsStringEqual(connectorName, name)) {
+			return(true);
+		}
+	}
+	return(false);
+}
+
+// Finds the connected connector with the given name on all cards, the first card wins when two have the same name.
+// Reading the modes needs no DRM master, only access to the card (the seat ACL of the session or the video group). The connector is not probed, a probe can make the monitor flicker.
+fpl_internal bool fpl__DrmOpenConnector(const fpl__DrmApi *drm, const char *name, fpl__DrmConnectorHandle *outHandle) {
+	for (uint32_t cardIndex = 0; cardIndex < FPL__DRM_MAX_CARD_COUNT; ++cardIndex) {
+		char cardPath[FPL_MAX_NAME_LENGTH];
+		fplStringFormat(cardPath, fplArrayCount(cardPath), "/dev/dri/card%u", cardIndex);
+		int cardFileHandle = open(cardPath, O_RDONLY | O_CLOEXEC);
+		if (cardFileHandle < 0) {
+			continue;
+		}
+		fpl__DrmModeConnector *foundConnector = fpl_null;
+		fpl__DrmModeRes *res = drm->drmModeGetResources(cardFileHandle);
+		if (res != fpl_null) {
+			for (int connectorIndex = 0; connectorIndex < res->count_connectors && foundConnector == fpl_null; ++connectorIndex) {
+				fpl__DrmModeConnector *connector = drm->drmModeGetConnectorCurrent(cardFileHandle, res->connectors[connectorIndex]);
+				if (connector == fpl_null) {
+					continue;
+				}
+				if (connector->connection == FPL__DRM_MODE_CONNECTED && fpl__DrmIsConnectorName(connector, name)) {
+					foundConnector = connector;
+				} else {
+					drm->drmModeFreeConnector(connector);
+				}
+			}
+			drm->drmModeFreeResources(res);
+		}
+		if (foundConnector != fpl_null) {
+			outHandle->connector = foundConnector;
+			outHandle->cardFileHandle = cardFileHandle;
+			return(true);
+		}
+		close(cardFileHandle);
+	}
+	return(false);
+}
+
+fpl_internal void fpl__DrmCloseConnector(const fpl__DrmApi *drm, fpl__DrmConnectorHandle *handle) {
+	drm->drmModeFreeConnector(handle->connector);
+	close(handle->cardFileHandle);
+	fplClearStruct(handle);
+}
+
+fpl_internal void fpl__DrmFillDisplayMode(const fpl__DrmModeModeInfo *modeInfo, const uint32_t colorBits, fplDisplayMode *outMode) {
+	const uint64_t hertzPerKilohertz = 1000;
+	const uint64_t interlacedFieldsPerFrame = 2;
+	const uint64_t doubleScanLineRepeats = 2;
+	fplClearStruct(outMode);
+	outMode->width = modeInfo->hdisplay;
+	outMode->height = modeInfo->vdisplay;
+	outMode->colorBits = colorBits;
+	// Like drm_mode_vrefresh() of the kernel, the clock is in kHz
+	uint64_t pixelsPerSecond = (uint64_t)modeInfo->clock * hertzPerKilohertz;
+	uint64_t pixelsPerFrame = (uint64_t)modeInfo->htotal * (uint64_t)modeInfo->vtotal;
+	if ((modeInfo->flags & FPL__DRM_MODE_FLAG_INTERLACE) != 0) {
+		pixelsPerSecond *= interlacedFieldsPerFrame;
+	}
+	if ((modeInfo->flags & FPL__DRM_MODE_FLAG_DBLSCAN) != 0) {
+		pixelsPerFrame *= doubleScanLineRepeats;
+	}
+	if (modeInfo->vscan > 1) {
+		pixelsPerFrame *= modeInfo->vscan;
+	}
+	fpl__SetDisplayModeRefreshRate(pixelsPerSecond, pixelsPerFrame, outMode);
+}
+
+fpl_internal bool fpl__DrmGetConnectorCurrentMode(const fpl__DrmApi *drm, const fpl__DrmConnectorHandle *handle, const uint32_t colorBits, fplDisplayMode *outMode) {
+	if (handle->connector->encoder_id == 0) {
+		return(false);
+	}
+	fpl__DrmModeEncoder *encoder = drm->drmModeGetEncoder(handle->cardFileHandle, handle->connector->encoder_id);
+	if (encoder == fpl_null) {
+		return(false);
+	}
+	uint32_t crtcId = encoder->crtc_id;
+	drm->drmModeFreeEncoder(encoder);
+	if (crtcId == 0) {
+		return(false);
+	}
+	fpl__DrmModeCrtc *crtc = drm->drmModeGetCrtc(handle->cardFileHandle, crtcId);
+	if (crtc == fpl_null) {
+		return(false);
+	}
+	bool result = false;
+	if (crtc->mode_valid) {
+		fpl__DrmFillDisplayMode(&crtc->mode, colorBits, outMode);
+		result = true;
+	}
+	drm->drmModeFreeCrtc(crtc);
+	return(result);
+}
+
+// XWayland makes its RandR modes up from the current Wayland mode, with roughly its rate, the other rates of the monitor are missing
+fpl_internal bool fpl__X11IsXWayland(const fpl__X11Api *x11Api, fpl__X11_Display *display) {
+	int majorOpcode = 0;
+	int firstEvent = 0;
+	int firstError = 0;
+	bool result = x11Api->XQueryExtension(display, "XWAYLAND", &majorOpcode, &firstEvent, &firstError) != 0;
+	return(result);
+}
+
+// Opens the DRM connector for a RandR output under XWayland, XWayland names its outputs like the compositor and the compositor like the connectors
+fpl_internal bool fpl__X11OpenDrmConnector(const fpl__X11SubplatformState *subplatform, const fpl__X11DisplayConnection *connection, const char *id, fpl__DrmConnectorHandle *outHandle) {
+	const fpl__DrmApi *drm = &subplatform->drm;
+	if (!drm->isLoaded) {
+		return(false);
+	}
+	const fpl__X11Api *x11Api = &subplatform->api;
+	if (!fpl__X11IsXWayland(x11Api, connection->display)) {
+		return(false);
+	}
+	bool result = fpl__DrmOpenConnector(drm, id, outHandle);
+	return(result);
+}
+#endif // !FPL_NO_X11_DRM
+
 fpl_platform_api size_t fplGetDisplayModes(const char *id, fplDisplayMode *modes, const size_t maxDisplayModeCount) {
 	FPL__CheckArgumentNull(id, 0);
 	FPL__CheckPlatform(0);
@@ -40746,49 +41321,43 @@ fpl_platform_api size_t fplGetDisplayModes(const char *id, fplDisplayMode *modes
 		return(0);
 	}
 	fpl__X11DisplayBackend backend = fpl__X11ResolveDisplayBackend(subplatform, connection.display);
+	uint32_t colorBits = (uint32_t)x11Api->XDefaultDepth(connection.display, connection.screen);
 	size_t result = 0;
 	if (backend == fpl__X11DisplayBackend_RandR) {
+#if !defined(FPL_NO_X11_DRM)
+		fpl__DrmConnectorHandle drmHandle = fplZeroInit;
+		if (fpl__X11OpenDrmConnector(subplatform, &connection, id, &drmHandle)) {
+			const fpl__DrmModeConnector *connector = drmHandle.connector;
+			for (int modeIndex = 0; modeIndex < connector->count_modes; ++modeIndex) {
+				if (modes != fpl_null) {
+					if (result == maxDisplayModeCount) {
+						break;
+					}
+					fpl__DrmFillDisplayMode(&connector->modes[modeIndex], colorBits, modes + result);
+				}
+				++result;
+			}
+			fpl__DrmCloseConnector(&subplatform->drm, &drmHandle);
+			return(result);
+		}
+#endif
 		const fpl__XrandRApi *xrr = &subplatform->xrandr;
 		fpl__XRRScreenResources *res = xrr->XRRGetScreenResourcesCurrent(connection.display, connection.root);
 		if (res != fpl_null) {
-			fpl__XRROutputInfo *match = fpl_null;
-			for (int i = 0; i < res->noutput; ++i) {
-				fpl__XRROutputInfo *outInfo = xrr->XRRGetOutputInfo(connection.display, res, res->outputs[i]);
-				if (outInfo != fpl_null) {
-					if (outInfo->name != fpl_null && outInfo->nameLen > 0 && (size_t)outInfo->nameLen == fplGetStringLength(id) && fplIsStringEqualLen(outInfo->name, outInfo->nameLen, id, outInfo->nameLen)) {
-						match = outInfo;
-						break;
-					}
-					xrr->XRRFreeOutputInfo(outInfo);
-				}
-			}
+			fpl__XRROutputInfo *match = fpl__X11FindRandROutput(xrr, &connection, res, id);
 			if (match != fpl_null) {
-				int colorBits = x11Api->XDefaultDepth(connection.display, connection.screen);
 				for (int i = 0; i < match->nmode; ++i) {
-					fpl__RRMode mid = match->modes[i];
-					for (int j = 0; j < res->nmode; ++j) {
-						if (res->modes[j].id == mid) {
-							if (modes != fpl_null) {
-								if (result == maxDisplayModeCount) {
-									break;
-								}
-								fplDisplayMode *outMode = modes + result;
-								fplClearStruct(outMode);
-								outMode->width = res->modes[j].width;
-								outMode->height = res->modes[j].height;
-								outMode->colorBits = (uint32_t)colorBits;
-								unsigned int divisor = res->modes[j].hTotal * res->modes[j].vTotal;
-								if (divisor > 0) {
-									outMode->refreshRate = (uint32_t)((res->modes[j].dotClock + divisor / 2) / divisor);
-								}
-							}
-							++result;
+					const fpl__XRRModeInfo *modeInfo = fpl__X11FindRandRMode(res, match->modes[i]);
+					if (modeInfo == fpl_null) {
+						continue;
+					}
+					if (modes != fpl_null) {
+						if (result == maxDisplayModeCount) {
 							break;
 						}
+						fpl__X11FillDisplayModeFromRandR(modeInfo, colorBits, modes + result);
 					}
-					if (modes != fpl_null && result == maxDisplayModeCount) {
-						break;
-					}
+					++result;
 				}
 				xrr->XRRFreeOutputInfo(match);
 			}
@@ -40797,8 +41366,6 @@ fpl_platform_api size_t fplGetDisplayModes(const char *id, fplDisplayMode *modes
 	} else {
 		fplDisplayInfo info = fplZeroInit;
 		bool found = false;
-		size_t total = fplGetDisplays(&info, 1);
-		FPL__UNUSED(total);
 		if (backend == fpl__X11DisplayBackend_Xinerama) {
 			int count = 0;
 			fpl__XineramaScreenInfo *screens = subplatform->xinerama.XineramaQueryScreens(connection.display, &count);
@@ -40826,11 +41393,65 @@ fpl_platform_api size_t fplGetDisplayModes(const char *id, fplDisplayMode *modes
 				fplClearStruct(modes);
 				modes[0].width = info.virtualSize.width;
 				modes[0].height = info.virtualSize.height;
-				modes[0].colorBits = (uint32_t)x11Api->XDefaultDepth(connection.display, connection.screen);
+				modes[0].colorBits = colorBits;
 				modes[0].refreshRate = 0;
+				modes[0].refreshRateMillihertz = 0;
 			}
 			result = 1;
 		}
+	}
+	return(result);
+}
+
+fpl_platform_api bool fplGetCurrentDisplayMode(const char *id, fplDisplayMode *outMode) {
+	FPL__CheckArgumentNull(id, false);
+	FPL__CheckArgumentNull(outMode, false);
+	FPL__CheckPlatform(false);
+	fpl__PlatformAppState *appState = fpl__global__AppState;
+	const fpl__X11SubplatformState *subplatform = &appState->x11;
+	const fpl__X11Api *x11Api = &subplatform->api;
+	fpl__X11DisplayConnection connection = fplZeroInit;
+	if (!fpl__X11GetDisplayConnection(appState, &connection)) {
+		return(false);
+	}
+	fpl__X11DisplayBackend backend = fpl__X11ResolveDisplayBackend(subplatform, connection.display);
+	if (backend != fpl__X11DisplayBackend_RandR) {
+		// Xinerama and the root window know only one mode per display, it is the current one
+		size_t modeCount = fplGetDisplayModes(id, outMode, 1);
+		bool result = modeCount > 0;
+		return(result);
+	}
+	uint32_t colorBits = (uint32_t)x11Api->XDefaultDepth(connection.display, connection.screen);
+#if !defined(FPL_NO_X11_DRM)
+	fpl__DrmConnectorHandle drmHandle = fplZeroInit;
+	if (fpl__X11OpenDrmConnector(subplatform, &connection, id, &drmHandle)) {
+		bool hasDrmMode = fpl__DrmGetConnectorCurrentMode(&subplatform->drm, &drmHandle, colorBits, outMode);
+		fpl__DrmCloseConnector(&subplatform->drm, &drmHandle);
+		if (hasDrmMode) {
+			return(true);
+		}
+	}
+#endif
+	bool result = false;
+	const fpl__XrandRApi *xrr = &subplatform->xrandr;
+	fpl__XRRScreenResources *res = xrr->XRRGetScreenResourcesCurrent(connection.display, connection.root);
+	if (res != fpl_null) {
+		fpl__XRROutputInfo *outInfo = fpl__X11FindRandROutput(xrr, &connection, res, id);
+		if (outInfo != fpl_null) {
+			if (outInfo->crtc != 0) {
+				fpl__XRRCrtcInfo *crtc = xrr->XRRGetCrtcInfo(connection.display, res, outInfo->crtc);
+				if (crtc != fpl_null) {
+					const fpl__XRRModeInfo *modeInfo = fpl__X11FindRandRMode(res, crtc->mode);
+					if (modeInfo != fpl_null) {
+						fpl__X11FillDisplayModeFromRandR(modeInfo, colorBits, outMode);
+						result = true;
+					}
+					xrr->XRRFreeCrtcInfo(crtc);
+				}
+			}
+			xrr->XRRFreeOutputInfo(outInfo);
+		}
+		xrr->XRRFreeScreenResources(res);
 	}
 	return(result);
 }
