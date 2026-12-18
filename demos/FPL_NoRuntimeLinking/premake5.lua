@@ -31,7 +31,7 @@ endif
 
 	filter "system:windows"
 		libdirs { "../dependencies/vulkan/lib/%{cfg.platform}/" }
-		links { "opengl32", "dsound", "xinput", "vulkan-1", "ws2_32", "iphlpapi" }
+		links { "opengl32", "dsound", "xinput", "vulkan-1", "ws2_32", "iphlpapi", "ole32" }
 		
 	filter "system:bsd or system:linux"
 		local openGLLibPath = os.findlib("GL")

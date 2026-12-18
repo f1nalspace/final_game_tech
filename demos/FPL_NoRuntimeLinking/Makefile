@@ -106,7 +106,7 @@ OBJDIR = ../immediates/FPL_NoRuntimeLinking/WinX86_Debug
 DEFINES += -DDEBUG
 ALL_CFLAGS += $(CFLAGS) $(ALL_CPPFLAGS) -m32 -O0 -g
 ALL_CXXFLAGS += $(CXXFLAGS) $(ALL_CPPFLAGS) -m32 -O0 -g -std=c++11
-LIBS += -lopengl32 -ldsound -lxinput -lvulkan-1 -lws2_32 -liphlpapi
+LIBS += -lopengl32 -ldsound -lxinput -lvulkan-1 -lws2_32 -liphlpapi -lole32
 ALL_LDFLAGS += $(LDFLAGS) -L../dependencies/vulkan/lib/WinX86 -L/usr/lib32 -m32 -mwindows
 
 else ifeq ($(config),debug_winx64)
@@ -116,7 +116,7 @@ OBJDIR = ../immediates/FPL_NoRuntimeLinking/WinX64_Debug
 DEFINES += -DDEBUG
 ALL_CFLAGS += $(CFLAGS) $(ALL_CPPFLAGS) -m64 -O0 -g
 ALL_CXXFLAGS += $(CXXFLAGS) $(ALL_CPPFLAGS) -m64 -O0 -g -std=c++11
-LIBS += -lopengl32 -ldsound -lxinput -lvulkan-1 -lws2_32 -liphlpapi
+LIBS += -lopengl32 -ldsound -lxinput -lvulkan-1 -lws2_32 -liphlpapi -lole32
 ALL_LDFLAGS += $(LDFLAGS) -L../dependencies/vulkan/lib/WinX64 -L/usr/lib64 -m64 -mwindows
 
 else ifeq ($(config),debug_linuxx86)
@@ -206,7 +206,7 @@ OBJDIR = ../immediates/FPL_NoRuntimeLinking/WinX86_Release
 DEFINES += -DNDEBUG
 ALL_CFLAGS += $(CFLAGS) $(ALL_CPPFLAGS) -m32 -O2
 ALL_CXXFLAGS += $(CXXFLAGS) $(ALL_CPPFLAGS) -m32 -O2 -std=c++11
-LIBS += -lopengl32 -ldsound -lxinput -lvulkan-1 -lws2_32 -liphlpapi
+LIBS += -lopengl32 -ldsound -lxinput -lvulkan-1 -lws2_32 -liphlpapi -lole32
 ALL_LDFLAGS += $(LDFLAGS) -L../dependencies/vulkan/lib/WinX86 -L/usr/lib32 -m32 -mwindows -s
 
 else ifeq ($(config),release_winx64)
@@ -216,7 +216,7 @@ OBJDIR = ../immediates/FPL_NoRuntimeLinking/WinX64_Release
 DEFINES += -DNDEBUG
 ALL_CFLAGS += $(CFLAGS) $(ALL_CPPFLAGS) -m64 -O2
 ALL_CXXFLAGS += $(CXXFLAGS) $(ALL_CPPFLAGS) -m64 -O2 -std=c++11
-LIBS += -lopengl32 -ldsound -lxinput -lvulkan-1 -lws2_32 -liphlpapi
+LIBS += -lopengl32 -ldsound -lxinput -lvulkan-1 -lws2_32 -liphlpapi -lole32
 ALL_LDFLAGS += $(LDFLAGS) -L../dependencies/vulkan/lib/WinX64 -L/usr/lib64 -m64 -mwindows -s
 
 else ifeq ($(config),release_linuxx86)
