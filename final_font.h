@@ -20,6 +20,7 @@ for rendering text in custom rendering engines.
 - Font fallback: a code point the first font lacks is taken from the next page that has it,
   further fonts are scaled to the em size of the first font, so mixed scripts match in size
 - Any number of alpha bitmaps per atlas, glyphs flow into the next bitmap when one is full
+- Finished bitmaps shrink to the smallest power of two height their glyphs need
 - Kerning per font, also across pages of the same font
 - Multiple lines, Y-down or cartesian coordinates
 
@@ -77,7 +78,7 @@ fntAddCodePoints(context, &atlas, japaneseFontIndex, 0x3040, 0x30FF, fntCodePoin
 fntReleaseFontContext(context);
 @endcode
 
-- Upload atlas.bitmaps[0..bitmapCount-1] as one-channel textures.
+- Upload atlas.bitmaps[0..bitmapCount-1] as one-channel textures, the last one is mostly less high (a power of two).
 
 - Compute quads for UTF-8 text and render them, each quad names its bitmap.
 
@@ -141,6 +142,7 @@ SOFTWARE.
 	\tableofcontents
 
 	# v0.5.1 alpha:
+	- New: Finished bitmaps shrink to the smallest power of two height their glyphs need
 	- Changed: Kerning pairs are read straight out of the GPOS and kern tables
 
 	# v0.5.0 alpha:
@@ -175,7 +177,6 @@ SOFTWARE.
 	\tableofcontents
 
 	- Custom allocator support
-	- Shrink the last bitmap to its used height
 */
 
 
@@ -296,7 +297,7 @@ extern "C" {
 		fntBitmapFormat format;
 		//! The width in pixels
 		uint16_t width;
-		//! The height in pixels
+		//! The height in pixels, a finished bitmap is cut down to the smallest power of two its glyphs need
 		uint16_t height;
 	} fntBitmap;
 
@@ -504,6 +505,7 @@ extern "C" {
 	typedef struct fntFontContext fntFontContext;
 	fnt_api fntFontContext *fntCreateFontContext(const uint32_t bitmapSize);
 	fnt_api void fntSetFontContextOversampling(fntFontContext *context, const uint32_t horizontal, const uint32_t vertical);
+	//! Finishes the open bitmap, its height shrinks to the smallest power of two its glyphs need. Release the context before the bitmaps are uploaded and before the atlas is freed.
 	fnt_api void fntReleaseFontContext(fntFontContext *context);
 
 	fnt_api bool fntInitFontAtlas(fntFontAtlas *atlas);
@@ -1319,11 +1321,13 @@ extern "C" {
 		//! The pack context of the open bitmap
 		stbtt_pack_context packContext;
 		//! The atlas the open bitmap belongs to
-		const fntFontAtlas *atlas;
+		fntFontAtlas *atlas;
 		//! The width and height of every bitmap
 		uint32_t bitmapSize;
 		//! The index of the open bitmap or FNT__INVALID_INDEX
 		uint32_t bitmapIndex;
+		//! The bottom of the lowest glyph rect in the open bitmap
+		uint32_t bitmapUsedHeight;
 		//! The horizontal oversampling
 		uint32_t oversampleX;
 		//! The vertical oversampling
@@ -1348,10 +1352,52 @@ extern "C" {
 		return(result);
 	}
 
+	// The smallest power of two from the minimum bitmap size on that holds the used height and the padding below it, at most the current height
+	static uint32_t fnt__GetShrunkBitmapHeight(const uint32_t usedHeight, const uint32_t height) {
+		uint32_t requiredHeight = usedHeight + FNT__BITMAP_PADDING;
+		uint32_t result = FNT__MIN_BITMAP_SIZE;
+		while (result < requiredHeight && result < height) {
+			result *= 2;
+		}
+		result = FNT__MIN(result, height);
+		return(result);
+	}
+
+	// Cuts the rows below the glyphs off a finished bitmap and moves the V coordinates of its glyphs to the new height
+	static void fnt__ShrinkBitmap(fntFontAtlas *atlas, const uint32_t bitmapIndex, const uint32_t usedHeight) {
+		fntBitmap *bitmap = atlas->bitmaps + bitmapIndex;
+		uint32_t newHeight = fnt__GetShrunkBitmapHeight(usedHeight, bitmap->height);
+		if (newHeight >= bitmap->height) {
+			return;
+		}
+
+		// The rows are contiguous, the kept rows stay where they are. Without a smaller block the larger one stays.
+		size_t pixelCount = (size_t)bitmap->width * (size_t)newHeight;
+		uint8_t *shrunkPixels = (uint8_t *)FNT_REALLOC((void *)bitmap->pixels, pixelCount);
+		if (shrunkPixels != NULL) {
+			bitmap->pixels = shrunkPixels;
+		}
+		bitmap->height = (uint16_t)newHeight;
+
+		const float texelV = 1.0f / (float)newHeight;
+		for (uint32_t glyphIndex = 0; glyphIndex < atlas->glyphCount; ++glyphIndex) {
+			fntFontGlyph *glyph = atlas->glyphs + glyphIndex;
+			if (glyph->bitmapIndex != bitmapIndex || (glyph->flags & fntGlyphFlags_Empty)) {
+				continue;
+			}
+			uint32_t rectTop = glyph->bitmapRect.y;
+			uint32_t rectBottom = rectTop + glyph->bitmapRect.height;
+			glyph->uvMin.v = (float)rectTop * texelV;
+			glyph->uvMax.v = (float)rectBottom * texelV;
+		}
+	}
+
 	static void fnt__EndBitmap(fntFontContext *context) {
 		if (context->bitmapIndex != FNT__INVALID_INDEX) {
 			stbtt_PackEnd(&context->packContext);
+			fnt__ShrinkBitmap(context->atlas, context->bitmapIndex, context->bitmapUsedHeight);
 			context->bitmapIndex = FNT__INVALID_INDEX;
+			context->bitmapUsedHeight = 0;
 			context->bitmapHasGlyphs = false;
 			context->atlas = NULL;
 		}
@@ -1413,6 +1459,7 @@ extern "C" {
 		atlas->bitmapCount = newCount;
 
 		context->bitmapIndex = index;
+		context->bitmapUsedHeight = 0;
 		context->bitmapHasGlyphs = false;
 		context->atlas = atlas;
 		return(true);
@@ -1559,6 +1606,8 @@ extern "C" {
 				const stbrp_rect *rect = rects + index;
 				fnt__PackItem item = items[remainingStart + rect->id];
 				if (rect->was_packed) {
+					uint32_t rectBottom = (uint32_t)rect->y + (uint32_t)rect->h;
+					context->bitmapUsedHeight = FNT__MAX(context->bitmapUsedHeight, rectBottom);
 					item.rect = *rect;
 					scratch[packedCount++] = item;
 				} else {
