@@ -46975,7 +46975,8 @@ fpl_internal FPL_AUDIO_BACKEND_GET_AUDIO_DEVICES_FUNC(fpl__AudioBackendDirectSou
 	infos.capacityOverflow = 0;
 	infos.deviceInfoSize = deviceInfoSize;
 	dsoundApi->DirectSoundEnumerateW(fpl__GetDeviceCallbackDirectSound, &infos);
-	result = infos.foundDeviceCount;
+	// With an array the result is the number of written devices, without one the number of all devices
+	result = infos.foundDeviceCount - infos.capacityOverflow;
 	if (infos.capacityOverflow > 0) {
 		FPL__WARNING(FPL__MODULE_AUDIO_DIRECTSOUND, "Capacity of '%lu' for audio device infos has been reached. '%lu' audio devices are not included in the result", maxDeviceCount, infos.capacityOverflow);
 	}
@@ -49805,6 +49806,8 @@ fpl_internal FPL_AUDIO_BACKEND_GET_AUDIO_DEVICES_FUNC(fpl__AudioBackendAlsaGetAu
 	if (capacityOverflow > 0) {
 		FPL__ERROR(FPL__MODULE_AUDIO_ALSA, "Capacity of '%lu' for audio device infos has been reached. '%lu' audio devices are not included in the result", maxDeviceCount, capacityOverflow);
 	}
+	// With an array the result is the number of written devices, without one the number of all devices
+	result -= capacityOverflow;
 	return(result);
 }
 
@@ -51328,7 +51331,9 @@ fpl_internal FPL_AUDIO_BACKEND_GET_AUDIO_DEVICES_FUNC(fpl__AudioBackendPulseAudi
 		FPL__ERROR(FPL__MODULE_AUDIO_PULSEAUDIO, "Capacity of '%lu' for audio device infos has been reached. '%lu' audio devices are not included in the result", maxDeviceCount, overflowCount);
 	}
 
-	return(resultCount);
+	// With an array the result is the number of written devices, without one the number of all devices
+	uint32_t result = resultCount - overflowCount;
+	return(result);
 }
 
 fpl_internal FPL_AUDIO_BACKEND_GET_AUDIO_DEVICE_INFO_FUNC(fpl__AudioBackendPulseAudioGetAudioDeviceInfo) {
@@ -52916,7 +52921,9 @@ fpl_internal FPL_AUDIO_BACKEND_GET_AUDIO_DEVICES_FUNC(fpl__AudioBackendPipeWireG
 		FPL__ERROR(FPL__MODULE_AUDIO_PIPEWIRE, "Capacity of '%u' for audio device infos has been reached. '%u' audio devices are not included in the result", maxDeviceCount, enumState.overflowCount);
 	}
 
-	return enumState.resultCount;
+	// With an array the result is the number of written devices, without one the number of all devices
+	uint32_t result = enumState.resultCount - enumState.overflowCount;
+	return(result);
 }
 
 fpl_internal FPL_AUDIO_BACKEND_GET_AUDIO_DEVICE_INFO_FUNC(fpl__AudioBackendPipeWireGetAudioDeviceInfo) {
@@ -55087,10 +55094,8 @@ fpl_common_api uint32_t fplGetAudioDevices(const uint32_t maxDeviceCount, const 
 	uint32_t stride = fplMax(sizeof(fplAudioDeviceInfo), deviceInfoSize);
 	fplAssert(audioState->common.funcTable.getAudioDevices != fpl_null);
 	uint32_t result = audioState->common.funcTable.getAudioDevices(context, backend, maxDeviceCount, stride, outDevices);
-	// Some backends return the number of all devices, more than the array holds
-	if (outDevices != fpl_null && result > maxDeviceCount) {
-		result = maxDeviceCount;
-	}
+	// Every backend returns the number of written devices for an array, never more than it holds
+	fplAssert(outDevices == fpl_null || result <= maxDeviceCount);
 	return(result);
 }
 
