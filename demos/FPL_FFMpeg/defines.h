@@ -29,4 +29,4 @@
 #define USE_FFMPEG_SOFTWARE_CONVERSION 0 // Convert video frames using sws_scale or using our own implementation, which is limited to type AV_PIX_FMT_YUV420P
 
 // Test Video
-#define TEST_VIDEO_URL "https://libfpl.org/testvideos/Amaze-Dolby-thedigitaltheater.mp4"
+#define TEST_VIDEO_URL "https://test-videos.co.uk/vids/bigbuckbunny/mp4/h264/720/Big_Buck_Bunny_720_10s_1MB.mp4"
