@@ -73,6 +73,24 @@ ifeq ($(filter config=%,$(MAKEOVERRIDES)),)
     override config := $(AUTO_BUILDCFG)_$(AUTO_OS)$(AUTO_ARCH)
 endif
 
+# libdrm for the display modes under XWayland, only with X11 and libdrm for the target architecture
+ifneq (,$(findstring linux,$(config))$(findstring unix,$(config)))
+    ifneq (,$(findstring x86,$(config)))
+        DRM_PROBE_FLAGS := -m32
+    else ifneq (,$(findstring x64,$(config)))
+        DRM_PROBE_FLAGS := -m64
+    endif
+    DRM_X11_LIBRARY := $(shell $(CXX) $(DRM_PROBE_FLAGS) -print-file-name=libX11.so)
+    DRM_LIBRARY := $(shell $(CXX) $(DRM_PROBE_FLAGS) -print-file-name=libdrm.so)
+    ifeq ($(DRM_X11_LIBRARY),libX11.so)
+        DEFINES += -DFPL_NO_X11_DRM
+    else ifeq ($(DRM_LIBRARY),libdrm.so)
+        DEFINES += -DFPL_NO_X11_DRM
+    else
+        LIBS += -ldrm
+    endif
+endif
+
 
 define PREBUILDCMDS
 endef
