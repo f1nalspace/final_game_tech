@@ -21,7 +21,7 @@ Core library is the Final Platform Layer (FPL) library that contains various dem
 | [final_tiletrace.hpp](final_tiletrace.hpp)       | Single file tilemap contour tracing library | Independent      | C++/11   | 1.02           | Obsolete | 34 KB   |
 | [final_ui.h](final_ui.h)                         | Single file immediate mode user interface   | Independent      | C99      | 0.9.8-beta     | Beta     | 642 KB  |
 | [final_ui_texteditor.h](final_ui_texteditor.h)   | Single file code and text editor widget for final_ui.h | Independent      | C99      | 1.0.0          | Finished | 460 KB  |
-| [final_font.h](final_font.h)                     | Single file font atlas and text layouter    | Independent      | C99      | 0.5.0-alpha    | Alpha    | 80 KB   |
+| [final_font.h](final_font.h)                     | Single file font atlas and text layouter    | Independent      | C99      | 0.5.1-alpha    | Alpha    | 109 KB  |
 
 * All libraries written in C99/C17 are fully C++ compatible.
 * Few libraries are still in beta/alpha, even though they are finished.
