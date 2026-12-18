@@ -333,6 +333,13 @@ SOFTWARE.
 	- Fixed: [PipeWire] The target device was ignored, the stream always played on the default device
 	- Fixed: The memory of the audio backend did not include its fplAudioBackend header, the backend wrote past the platform memory (a crash in fplPlatformInit on 32-bit Windows)
 	- Fixed: [ALSA] snd_pcm_uframes_t and snd_pcm_sframes_t were 8 bytes instead of 4 on 32-bit platforms
+	- Fixed: [ALSA, OSS] fplPlayAudio() failed after fplStopAudio()
+	- Fixed: [PipeWire, PulseAudio] fplPlayAudio() returned DeviceBusy after fplStopAudio()
+	- Fixed: fplStopAudio() could return before the audio thread had stopped
+	- Fixed: [PulseAudio] fplGetAudioDeviceInfo() hung forever on an unknown device
+	- Fixed: fplGetAudioDeviceInfo() returned true for an unknown device
+	- Fixed: fplGetAudioDevices() returned more devices than the array holds
+	- Fixed: [ALSA] Crash for an audio format without an ALSA equivalent (S64)
 	- Fixed: [ALSA] An unrecovered error counted as a full period on 32-bit platforms
 
 	#### Console
@@ -12189,8 +12196,8 @@ fpl_common_api bool fplSetAudioClientReadCallback(fpl_audio_client_read_callback
 * @brief Retrieves all playback audio devices.
 * @param[in] maxDeviceCount The total number of devices available in the devices array.
 * @param[in] deviceInfoSize The size of an audio device info.
-* @param[out] outDevices The output array of audio device info structures @ref fplAudioDeviceInfo.
-* @return Returns the number of devices found.
+* @param[out] outDevices The output array of audio device info structures @ref fplAudioDeviceInfo or @ref fpl_null to query the number of devices only.
+* @return Returns the number of devices written to the array, at most maxDeviceCount, or the number of all devices when outDevices is @ref fpl_null.
 */
 fpl_common_api uint32_t fplGetAudioDevices(const uint32_t maxDeviceCount, const uint32_t deviceInfoSize, fplAudioDeviceInfo *outDevices);
 
@@ -49163,6 +49170,9 @@ fpl_internal FPL_AUDIO_BACKEND_START_DEVICE_FUNC(fpl__AudioBackendAlsaStartDevic
 
 	const fpl__AlsaAudioApi *alsaApi = &impl->api;
 
+	// A previous stop left the flag set, the initial frames below would be refused
+	impl->breakMainLoop = false;
+
 	// Prepare the device
 	if (alsaApi->snd_pcm_prepare(impl->pcmDevice) < 0) {
 		FPL__ERROR(FPL__MODULE_AUDIO_ALSA, "Failed to prepare PCM device '%p'!", impl->pcmDevice);
@@ -49225,7 +49235,6 @@ fpl_internal FPL_AUDIO_BACKEND_MAIN_LOOP_FUNC(fpl__AudioBackendAlsaMainLoop) {
 	fpl__AlsaAudioBackend *impl = FPL_GET_AUDIO_BACKEND_IMPL(backend, fpl__AlsaAudioBackend);
 	fplAssert(impl != fpl_null);
 
-	impl->breakMainLoop = false;
 	while (!impl->breakMainLoop && fpl__GetAudioFramesFromClientAlsa(context, backend)) {
 	}
 }
@@ -49522,7 +49531,8 @@ fpl_internal FPL_AUDIO_BACKEND_INITIALIZE_DEVICE_FUNC(fpl__AudioBackendAlsaIniti
 
 	snd_pcm_format_t foundFormat;
 	snd_pcm_format_t preferredFormat = fpl__MapAudioFormatToAlsaFormat(targetFormat->type);
-	if (!alsaApi->snd_pcm_format_mask_test(formatMask, preferredFormat)) {
+	// SND_PCM_FORMAT_UNKNOWN must not reach snd_pcm_format_mask_test, it crashes there
+	if (preferredFormat == SND_PCM_FORMAT_UNKNOWN || !alsaApi->snd_pcm_format_mask_test(formatMask, preferredFormat)) {
 		// The required format is not supported. Try a list of default formats.
 		bool isBigEndian = fplIsBigEndian();
 		snd_pcm_format_t defaultFormats[] = {
@@ -50277,6 +50287,8 @@ fpl_internal FPL_AUDIO_BACKEND_START_DEVICE_FUNC(fpl__AudioBackendOssStartDevice
 		FPL__ERROR(FPL__MODULE_AUDIO_OSS, "OSS device is not open");
 		return fplAudioResultType_Failed;
 	}
+	// A previous stop left the flag set, the initial frames below would be refused
+	impl->breakMainLoop = false;
 	if (!fpl__GetAudioFramesFromClientOss(context, backend)) {
 		FPL__ERROR(FPL__MODULE_AUDIO_OSS, "Failed to prime OSS audio device with initial frames");
 		return fplAudioResultType_Failed;
@@ -50306,7 +50318,6 @@ fpl_internal FPL_AUDIO_BACKEND_STOP_DEVICE_FUNC(fpl__AudioBackendOssStopDevice) 
 fpl_internal FPL_AUDIO_BACKEND_MAIN_LOOP_FUNC(fpl__AudioBackendOssMainLoop) {
 	fpl__OssAudioBackend *impl = FPL_GET_AUDIO_BACKEND_IMPL(backend, fpl__OssAudioBackend);
 	fplAssert(impl != fpl_null);
-	impl->breakMainLoop = false;
 	while (!impl->breakMainLoop && fpl__GetAudioFramesFromClientOss(context, backend)) {
 	}
 }
@@ -51199,7 +51210,7 @@ fpl_internal void fpl__PulseAudioStreamWriteCallback(pa_stream *stream, size_t r
 	}
 }
 
-// Sink-info-list callback. Fires once per sink, then once more with eol > 0 as terminator.
+// Sink-info-list callback. Fires once per sink, then once more with eol > 0 as terminator, or only once with eol < 0 on an error (e.g. an unknown sink index).
 // Fills the iteration context in the backend with one fplAudioDeviceInfo record per sink.
 fpl_internal void fpl__PulseAudioSinkInfoListCallback(pa_context *context, const pa_sink_info *info, int eol, void *userData) {
 	FPL__UNUSED(context);
@@ -51208,7 +51219,7 @@ fpl_internal void fpl__PulseAudioSinkInfoListCallback(pa_context *context, const
 	fplAssert(pulseAudioBackend != fpl_null);
 	const fpl__PulseAudioApi *pulseAudioApi = &pulseAudioBackend->api;
 	fpl__PulseDeviceIterationContext *iter = &pulseAudioBackend->iterContext;
-	if (eol > 0) {
+	if (eol != 0) {
 		iter->isDone = 1;
 		pulseAudioApi->pa_threaded_mainloop_signal(pulseAudioBackend->mainloop, 0);
 		return;
@@ -53497,6 +53508,12 @@ fpl_internal void fpl__SetAudioEvent(fpl__AudioEvent *ev) {
 	fplMutexUnlock(&ev->mutex);
 }
 
+fpl_internal void fpl__ResetAudioEvent(fpl__AudioEvent *ev) {
+	fplMutexLock(&ev->mutex);
+	ev->signaled = 0;
+	fplMutexUnlock(&ev->mutex);
+}
+
 typedef struct fpl__AudioState {
 	fpl__CommonAudioState common;
 
@@ -53642,14 +53659,12 @@ fpl_internal void fpl__AudioWorkerThread(const fplThreadHandle *thread, void *da
 	wapi->ole.CoInitializeEx(fpl_null, 0);
 #endif
 
+	// The device starts in the stopped state, let the other threads know.
+	fpl__StopAudioDevice(audioState);
+	fpl__AudioSetDeviceState(context, fpl__AudioDeviceState_Stopped);
+	fpl__SetAudioEvent(&audioState->stopEvent);
+
 	for (;;) {
-		// Stop the device at the start of the iteration always
-		fpl__StopAudioDevice(audioState);
-
-		// Let the other threads know that the device has been stopped.
-		fpl__AudioSetDeviceState(context, fpl__AudioDeviceState_Stopped);
-		fpl__SetAudioEvent(&audioState->stopEvent);
-
 		// We wait until the audio device gets wake up
 		fpl__WaitForAudioEvent(&audioState->wakeupEvent);
 
@@ -53667,6 +53682,9 @@ fpl_internal void fpl__AudioWorkerThread(const fplThreadHandle *thread, void *da
 		// Start audio device
 		audioState->workResult = fpl__StartAudioDevice(audioState);
 		if (audioState->workResult != fplAudioResultType_Success) {
+			// The device is stopped before the waiting client returns, so it can start again right away
+			fpl__StopAudioDevice(audioState);
+			fpl__AudioSetDeviceState(context, fpl__AudioDeviceState_Stopped);
 			fpl__SetAudioEvent(&audioState->startEvent);
 			continue;
 		}
@@ -53677,6 +53695,11 @@ fpl_internal void fpl__AudioWorkerThread(const fplThreadHandle *thread, void *da
 
 		// Enter audio device main loop
 		fpl__RunAudioDeviceMainLoop(audioState);
+
+		// The main loop has ended, by fplStopAudio() or by itself (e.g. a lost device), so stop the device and let the other threads know.
+		fpl__StopAudioDevice(audioState);
+		fpl__AudioSetDeviceState(context, fpl__AudioDeviceState_Stopped);
+		fpl__SetAudioEvent(&audioState->stopEvent);
 	}
 
 	// Signal to stop any audio threads, in case there are some waiting
@@ -54805,11 +54828,24 @@ fpl_common_api fplAudioResultType fplStopAudio(void) {
 			return fplAudioResultType_DeviceBusy;
 		}
 
-		fpl__AudioSetDeviceState(context, fpl__AudioDeviceState_Stopping);
+		// The worker signals the stop event every time its main loop ends, also when it ends on its own (e.g. a lost device) and nobody waits, so a stale signal is dropped first
+		fpl__ResetAudioEvent(&audioState->stopEvent);
+
+		// The worker may stop the device on its own in the meantime, then there is nothing left to stop
+		if (!fplAtomicIsCompareAndSwapU32((volatile uint32_t *)&context->state, (uint32_t)fpl__AudioDeviceState_Started, (uint32_t)fpl__AudioDeviceState_Stopping)) {
+			fplMutexUnlock(&audioState->lock);
+			return fplAudioResultType_DeviceAlreadyStopped;
+		}
 
 		if (audioState->isAsyncBackend) {
 			// Asynchronous backends (Has their own thread)
-			fpl__StopAudioDevice(audioState);
+			if (fpl__StopAudioDevice(audioState)) {
+				fpl__AudioSetDeviceState(context, fpl__AudioDeviceState_Stopped);
+				result = fplAudioResultType_Success;
+			} else {
+				fpl__AudioSetDeviceState(context, fpl__AudioDeviceState_Started);
+				result = fplAudioResultType_Failed;
+			}
 		} else {
 			// Synchronous backends
 
@@ -54819,8 +54855,8 @@ fpl_common_api fplAudioResultType fplStopAudio(void) {
 			// We need to wait for the worker thread to become available for work before returning.
 			// @NOTE(final): The audio worker thread will be the one who puts the device into the stopped state.
 			fpl__WaitForAudioEvent(&audioState->stopEvent);
+			result = fplAudioResultType_Success;
 		}
-		result = fplAudioResultType_Success;
 	}
 	fplMutexUnlock(&audioState->lock);
 
@@ -54870,7 +54906,8 @@ fpl_common_api fplAudioResultType fplPlayAudio(void) {
 		if (audioState->isAsyncBackend) {
 			// Asynchronous backends (Has their own thread)
 			result = fpl__StartAudioDevice(audioState);
-			fpl__AudioSetDeviceState(context, fpl__AudioDeviceState_Started);
+			fpl__AudioDeviceState newState = (result == fplAudioResultType_Success) ? fpl__AudioDeviceState_Started : fpl__AudioDeviceState_Stopped;
+			fpl__AudioSetDeviceState(context, newState);
 		} else {
 			// Synchronous backends
 			fpl__SetAudioEvent(&audioState->wakeupEvent);
@@ -55050,6 +55087,10 @@ fpl_common_api uint32_t fplGetAudioDevices(const uint32_t maxDeviceCount, const 
 	uint32_t stride = fplMax(sizeof(fplAudioDeviceInfo), deviceInfoSize);
 	fplAssert(audioState->common.funcTable.getAudioDevices != fpl_null);
 	uint32_t result = audioState->common.funcTable.getAudioDevices(context, backend, maxDeviceCount, stride, outDevices);
+	// Some backends return the number of all devices, more than the array holds
+	if (outDevices != fpl_null && result > maxDeviceCount) {
+		result = maxDeviceCount;
+	}
 	return(result);
 }
 
@@ -55068,7 +55109,8 @@ fpl_common_api bool fplGetAudioDeviceInfo(const fplAudioDeviceID *deviceId, fplA
 		return 0;
 	}
 	fplAssert(audioState->common.funcTable.getAudioDeviceInfo != fpl_null);
-	bool result = audioState->common.funcTable.getAudioDeviceInfo(context, backend, deviceId, outDeviceInfo);
+	fplAudioResultType infoResult = audioState->common.funcTable.getAudioDeviceInfo(context, backend, deviceId, outDeviceInfo);
+	bool result = (infoResult == fplAudioResultType_Success);
 	return(result);
 }
 #endif // FPL__ENABLE_AUDIO
