@@ -333,6 +333,7 @@ SOFTWARE.
 	- Fixed: The memory of the audio backend did not include its fplAudioBackend header, the backend wrote past the platform memory (a crash in fplPlatformInit on 32-bit Windows)
 	- Fixed: [ALSA] snd_pcm_uframes_t and snd_pcm_sframes_t were 8 bytes instead of 4 on 32-bit platforms
 	- Fixed: [ALSA, OSS] fplPlayAudio() failed after fplStopAudio()
+	- Fixed: [PipeWire, PulseAudio] fplPlayAudio() returned DeviceBusy after fplStopAudio()
 	- Fixed: [ALSA] An unrecovered error counted as a full period on 32-bit platforms
 
 	#### Console
@@ -54792,7 +54793,13 @@ fpl_common_api fplAudioResultType fplStopAudio(void) {
 
 		if (audioState->isAsyncBackend) {
 			// Asynchronous backends (Has their own thread)
-			fpl__StopAudioDevice(audioState);
+			if (fpl__StopAudioDevice(audioState)) {
+				fpl__AudioSetDeviceState(context, fpl__AudioDeviceState_Stopped);
+				result = fplAudioResultType_Success;
+			} else {
+				fpl__AudioSetDeviceState(context, fpl__AudioDeviceState_Started);
+				result = fplAudioResultType_Failed;
+			}
 		} else {
 			// Synchronous backends
 
@@ -54802,8 +54809,8 @@ fpl_common_api fplAudioResultType fplStopAudio(void) {
 			// We need to wait for the worker thread to become available for work before returning.
 			// @NOTE(final): The audio worker thread will be the one who puts the device into the stopped state.
 			fpl__WaitForAudioEvent(&audioState->stopEvent);
+			result = fplAudioResultType_Success;
 		}
-		result = fplAudioResultType_Success;
 	}
 	fplMutexUnlock(&audioState->lock);
 
@@ -54853,7 +54860,8 @@ fpl_common_api fplAudioResultType fplPlayAudio(void) {
 		if (audioState->isAsyncBackend) {
 			// Asynchronous backends (Has their own thread)
 			result = fpl__StartAudioDevice(audioState);
-			fpl__AudioSetDeviceState(context, fpl__AudioDeviceState_Started);
+			fpl__AudioDeviceState newState = (result == fplAudioResultType_Success) ? fpl__AudioDeviceState_Started : fpl__AudioDeviceState_Stopped;
+			fpl__AudioSetDeviceState(context, newState);
 		} else {
 			// Synchronous backends
 			fpl__SetAudioEvent(&audioState->wakeupEvent);
