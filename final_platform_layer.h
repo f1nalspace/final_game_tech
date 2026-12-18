@@ -426,6 +426,7 @@ SOFTWARE.
 	- New: Added function fplGetCurrentDisplayMode()
 	- New: [Win32] Exact refresh rate of the current display mode from QueryDisplayConfig()
 	- Fixed: [Win32] fplGetDisplayModes() did not set the DEVMODE size
+	- Fixed: [Win32] fplSetWindowResizeable() did not update the window frame
 
 	#### Video
 	- New: Added field contextFlags to fplOpenGLSettings for debug and no error contexts (fplOpenGLContextFlags)
@@ -28349,6 +28350,8 @@ fpl_internal bool fpl__Win32Window_SetSize(fplWindowHandle *window, const uint32
 }
 
 fpl_internal bool fpl__Win32Window_SetResizable(fplWindowHandle *window, const bool value) {
+	fpl__PlatformAppState *appState = fpl__global__AppState;
+	const fpl__Win32Api *wapi = &appState->win32.winApi;
 	fplWindowSettings *windowSettings = window->settings;
 	const fpl__Win32WindowState *windowState = &window->state->win32;
 	bool result = false;
@@ -28361,6 +28364,8 @@ fpl_internal bool fpl__Win32Window_SetResizable(fplWindowHandle *window, const b
 			style &= ~(WS_MAXIMIZEBOX | WS_THICKFRAME);
 		}
 		fpl__win32_SetWindowLong(windowState->windowHandle, GWL_STYLE, style);
+		// A changed frame style only takes effect with SWP_FRAMECHANGED
+		wapi->user.SetWindowPos(windowState->windowHandle, fpl_null, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
 		windowSettings->isResizable = value;
 		result = true;
 	}
