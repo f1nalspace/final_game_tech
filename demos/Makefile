@@ -45,6 +45,7 @@ ifeq ($(config),debug_winx86)
   FPL_Raytracer_config = debug_winx86
   FPL_Emulator_config = debug_winx86
   FPL_Console_config = debug_winx86
+  FPL_Process_config = debug_winx86
   FPL_AudioPlayer_config = debug_winx86
   FPL_SimpleAudio_config = debug_winx86
   FPL_WaveAudio_config = debug_winx86
@@ -82,6 +83,7 @@ else ifeq ($(config),debug_winx64)
   FPL_Raytracer_config = debug_winx64
   FPL_Emulator_config = debug_winx64
   FPL_Console_config = debug_winx64
+  FPL_Process_config = debug_winx64
   FPL_AudioPlayer_config = debug_winx64
   FPL_SimpleAudio_config = debug_winx64
   FPL_WaveAudio_config = debug_winx64
@@ -119,6 +121,7 @@ else ifeq ($(config),debug_linuxx86)
   FPL_Raytracer_config = debug_linuxx86
   FPL_Emulator_config = debug_linuxx86
   FPL_Console_config = debug_linuxx86
+  FPL_Process_config = debug_linuxx86
   FPL_AudioPlayer_config = debug_linuxx86
   FPL_SimpleAudio_config = debug_linuxx86
   FPL_WaveAudio_config = debug_linuxx86
@@ -156,6 +159,7 @@ else ifeq ($(config),debug_linuxx64)
   FPL_Raytracer_config = debug_linuxx64
   FPL_Emulator_config = debug_linuxx64
   FPL_Console_config = debug_linuxx64
+  FPL_Process_config = debug_linuxx64
   FPL_AudioPlayer_config = debug_linuxx64
   FPL_SimpleAudio_config = debug_linuxx64
   FPL_WaveAudio_config = debug_linuxx64
@@ -193,6 +197,7 @@ else ifeq ($(config),debug_linuxarm32)
   FPL_Raytracer_config = debug_linuxarm32
   FPL_Emulator_config = debug_linuxarm32
   FPL_Console_config = debug_linuxarm32
+  FPL_Process_config = debug_linuxarm32
   FPL_AudioPlayer_config = debug_linuxarm32
   FPL_SimpleAudio_config = debug_linuxarm32
   FPL_WaveAudio_config = debug_linuxarm32
@@ -230,6 +235,7 @@ else ifeq ($(config),debug_linuxarm64)
   FPL_Raytracer_config = debug_linuxarm64
   FPL_Emulator_config = debug_linuxarm64
   FPL_Console_config = debug_linuxarm64
+  FPL_Process_config = debug_linuxarm64
   FPL_AudioPlayer_config = debug_linuxarm64
   FPL_SimpleAudio_config = debug_linuxarm64
   FPL_WaveAudio_config = debug_linuxarm64
@@ -267,6 +273,7 @@ else ifeq ($(config),debug_unixx86)
   FPL_Raytracer_config = debug_unixx86
   FPL_Emulator_config = debug_unixx86
   FPL_Console_config = debug_unixx86
+  FPL_Process_config = debug_unixx86
   FPL_AudioPlayer_config = debug_unixx86
   FPL_SimpleAudio_config = debug_unixx86
   FPL_WaveAudio_config = debug_unixx86
@@ -304,6 +311,7 @@ else ifeq ($(config),debug_unixx64)
   FPL_Raytracer_config = debug_unixx64
   FPL_Emulator_config = debug_unixx64
   FPL_Console_config = debug_unixx64
+  FPL_Process_config = debug_unixx64
   FPL_AudioPlayer_config = debug_unixx64
   FPL_SimpleAudio_config = debug_unixx64
   FPL_WaveAudio_config = debug_unixx64
@@ -341,6 +349,7 @@ else ifeq ($(config),debug_unixarm32)
   FPL_Raytracer_config = debug_unixarm32
   FPL_Emulator_config = debug_unixarm32
   FPL_Console_config = debug_unixarm32
+  FPL_Process_config = debug_unixarm32
   FPL_AudioPlayer_config = debug_unixarm32
   FPL_SimpleAudio_config = debug_unixarm32
   FPL_WaveAudio_config = debug_unixarm32
@@ -378,6 +387,7 @@ else ifeq ($(config),debug_unixarm64)
   FPL_Raytracer_config = debug_unixarm64
   FPL_Emulator_config = debug_unixarm64
   FPL_Console_config = debug_unixarm64
+  FPL_Process_config = debug_unixarm64
   FPL_AudioPlayer_config = debug_unixarm64
   FPL_SimpleAudio_config = debug_unixarm64
   FPL_WaveAudio_config = debug_unixarm64
@@ -415,6 +425,7 @@ else ifeq ($(config),release_winx86)
   FPL_Raytracer_config = release_winx86
   FPL_Emulator_config = release_winx86
   FPL_Console_config = release_winx86
+  FPL_Process_config = release_winx86
   FPL_AudioPlayer_config = release_winx86
   FPL_SimpleAudio_config = release_winx86
   FPL_WaveAudio_config = release_winx86
@@ -452,6 +463,7 @@ else ifeq ($(config),release_winx64)
   FPL_Raytracer_config = release_winx64
   FPL_Emulator_config = release_winx64
   FPL_Console_config = release_winx64
+  FPL_Process_config = release_winx64
   FPL_AudioPlayer_config = release_winx64
   FPL_SimpleAudio_config = release_winx64
   FPL_WaveAudio_config = release_winx64
@@ -489,6 +501,7 @@ else ifeq ($(config),release_linuxx86)
   FPL_Raytracer_config = release_linuxx86
   FPL_Emulator_config = release_linuxx86
   FPL_Console_config = release_linuxx86
+  FPL_Process_config = release_linuxx86
   FPL_AudioPlayer_config = release_linuxx86
   FPL_SimpleAudio_config = release_linuxx86
   FPL_WaveAudio_config = release_linuxx86
@@ -526,6 +539,7 @@ else ifeq ($(config),release_linuxx64)
   FPL_Raytracer_config = release_linuxx64
   FPL_Emulator_config = release_linuxx64
   FPL_Console_config = release_linuxx64
+  FPL_Process_config = release_linuxx64
   FPL_AudioPlayer_config = release_linuxx64
   FPL_SimpleAudio_config = release_linuxx64
   FPL_WaveAudio_config = release_linuxx64
@@ -563,6 +577,7 @@ else ifeq ($(config),release_linuxarm32)
   FPL_Raytracer_config = release_linuxarm32
   FPL_Emulator_config = release_linuxarm32
   FPL_Console_config = release_linuxarm32
+  FPL_Process_config = release_linuxarm32
   FPL_AudioPlayer_config = release_linuxarm32
   FPL_SimpleAudio_config = release_linuxarm32
   FPL_WaveAudio_config = release_linuxarm32
@@ -600,6 +615,7 @@ else ifeq ($(config),release_linuxarm64)
   FPL_Raytracer_config = release_linuxarm64
   FPL_Emulator_config = release_linuxarm64
   FPL_Console_config = release_linuxarm64
+  FPL_Process_config = release_linuxarm64
   FPL_AudioPlayer_config = release_linuxarm64
   FPL_SimpleAudio_config = release_linuxarm64
   FPL_WaveAudio_config = release_linuxarm64
@@ -637,6 +653,7 @@ else ifeq ($(config),release_unixx86)
   FPL_Raytracer_config = release_unixx86
   FPL_Emulator_config = release_unixx86
   FPL_Console_config = release_unixx86
+  FPL_Process_config = release_unixx86
   FPL_AudioPlayer_config = release_unixx86
   FPL_SimpleAudio_config = release_unixx86
   FPL_WaveAudio_config = release_unixx86
@@ -674,6 +691,7 @@ else ifeq ($(config),release_unixx64)
   FPL_Raytracer_config = release_unixx64
   FPL_Emulator_config = release_unixx64
   FPL_Console_config = release_unixx64
+  FPL_Process_config = release_unixx64
   FPL_AudioPlayer_config = release_unixx64
   FPL_SimpleAudio_config = release_unixx64
   FPL_WaveAudio_config = release_unixx64
@@ -711,6 +729,7 @@ else ifeq ($(config),release_unixarm32)
   FPL_Raytracer_config = release_unixarm32
   FPL_Emulator_config = release_unixarm32
   FPL_Console_config = release_unixarm32
+  FPL_Process_config = release_unixarm32
   FPL_AudioPlayer_config = release_unixarm32
   FPL_SimpleAudio_config = release_unixarm32
   FPL_WaveAudio_config = release_unixarm32
@@ -748,6 +767,7 @@ else ifeq ($(config),release_unixarm64)
   FPL_Raytracer_config = release_unixarm64
   FPL_Emulator_config = release_unixarm64
   FPL_Console_config = release_unixarm64
+  FPL_Process_config = release_unixarm64
   FPL_AudioPlayer_config = release_unixarm64
   FPL_SimpleAudio_config = release_unixarm64
   FPL_WaveAudio_config = release_unixarm64
@@ -779,7 +799,7 @@ else
   $(error "invalid configuration $(config)")
 endif
 
-PROJECTS := FPL_ImGui FPL_ImGuiMultiWindow FPL_MiniAudio FPL_FFMpeg FPL_ImageViewer FPL_NBodySimulation FPL_Raytracer FPL_Emulator FPL_Console FPL_AudioPlayer FPL_SimpleAudio FPL_WaveAudio FPL_Crackout FPL_Towadev FPL_GameTemplate FPL_OpenGL FPL_Vulkan FPL_Software FPL_Input FPL_InputGrab FPL_ConsoleInput FPL_Window FPL_MultiWindow FPL_NetworkHost FPL_NetworkClient FPL_Chat FPL_HTTPServer FPL_Test FPL_NoPlatformIncludes FPL_NoRuntimeLinking FPL_DynamicLib_Host FPL_DynamicLib_Client FPL_StaticLib_Host FPL_StaticLib_Client FPL_NoCRT
+PROJECTS := FPL_ImGui FPL_ImGuiMultiWindow FPL_MiniAudio FPL_FFMpeg FPL_ImageViewer FPL_NBodySimulation FPL_Raytracer FPL_Emulator FPL_Console FPL_Process FPL_AudioPlayer FPL_SimpleAudio FPL_WaveAudio FPL_Crackout FPL_Towadev FPL_GameTemplate FPL_OpenGL FPL_Vulkan FPL_Software FPL_Input FPL_InputGrab FPL_ConsoleInput FPL_Window FPL_MultiWindow FPL_NetworkHost FPL_NetworkClient FPL_Chat FPL_HTTPServer FPL_Test FPL_NoPlatformIncludes FPL_NoRuntimeLinking FPL_DynamicLib_Host FPL_DynamicLib_Client FPL_StaticLib_Host FPL_StaticLib_Client FPL_NoCRT
 
 .PHONY: all clean help $(PROJECTS) Apps Audio Compatibility Console Games Graphics Input Network Test ThirdParty Window
 
@@ -791,7 +811,7 @@ Audio: FPL_AudioPlayer FPL_SimpleAudio FPL_WaveAudio
 
 Compatibility: FPL_DynamicLib_Client FPL_DynamicLib_Host FPL_NoCRT FPL_NoPlatformIncludes FPL_NoRuntimeLinking FPL_StaticLib_Client FPL_StaticLib_Host
 
-Console: FPL_Console
+Console: FPL_Console FPL_Process
 
 Games: FPL_Crackout FPL_GameTemplate FPL_Towadev
 
@@ -859,6 +879,12 @@ FPL_Console:
 ifneq (,$(FPL_Console_config))
 	@echo "==== Building FPL_Console ($(FPL_Console_config)) ===="
 	@${MAKE} --no-print-directory -C FPL_Console -f Makefile config=$(FPL_Console_config)
+endif
+
+FPL_Process:
+ifneq (,$(FPL_Process_config))
+	@echo "==== Building FPL_Process ($(FPL_Process_config)) ===="
+	@${MAKE} --no-print-directory -C FPL_Process -f Makefile config=$(FPL_Process_config)
 endif
 
 FPL_AudioPlayer:
@@ -1027,6 +1053,7 @@ clean:
 	@${MAKE} --no-print-directory -C FPL_Raytracer -f Makefile clean
 	@${MAKE} --no-print-directory -C FPL_Emulator -f Makefile clean
 	@${MAKE} --no-print-directory -C FPL_Console -f Makefile clean
+	@${MAKE} --no-print-directory -C FPL_Process -f Makefile clean
 	@${MAKE} --no-print-directory -C FPL_AudioPlayer -f Makefile clean
 	@${MAKE} --no-print-directory -C FPL_SimpleAudio -f Makefile clean
 	@${MAKE} --no-print-directory -C FPL_WaveAudio -f Makefile clean
@@ -1091,6 +1118,7 @@ help:
 	@echo "   FPL_Raytracer"
 	@echo "   FPL_Emulator"
 	@echo "   FPL_Console"
+	@echo "   FPL_Process"
 	@echo "   FPL_AudioPlayer"
 	@echo "   FPL_SimpleAudio"
 	@echo "   FPL_WaveAudio"
