@@ -4,7 +4,7 @@
 #define MyAppName "FPL_ImageViewer"
 #define MyAppVersion "1.0"
 #define MyAppPublisher "Torsten Spaete"
-#define MyAppURL "https://www.libfpl.org"
+#define MyAppURL "https://github.com/f1nalspace/final_game_tech"
 #define MyAppExeName "FPL_ImageViewer.exe"
 
 [Setup]
