@@ -43,6 +43,7 @@ Core library is the Final Platform Layer (FPL) library that contains various dem
 │   ├── FPL_AudioPlayer/            # Full-featured audio playback demo
 │   ├── FPL_Chat/                   # Chat with a window, host or client, binary protocol
 │   ├── FPL_Console/                # Hello-World console application
+│   ├── FPL_ConsoleInput/           # Keyboard, mouse and gamepad polling without a window
 │   ├── FPL_Crackout/               # Breakout-style game with Box2D
 │   ├── FPL_DynamicLib_Client/      # Client using FPL as a dynamic library
 │   ├── FPL_DynamicLib_Host/        # FPL compiled as a dynamic shared library
@@ -54,6 +55,7 @@ Core library is the Final Platform Layer (FPL) library that contains various dem
 │   ├── FPL_ImGui/                  # ImGui integration demo
 │   ├── FPL_ImGuiMultiWindow/       # ImGui with docking, panels in windows of their own
 │   ├── FPL_Input/                  # Visual input display demo
+│   ├── FPL_InputGrab/              # Test bench for keyboard grab, mouse grab, cursor warp and relative mouse mode
 │   ├── FPL_MiniAudio/              # miniaudio.h integration demo
 │   ├── FPL_MultiWindow/            # Additional windows next to the main window
 │   ├── FPL_NBodySimulation/        # 2D fluid simulation with benchmarking
@@ -128,7 +130,7 @@ The main platform abstraction layer that provides:
 
 ### Supported Platforms
 
-- Windows (local network sockets from Windows 10 version 1803)
+- Windows XP SP3 or higher, functions of Windows Vista or higher are loaded at runtime (local network sockets from Windows 10 version 1803)
 - Linux
 - Unix/BSD (partially)
 
@@ -140,10 +142,12 @@ The main platform abstraction layer that provides:
 
 ### Audio Backends
 
+- WASAPI
 - DirectSound
 - ALSA
 - PulseAudio
 - PipeWire
+- OSS
 
 ### Input Backends
 
@@ -281,6 +285,17 @@ Vulkan rendering demo demonstrating:
 Visual demo that displays all held/pressed keys and buttons in keyboard/mouse/gamepad:
 - Uses legacy OpenGL for rendering
 - Allows switching between event or polling mode
+
+#### FPL_InputGrab
+Test bench for the keyboard grab, the mouse grab, the cursor warp and the relative mouse mode:
+- Draws a crosshair at the mouse position with the software backend, toggles the grabs and warps the cursor with hotkeys like qemu (Ctrl+Alt+G/M/R/K/W)
+- `--log-events` writes every event as one machine readable line: keys with scan codes, side mouse buttons, both wheels, mouse enter/leave
+- `--selftest` checks the cursor warp, `tests/run_grab_tests.sh` runs the automatic tests on X11, the README has a hand checklist for Windows
+
+#### FPL_ConsoleInput
+Console demo that polls the input without a window (FPL_NO_WINDOW):
+- Prints the held keys (raw indices and modifiers), the cursor position, the mouse buttons and every connected gamepad once per second
+- Reports gamepad connects and disconnects
 
 ### Network
 
