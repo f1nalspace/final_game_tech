@@ -327,6 +327,7 @@ SOFTWARE.
 
 	#### Audio
 	- Fixed: Releasing audio with an async backend (e.g. PipeWire) logged an argument error, because it waited on and terminated a worker thread that async backends never create
+	- Fixed: [PipeWire] FPL_NO_RUNTIME_LINKING builds with the PipeWire headers in the include path did not compile
 	- Changed: While the backends are probed, a backend that cannot be loaded or rejects the audio format only logs info ("Unable to ...") instead of an error or warning, and no longer pushes an error - only when no backend could be used at all, one error names the last result of every backend
 	- Fixed: [PipeWire] Audio initialization could hang forever when no PipeWire server was reachable, because stopping a thread loop right after starting it deadlocks inside libpipewire - the thread loop now waits until its thread has entered the loop (PipeWire 0.3.80 or newer)
 	- Fixed: [PipeWire] The target device was ignored, the stream always played on the default device
@@ -51691,6 +51692,11 @@ struct spa_pod;
 struct spa_pod_builder;
 struct spa_command;
 
+// Forward-declared PipeWire types of the event callbacks, so the callbacks have the same signatures as with the real headers
+struct pw_core_info;
+struct pw_stream_control;
+struct pw_buffer;
+
 // spa_dict is used both in function signatures and in the registry global callback where we dereference it.
 struct spa_dict_item {
 	const char *key;
@@ -51853,7 +51859,7 @@ enum spa_audio_channel {
 // the rest stay NULL which pipewire tolerates.
 struct pw_core_events {
 	uint32_t version;
-	void (*info)(void *data, const void *info);
+	void (*info)(void *data, const struct pw_core_info *info);
 	void (*done)(void *data, uint32_t id, int seq);
 	void (*ping)(void *data, uint32_t id, int seq);
 	void (*error)(void *data, uint32_t id, int seq, int res, const char *message);
@@ -51874,11 +51880,11 @@ struct pw_stream_events {
 	uint32_t version;
 	void (*destroy)(void *data);
 	void (*state_changed)(void *data, enum pw_stream_state old, enum pw_stream_state state, const char *error);
-	void (*control_info)(void *data, uint32_t id, const void *control);
+	void (*control_info)(void *data, uint32_t id, const struct pw_stream_control *control);
 	void (*io_changed)(void *data, uint32_t id, void *area, uint32_t size);
 	void (*param_changed)(void *data, uint32_t id, const struct spa_pod *param);
-	void (*add_buffer)(void *data, void *buffer);
-	void (*remove_buffer)(void *data, void *buffer);
+	void (*add_buffer)(void *data, struct pw_buffer *buffer);
+	void (*remove_buffer)(void *data, struct pw_buffer *buffer);
 	void (*process)(void *data);
 	void (*drained)(void *data);
 	void (*command)(void *data, const struct spa_command *command);
@@ -51924,6 +51930,15 @@ struct pw_buffer {
 #	include <spa/param/audio/raw.h>
 #	include <spa/param/audio/format-utils.h>
 #	include <spa/pod/builder.h>
+// The real headers only declare struct tags, FPL uses the names without struct like the anonymous headers
+typedef struct pw_thread_loop pw_thread_loop;
+typedef struct pw_loop pw_loop;
+typedef struct pw_context pw_context;
+typedef struct pw_core pw_core;
+typedef struct pw_registry pw_registry;
+typedef struct pw_stream pw_stream;
+typedef struct pw_proxy pw_proxy;
+typedef struct pw_properties pw_properties;
 #endif // FPL__PIPEWIRE_ANONYMOUS_HEADERS
 
 // Function typedefs for all PipeWire runtime-loaded functions
@@ -52526,7 +52541,7 @@ fpl_internal const char *fpl__PipeWireSpaDictLookup(const struct spa_dict *dict,
 // Enumeration-only core listener callbacks. These never touch the persistent
 // fpl__PipeWireAudioBackend state because the `data` pointer is a local
 // fpl__PipeWireEnumState allocated on the stack of GetAudioDevices.
-fpl_internal void fpl__PipeWireEnumCoreInfoCallback(void *data, const void *info) {
+fpl_internal void fpl__PipeWireEnumCoreInfoCallback(void *data, const struct pw_core_info *info) {
 	FPL__UNUSED(data);
 	FPL__UNUSED(info);
 }
@@ -52639,11 +52654,11 @@ fpl_globalvar struct pw_registry_events fpl__global_pipeWireEnumRegistryEvents =
 
 // Stream listener callbacks.
 fpl_internal void fpl__PipeWireStreamDestroyCallback(void *data) { FPL__UNUSED(data); }
-fpl_internal void fpl__PipeWireStreamControlInfoCallback(void *data, uint32_t id, const void *control) { FPL__UNUSED(data); FPL__UNUSED(id); FPL__UNUSED(control); }
+fpl_internal void fpl__PipeWireStreamControlInfoCallback(void *data, uint32_t id, const struct pw_stream_control *control) { FPL__UNUSED(data); FPL__UNUSED(id); FPL__UNUSED(control); }
 fpl_internal void fpl__PipeWireStreamIoChangedCallback(void *data, uint32_t id, void *area, uint32_t size) { FPL__UNUSED(data); FPL__UNUSED(id); FPL__UNUSED(area); FPL__UNUSED(size); }
 fpl_internal void fpl__PipeWireStreamParamChangedCallback(void *data, uint32_t id, const struct spa_pod *param) { FPL__UNUSED(data); FPL__UNUSED(id); FPL__UNUSED(param); }
-fpl_internal void fpl__PipeWireStreamAddBufferCallback(void *data, void *buffer) { FPL__UNUSED(data); FPL__UNUSED(buffer); }
-fpl_internal void fpl__PipeWireStreamRemoveBufferCallback(void *data, void *buffer) { FPL__UNUSED(data); FPL__UNUSED(buffer); }
+fpl_internal void fpl__PipeWireStreamAddBufferCallback(void *data, struct pw_buffer *buffer) { FPL__UNUSED(data); FPL__UNUSED(buffer); }
+fpl_internal void fpl__PipeWireStreamRemoveBufferCallback(void *data, struct pw_buffer *buffer) { FPL__UNUSED(data); FPL__UNUSED(buffer); }
 fpl_internal void fpl__PipeWireStreamDrainedCallback(void *data) { FPL__UNUSED(data); }
 fpl_internal void fpl__PipeWireStreamCommandCallback(void *data, const struct spa_command *command) { FPL__UNUSED(data); FPL__UNUSED(command); }
 fpl_internal void fpl__PipeWireStreamTriggerDoneCallback(void *data) { FPL__UNUSED(data); }
