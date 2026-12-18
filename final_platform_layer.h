@@ -350,6 +350,7 @@ SOFTWARE.
 	- Fixed: [X11/Win32] Undefined behavior (1 << 31) in the key press handling
 	- Fixed: [Win32] The virtual keys 0x01 and 0x03 (Ctrl+Break) were reported as Escape
 	- Fixed: [Win32] NumLock and ScrollLock were reported as fplKey_None
+	- Fixed: [XInput] The gamepad update frequency had almost no effect
 
 	#### Window
 	- New: Added field initialState to fplWindowSettings, the fplWindowState the window starts in (fplWindowState_Fullscreen is the same as isFullscreen)
@@ -25158,7 +25159,7 @@ static size_t fpl__InputWin32XInput_CreateEventsForStates(const fplGamepadSettin
 	const uint64_t updateFrequency = gamepadSettings->updateFrequency;
 
 	fplMilliseconds currentTime = fplMillisecondsQuery();
-	uint64_t deltaTime = (currentTime - backend->lastDeviceSearchTime);
+	uint64_t deltaTime = (currentTime - backend->lastUpdateStatesTime);
 
 	if (updateFrequency > 0 && deltaTime > 0 && deltaTime < updateFrequency) {
 		return false;
