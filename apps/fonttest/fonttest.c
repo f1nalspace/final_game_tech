@@ -372,6 +372,70 @@ static bool RectsOverlap(const fntBitmapRect *a, const fntBitmapRect *b) {
 	return !separated;
 }
 
+typedef struct BitmapProblems {
+	uint32_t badSizes;
+	uint32_t badRects;
+	uint32_t badUVs;
+	uint32_t blankGlyphs;
+	uint32_t overlaps;
+} BitmapProblems;
+
+static bool IsPowerOfTwo(const uint32_t value) {
+	bool result = value > 0 && (value & (value - 1)) == 0;
+	return(result);
+}
+
+// Every bitmap keeps the width and has a power of two height, every glyph lies inside its bitmap with ink and UVs from its own bitmap size
+static BitmapProblems FindBitmapProblems(const fntFontAtlas *atlas, const uint32_t bitmapSize) {
+	BitmapProblems result = {0};
+	for (uint32_t bitmapIndex = 0; bitmapIndex < atlas->bitmapCount; ++bitmapIndex) {
+		const fntBitmap *bitmap = atlas->bitmaps + bitmapIndex;
+		bool heightIsPowerOfTwo = IsPowerOfTwo(bitmap->height);
+		if (bitmap->width != bitmapSize || bitmap->height > bitmapSize || !heightIsPowerOfTwo) {
+			++result.badSizes;
+		}
+	}
+	for (uint32_t glyphIndex = 0; glyphIndex < atlas->glyphCount; ++glyphIndex) {
+		const fntFontGlyph *glyph = atlas->glyphs + glyphIndex;
+		if (glyph->flags & fntGlyphFlags_Empty) {
+			continue;
+		}
+		const fntBitmapRect *rect = &glyph->bitmapRect;
+		if (glyph->bitmapIndex >= atlas->bitmapCount) {
+			++result.badRects;
+			continue;
+		}
+		const fntBitmap *bitmap = atlas->bitmaps + glyph->bitmapIndex;
+		if (rect->x + rect->width > bitmap->width || rect->y + rect->height > bitmap->height) {
+			++result.badRects;
+			continue;
+		}
+		const float texelU = 1.0f / (float)bitmap->width;
+		const float texelV = 1.0f / (float)bitmap->height;
+		bool uMatches = NearlyEqual(glyph->uvMin.u, rect->x * texelU, UnitEpsilon) && NearlyEqual(glyph->uvMax.u, (rect->x + rect->width) * texelU, UnitEpsilon);
+		bool vMatches = NearlyEqual(glyph->uvMin.v, rect->y * texelV, UnitEpsilon) && NearlyEqual(glyph->uvMax.v, (rect->y + rect->height) * texelV, UnitEpsilon);
+		if (!uMatches || !vMatches) {
+			++result.badUVs;
+		}
+		uint32_t inkSum = 0;
+		for (uint32_t y = 0; y < rect->height; ++y) {
+			for (uint32_t x = 0; x < rect->width; ++x) {
+				inkSum += bitmap->pixels[(rect->y + y) * bitmap->width + rect->x + x];
+			}
+		}
+		if (inkSum == 0) {
+			++result.blankGlyphs;
+		}
+		for (uint32_t otherIndex = glyphIndex + 1; otherIndex < atlas->glyphCount; ++otherIndex) {
+			const fntFontGlyph *other = atlas->glyphs + otherIndex;
+			if (!(other->flags & fntGlyphFlags_Empty) && other->bitmapIndex == glyph->bitmapIndex && RectsOverlap(rect, &other->bitmapRect)) {
+				++result.overlaps;
+			}
+		}
+	}
+	return(result);
+}
+
 static void TestBitmaps(void) {
 	Section("Several bitmaps");
 
@@ -382,49 +446,44 @@ static void TestBitmaps(void) {
 	fntFontContext *context = fntCreateFontContext(bitmapSize);
 	CHECK(fntAddCodePoints(context, &atlas, notoIndex, 0x20, 0x24F, fntCodePointFlags_None));
 	fntReleaseFontContext(context);
-	printf("       %u glyphs in %u bitmaps of %ux%u\n", atlas.glyphCount, atlas.bitmapCount, bitmapSize, bitmapSize);
+	const fntBitmap *lastBitmap = atlas.bitmaps + (atlas.bitmapCount - 1);
+	printf("       %u glyphs in %u bitmaps of %ux%u, the last one %ux%u\n", atlas.glyphCount, atlas.bitmapCount, bitmapSize, bitmapSize, lastBitmap->width, lastBitmap->height);
 	CHECK(atlas.bitmapCount > 1);
 
-	uint32_t badRects = 0;
-	uint32_t badUVs = 0;
-	uint32_t blankGlyphs = 0;
-	uint32_t overlaps = 0;
-	const float texel = 1.0f / (float)bitmapSize;
-	for (uint32_t glyphIndex = 0; glyphIndex < atlas.glyphCount; ++glyphIndex) {
-		const fntFontGlyph *glyph = atlas.glyphs + glyphIndex;
-		if (glyph->flags & fntGlyphFlags_Empty) {
-			continue;
-		}
-		const fntBitmapRect *rect = &glyph->bitmapRect;
-		if (glyph->bitmapIndex >= atlas.bitmapCount || rect->x + rect->width > bitmapSize || rect->y + rect->height > bitmapSize) {
-			++badRects;
-			continue;
-		}
-		bool uvMatches = NearlyEqual(glyph->uvMin.u, rect->x * texel, UnitEpsilon) && NearlyEqual(glyph->uvMax.v, (rect->y + rect->height) * texel, UnitEpsilon);
-		if (!uvMatches) {
-			++badUVs;
-		}
-		const fntBitmap *bitmap = atlas.bitmaps + glyph->bitmapIndex;
-		uint32_t inkSum = 0;
-		for (uint32_t y = 0; y < rect->height; ++y) {
-			for (uint32_t x = 0; x < rect->width; ++x) {
-				inkSum += bitmap->pixels[(rect->y + y) * bitmap->width + rect->x + x];
-			}
-		}
-		if (inkSum == 0) {
-			++blankGlyphs;
-		}
-		for (uint32_t otherIndex = glyphIndex + 1; otherIndex < atlas.glyphCount; ++otherIndex) {
-			const fntFontGlyph *other = atlas.glyphs + otherIndex;
-			if (!(other->flags & fntGlyphFlags_Empty) && other->bitmapIndex == glyph->bitmapIndex && RectsOverlap(rect, &other->bitmapRect)) {
-				++overlaps;
-			}
-		}
+	BitmapProblems problems = FindBitmapProblems(&atlas, bitmapSize);
+	CHECK(problems.badSizes == 0);
+	CHECK(problems.badRects == 0);
+	CHECK(problems.badUVs == 0);
+	CHECK(problems.blankGlyphs == 0);
+	CHECK(problems.overlaps == 0);
+
+	// ASCII leaves most of a large bitmap empty, its height shrinks to a power of two that still holds every glyph
+	const uint32_t largeBitmapSize = 1024;
+	fntFontAtlas asciiAtlas;
+	fntInitFontAtlas(&asciiAtlas);
+	uint32_t asciiIndex = AddEmbeddedFont(&asciiAtlas, ptr_fontNotoSansRegular, sizeOf_fontNotoSansRegular, "Noto Sans", 32.0f);
+	fntFontContext *asciiContext = fntCreateFontContext(largeBitmapSize);
+	CHECK(fntAddCodePoints(asciiContext, &asciiAtlas, asciiIndex, 0x20, 0x7E, fntCodePointFlags_None));
+	CHECK(asciiAtlas.bitmaps[0].height == largeBitmapSize); // Still open
+	fntReleaseFontContext(asciiContext);
+	const fntBitmap *asciiBitmap = asciiAtlas.bitmaps;
+	uint32_t lowestRectBottom = 0;
+	for (uint32_t glyphIndex = 0; glyphIndex < asciiAtlas.glyphCount; ++glyphIndex) {
+		const fntBitmapRect *rect = &asciiAtlas.glyphs[glyphIndex].bitmapRect;
+		uint32_t rectBottom = rect->y + rect->height;
+		lowestRectBottom = rectBottom > lowestRectBottom ? rectBottom : lowestRectBottom;
 	}
-	CHECK(badRects == 0);
-	CHECK(badUVs == 0);
-	CHECK(blankGlyphs == 0);
-	CHECK(overlaps == 0);
+	printf("       ASCII in a %ux%u bitmap: shrunk to %ux%u, glyphs end at row %u\n", largeBitmapSize, largeBitmapSize, asciiBitmap->width, asciiBitmap->height, lowestRectBottom);
+	CHECK(asciiAtlas.bitmapCount == 1);
+	CHECK(asciiBitmap->width == largeBitmapSize && asciiBitmap->height < largeBitmapSize);
+	CHECK(asciiBitmap->height > lowestRectBottom && asciiBitmap->height / 2 <= lowestRectBottom);
+	BitmapProblems asciiProblems = FindBitmapProblems(&asciiAtlas, largeBitmapSize);
+	CHECK(asciiProblems.badSizes == 0);
+	CHECK(asciiProblems.badRects == 0);
+	CHECK(asciiProblems.badUVs == 0);
+	CHECK(asciiProblems.blankGlyphs == 0);
+	CHECK(asciiProblems.overlaps == 0);
+	fntFreeFontAtlas(&asciiAtlas);
 
 	// A glyph larger than the bitmap fails instead of overflowing
 	fntFontAtlas tinyAtlas;
