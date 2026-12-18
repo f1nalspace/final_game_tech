@@ -42090,7 +42090,6 @@ fpl_platform_api bool fplPollMouseState(fplMouseState *outState) {
 // ############################################################################
 #if defined(FPL_PLATFORM_LINUX)
 #	include <sys/eventfd.h> // eventfd
-#	include <sys/epoll.h> // epoll_create, epoll_ctl, epoll_wait
 #	include <sys/select.h> // select
 #	include <sys/sysinfo.h> // sysinfo, struct sysinfo
 #	include <linux/joystick.h> // js_event, axis_state, etc.
@@ -42605,13 +42604,15 @@ fpl_platform_api bool fplPollGamepadStates(fplGamepadStates *outStates) {
 //
 // Linux Threading
 //
+// A signal is a non-blocking eventfd: a counter above zero means set, a read returns the counter and sets it to zero, so a wait that reads it resets the signal like an auto-reset event on Win32
 fpl_platform_api bool fplSignalInit(fplSignalHandle *signal, const fplSignalValue initialValue) {
 	FPL__CheckArgumentNull(signal, false);
 	if (signal->isValid) {
 		FPL__ERROR(FPL__MODULE_THREADING, "Signal '%p' is already valid", signal);
 		return false;
 	}
-	int linuxEventHandle = eventfd((initialValue == fplSignalValue_Set) ? 1 : 0, EFD_CLOEXEC);
+	const unsigned int initialCount = (initialValue == fplSignalValue_Set) ? 1 : 0;
+	int linuxEventHandle = eventfd(initialCount, EFD_CLOEXEC | EFD_NONBLOCK);
 	if (linuxEventHandle == -1) {
 		FPL__ERROR(FPL__MODULE_THREADING, "Failed initializing signal '%p'", signal);
 		return false;
@@ -42631,103 +42632,222 @@ fpl_platform_api void fplSignalDestroy(fplSignalHandle *signal) {
 	}
 }
 
+typedef enum fpl__LinuxSignalConsumeResult {
+	fpl__LinuxSignalConsumeResult_Failed = -1,
+	fpl__LinuxSignalConsumeResult_NotSet = 0,
+	fpl__LinuxSignalConsumeResult_Consumed = 1,
+} fpl__LinuxSignalConsumeResult;
+
+// Resets the signal and tells whether it was set
+fpl_internal fpl__LinuxSignalConsumeResult fpl__LinuxSignalConsume(const int eventHandle) {
+	uint64_t value = 0;
+	ssize_t readBytes = read(eventHandle, &value, sizeof(value));
+	if (readBytes == (ssize_t)sizeof(value)) {
+		return(fpl__LinuxSignalConsumeResult_Consumed);
+	}
+	if ((readBytes == -1) && ((errno == EAGAIN) || (errno == EINTR))) {
+		return(fpl__LinuxSignalConsumeResult_NotSet);
+	}
+	FPL__ERROR(FPL__MODULE_THREADING, "Failed reading signal event '%d', error code: %d", eventHandle, errno);
+	return(fpl__LinuxSignalConsumeResult_Failed);
+}
+
+// Sets a signal again, that a wait for all signals had consumed before another signal was gone
+fpl_internal void fpl__LinuxSignalRestore(const int eventHandle) {
+	const uint64_t value = 1;
+	ssize_t writtenBytes = write(eventHandle, &value, sizeof(value));
+	if (writtenBytes != (ssize_t)sizeof(value)) {
+		FPL__ERROR(FPL__MODULE_THREADING, "Failed restoring signal event '%d', error code: %d", eventHandle, errno);
+	}
+}
+
+// Consumes every signal, or none of them when one is not set anymore
+fpl_internal fpl__LinuxSignalConsumeResult fpl__LinuxSignalConsumeAll(const struct pollfd *entries, const size_t count) {
+	for (size_t index = 0; index < count; ++index) {
+		fpl__LinuxSignalConsumeResult consumeResult = fpl__LinuxSignalConsume(entries[index].fd);
+		if (consumeResult != fpl__LinuxSignalConsumeResult_Consumed) {
+			for (size_t consumedIndex = 0; consumedIndex < index; ++consumedIndex) {
+				fpl__LinuxSignalRestore(entries[consumedIndex].fd);
+			}
+			return(consumeResult);
+		}
+	}
+	return(fpl__LinuxSignalConsumeResult_Consumed);
+}
+
+// Milliseconds that are left until the deadline of a wait, -1 for an infinite wait
+fpl_internal int fpl__LinuxSignalGetPollTimeout(const fplTimeoutValue timeout, const fplTimestamp start) {
+	const int infinitePollTimeout = -1;
+	const fplSeconds millisecondsPerSecond = 1000.0;
+	if (timeout == FPL_TIMEOUT_INFINITE) {
+		return(infinitePollTimeout);
+	}
+	fplTimestamp now = fplTimestampQuery();
+	fplSeconds elapsedSeconds = fplTimestampElapsed(start, now);
+	fplSeconds elapsedMilliseconds = elapsedSeconds * millisecondsPerSecond;
+	fplSeconds remainingMilliseconds = (fplSeconds)timeout - elapsedMilliseconds;
+	if (remainingMilliseconds <= 0.0) {
+		return(0);
+	}
+	// poll takes an int, a longer timeout is waited for in several rounds
+	if (remainingMilliseconds >= (fplSeconds)INT_MAX) {
+		return(INT_MAX);
+	}
+	// Rounded up, so a round never ends shortly before the deadline
+	int result = (int)remainingMilliseconds;
+	if ((fplSeconds)result < remainingMilliseconds) {
+		++result;
+	}
+	return(result);
+}
+
+// Waits until one of the signals changes or the timeout expires, a signal of the process (EINTR) only ends the round early
+fpl_internal bool fpl__LinuxSignalPoll(struct pollfd *entries, const size_t count, const int pollTimeout) {
+	const short failedEvents = POLLERR | POLLHUP | POLLNVAL;
+	for (size_t index = 0; index < count; ++index) {
+		entries[index].revents = 0;
+	}
+	int pollResult = poll(entries, (nfds_t)count, pollTimeout);
+	if (pollResult == -1) {
+		if (errno == EINTR) {
+			return(true);
+		}
+		FPL__ERROR(FPL__MODULE_THREADING, "Failed waiting for '%u' signals, error code: %d", (unsigned int)count, errno);
+		return(false);
+	}
+	for (size_t index = 0; index < count; ++index) {
+		if ((entries[index].revents & failedEvents) != 0) {
+			FPL__ERROR(FPL__MODULE_THREADING, "Signal event '%d' failed while waiting, it was destroyed or closed", entries[index].fd);
+			return(false);
+		}
+	}
+	return(true);
+}
+
+// Collects the events of the signals, null, invalid and duplicate signals are rejected like on Win32
+fpl_internal bool fpl__LinuxSignalCollectPollEntries(fplSignalHandle **signals, const size_t count, const size_t stride, struct pollfd *outEntries) {
+	FPL__CheckArgumentNull(signals, false);
+	FPL__CheckArgumentMin(count, 1, false);
+	FPL__CheckArgumentMax(count, FPL_MAX_SIGNAL_WAIT_COUNT, false);
+	const size_t actualStride = stride > 0 ? stride : sizeof(fplSignalHandle *);
+	for (size_t index = 0; index < count; ++index) {
+		fplSignalHandle *signal = *(fplSignalHandle **)((uint8_t *)signals + index * actualStride);
+		if (signal == fpl_null) {
+			FPL__ERROR(FPL__MODULE_THREADING, "Signal for index '%u' are not allowed to be null", (unsigned int)index);
+			return false;
+		}
+		if (!signal->isValid) {
+			FPL__ERROR(FPL__MODULE_THREADING, "Signal '%p' for index '%u' is not valid", signal, (unsigned int)index);
+			return false;
+		}
+		const int eventHandle = signal->internalHandle.linuxEventHandle;
+		for (size_t previousIndex = 0; previousIndex < index; ++previousIndex) {
+			if (outEntries[previousIndex].fd == eventHandle) {
+				FPL__ERROR(FPL__MODULE_THREADING, "Signal '%p' for index '%u' is already at index '%u'", signal, (unsigned int)index, (unsigned int)previousIndex);
+				return false;
+			}
+		}
+		outEntries[index].fd = eventHandle;
+		outEntries[index].events = POLLIN;
+		outEntries[index].revents = 0;
+	}
+	return true;
+}
+
 fpl_platform_api bool fplSignalWaitForOne(fplSignalHandle *signal, const fplTimeoutValue timeout) {
 	FPL__CheckArgumentNull(signal, false);
 	if (!signal->isValid) {
 		FPL__ERROR(FPL__MODULE_THREADING, "Signal '%p' is not valid", signal);
 		return(false);
 	}
-	fplInternalSignalHandle *intHandle = &signal->internalHandle;
-	int ev = intHandle->linuxEventHandle;
-	if (timeout == FPL_TIMEOUT_INFINITE) {
-		uint64_t value;
-		read(ev, &value, sizeof(value));
-		return true;
-	} else {
-		fd_set f;
-		FD_ZERO(&f);
-		FD_SET(ev, &f);
-		struct timeval t = { 0, timeout * 1000 };
-		int selectResult = select(1, &f, NULL, NULL, &t);
-		if (selectResult == 0) {
-			// Timeout
-			return false;
-		} else if (selectResult == -1) {
-			// Error
-			return false;
-		} else {
-			return true;
+	struct pollfd entry;
+	entry.fd = signal->internalHandle.linuxEventHandle;
+	entry.events = POLLIN;
+	entry.revents = 0;
+	const fplTimestamp start = fplTimestampQuery();
+	// Each round blocks in poll and ends with the signal, the deadline or an error
+	for (;;) {
+		fpl__LinuxSignalConsumeResult consumeResult = fpl__LinuxSignalConsume(entry.fd);
+		if (consumeResult != fpl__LinuxSignalConsumeResult_NotSet) {
+			bool result = (consumeResult == fpl__LinuxSignalConsumeResult_Consumed);
+			return(result);
+		}
+		int pollTimeout = fpl__LinuxSignalGetPollTimeout(timeout, start);
+		if (pollTimeout == 0) {
+			return(false);
+		}
+		if (!fpl__LinuxSignalPoll(&entry, 1, pollTimeout)) {
+			return(false);
 		}
 	}
-}
-
-fpl_internal bool fpl__LinuxSignalWaitForMultiple(fplSignalHandle *signals[], const uint32_t minCount, const uint32_t maxCount, const size_t stride, const fplTimeoutValue timeout) {
-	FPL__CheckArgumentNull(signals, false);
-	FPL__CheckArgumentMax(maxCount, FPL_MAX_SIGNAL_WAIT_COUNT, false);
-	const size_t actualStride = stride > 0 ? stride : sizeof(fplSignalHandle *);
-	for (uint32_t index = 0; index < maxCount; ++index) {
-		fplSignalHandle *signal = *(fplSignalHandle **)((uint8_t *)signals + index * actualStride);
-		if (signal == fpl_null) {
-			FPL__ERROR(FPL__MODULE_THREADING, "Signal for index '%d' are not allowed to be null", index);
-			return false;
-		}
-		if (!signal->isValid) {
-			FPL__ERROR(FPL__MODULE_THREADING, "Signal '%p' for index '%d' is not valid", signal, index);
-			return false;
-		}
-	}
-
-	int e = epoll_create(maxCount);
-	fplAssert(e != 0);
-
-	// @MEMORY(final): This wastes a lof memory, use temporary memory allocation here
-
-	// Register events and map each to the array index
-	struct epoll_event events[FPL_MAX_SIGNAL_WAIT_COUNT];
-	for (int index = 0; index < maxCount; index++) {
-		events[index].events = EPOLLIN;
-		events[index].data.u32 = index;
-		fplSignalHandle *signal = *(fplSignalHandle **)((uint8_t *)signals + index * actualStride);
-		fplInternalSignalHandle *intHandle = &signal->internalHandle;
-		int x = epoll_ctl(e, EPOLL_CTL_ADD, intHandle->linuxEventHandle, events + index);
-		fplAssert(x == 0);
-	}
-
-	// Wait
-	int t = timeout == FPL_TIMEOUT_INFINITE ? -1 : timeout;
-	int eventsResult = -1;
-	int waiting = minCount;
-	struct epoll_event revent[FPL_MAX_SIGNAL_WAIT_COUNT];
-	while (waiting > 0) {
-		int ret = epoll_wait(e, revent, waiting, t);
-		if (ret == 0) {
-			if (minCount == maxCount) {
-				eventsResult = -1;
-			}
-			break;
-		}
-		for (int eventIndex = 0; eventIndex < ret; eventIndex++) {
-			uint32_t signalIndex = revent[eventIndex].data.u32;
-			fplSignalHandle *signal = *(fplSignalHandle **)((uint8_t *)signals + signalIndex * actualStride);
-			fplInternalSignalHandle *intHandle = &signal->internalHandle;
-			epoll_ctl(e, EPOLL_CTL_DEL, intHandle->linuxEventHandle, NULL);
-		}
-		eventsResult = revent[0].data.u32;
-		waiting -= ret;
-	}
-	close(e);
-	bool result = (waiting == 0);
-	return(result);
 }
 
 fpl_platform_api bool fplSignalWaitForAll(fplSignalHandle **signals, const size_t count, const size_t stride, const fplTimeoutValue timeout) {
-	bool result = fpl__LinuxSignalWaitForMultiple(signals, count, count, stride, timeout);
-	return(result);
+	// @MEMORY(final): This wastes a lot memory, use temporary memory allocation here
+	struct pollfd entries[FPL_MAX_SIGNAL_WAIT_COUNT];
+	struct pollfd unsetEntries[FPL_MAX_SIGNAL_WAIT_COUNT];
+	if (!fpl__LinuxSignalCollectPollEntries(signals, count, stride, entries)) {
+		return(false);
+	}
+	const int checkOnlyPollTimeout = 0;
+	const fplTimestamp start = fplTimestampQuery();
+	// Each round blocks in poll on the unset signals and ends with all signals, the deadline or an error
+	for (;;) {
+		// Nothing is consumed before every signal is set, like on Win32
+		if (!fpl__LinuxSignalPoll(entries, count, checkOnlyPollTimeout)) {
+			return(false);
+		}
+		size_t unsetCount = 0;
+		for (size_t index = 0; index < count; ++index) {
+			if ((entries[index].revents & POLLIN) == 0) {
+				unsetEntries[unsetCount] = entries[index];
+				++unsetCount;
+			}
+		}
+		if (unsetCount == 0) {
+			fpl__LinuxSignalConsumeResult consumeResult = fpl__LinuxSignalConsumeAll(entries, count);
+			if (consumeResult != fpl__LinuxSignalConsumeResult_NotSet) {
+				bool result = (consumeResult == fpl__LinuxSignalConsumeResult_Consumed);
+				return(result);
+			}
+			// Another thread took one of the signals, the next round waits for it again
+			continue;
+		}
+		int pollTimeout = fpl__LinuxSignalGetPollTimeout(timeout, start);
+		if (pollTimeout == 0) {
+			return(false);
+		}
+		if (!fpl__LinuxSignalPoll(unsetEntries, unsetCount, pollTimeout)) {
+			return(false);
+		}
+	}
 }
 
 fpl_platform_api bool fplSignalWaitForAny(fplSignalHandle **signals, const size_t count, const size_t stride, const fplTimeoutValue timeout) {
-	bool result = fpl__LinuxSignalWaitForMultiple(signals, 1, count, stride, timeout);
-	return(result);
+	// @MEMORY(final): This wastes a lot memory, use temporary memory allocation here
+	struct pollfd entries[FPL_MAX_SIGNAL_WAIT_COUNT];
+	if (!fpl__LinuxSignalCollectPollEntries(signals, count, stride, entries)) {
+		return(false);
+	}
+	const fplTimestamp start = fplTimestampQuery();
+	// Each round blocks in poll and ends with one signal, the deadline or an error
+	for (;;) {
+		// Only the set signal with the lowest index is consumed, like on Win32
+		for (size_t index = 0; index < count; ++index) {
+			fpl__LinuxSignalConsumeResult consumeResult = fpl__LinuxSignalConsume(entries[index].fd);
+			if (consumeResult != fpl__LinuxSignalConsumeResult_NotSet) {
+				bool result = (consumeResult == fpl__LinuxSignalConsumeResult_Consumed);
+				return(result);
+			}
+		}
+		int pollTimeout = fpl__LinuxSignalGetPollTimeout(timeout, start);
+		if (pollTimeout == 0) {
+			return(false);
+		}
+		if (!fpl__LinuxSignalPoll(entries, count, pollTimeout)) {
+			return(false);
+		}
+	}
 }
 
 fpl_platform_api bool fplSignalSet(fplSignalHandle *signal) {
@@ -42740,6 +42860,18 @@ fpl_platform_api bool fplSignalSet(fplSignalHandle *signal) {
 	fplInternalSignalHandle *intHandle = &signal->internalHandle;
 	int writtenBytes = write(intHandle->linuxEventHandle, &value, sizeof(value));
 	bool result = writtenBytes == sizeof(value);
+	return(result);
+}
+
+fpl_platform_api bool fplSignalReset(fplSignalHandle *signal) {
+	FPL__CheckArgumentNull(signal, false);
+	if (!signal->isValid) {
+		FPL__ERROR(FPL__MODULE_THREADING, "Signal '%p' is not valid", signal);
+		return(false);
+	}
+	// A signal that is not set is reset already
+	fpl__LinuxSignalConsumeResult consumeResult = fpl__LinuxSignalConsume(signal->internalHandle.linuxEventHandle);
+	bool result = (consumeResult != fpl__LinuxSignalConsumeResult_Failed);
 	return(result);
 }
 
