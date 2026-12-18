@@ -1714,6 +1714,7 @@
 	@subsection subsection_category_window_style_displays_modes Querying display modes
 
 	Use @ref fplGetDisplayModes() to retrieve the supported @ref fplDisplayMode entries (size, color depth, refresh rate) for a display id.<br>
+	A mode has its refresh rate twice: @ref fplDisplayMode.refreshRate in whole Hz as the platform reports it, and @ref fplDisplayMode.refreshRateMillihertz exact in millihertz (143.995 Hz is 143995).<br>
 
 	@code{.c}
 	fplDisplayInfo primary;
@@ -1721,12 +1722,29 @@
 		fplDisplayMode modes[64];
 		size_t modeCount = fplGetDisplayModes(primary.id, modes, fplArrayCount(modes));
 		for (size_t i = 0; i < modeCount; ++i) {
-			fplConsoleFormatOut("%dx%d @ %d Hz, %d bpp\n",
+			fplConsoleFormatOut("%dx%d @ %d Hz (%d mHz), %d bpp\n",
 				modes[i].width, modes[i].height,
-				modes[i].refreshRate, modes[i].colorBits);
+				modes[i].refreshRate, modes[i].refreshRateMillihertz, modes[i].colorBits);
 		}
 	}
 	@endcode
+
+	@subsection subsection_category_window_style_displays_current_mode Querying the current display mode
+
+	Use @ref fplGetCurrentDisplayMode() to get the mode that is active right now on a display, for example to match the refresh rate of the monitor.<br>
+
+	@code{.c}
+	fplDisplayInfo primary;
+	fplDisplayMode currentMode;
+	if (fplGetPrimaryDisplay(&primary) && fplGetCurrentDisplayMode(primary.id, &currentMode)) {
+		fplConsoleFormatOut("%dx%d @ %d.%03d Hz\n",
+			currentMode.width, currentMode.height,
+			currentMode.refreshRateMillihertz / 1000, currentMode.refreshRateMillihertz % 1000);
+	}
+	@endcode
+
+	@note [Win32] The mode list only knows whole Hz, refreshRateMillihertz is refreshRate * 1000 there. The current mode has the exact rate from QueryDisplayConfig() (Windows 7 or higher), its refreshRate stays the whole Hz of Windows (59 for 59.94 Hz), so the mode is found in the list.
+	@note [X11] Under XWayland the RandR modes are made up from the current Wayland mode, all with roughly its rate. FPL reads the modes and the current mode of the connector with the same name from the kernel then (DRM/KMS, libdrm loaded at runtime, the user needs access to /dev/dri/card*). Without libdrm, without that access or when FPL_NO_X11_DRM is defined the made-up RandR modes are returned. Builds with FPL_NO_RUNTIME_LINKING link libdrm (-ldrm), unless FPL_NO_X11_DRM is defined.
 
 	@section section_category_window_style_notes Notes
 
@@ -5977,6 +5995,15 @@
 			<td>
 				[X11] Define this to leave out XInput2 (libXi), which the relative mouse mode uses for the raw movement.<br>
 				The relative mode then warps the cursor back to the window center, and its deltas are accelerated like the cursor. Builds with FPL_NO_RUNTIME_LINKING need no -lXi then.
+			</td>
+			<td>Not set by default</td>
+		</tr>
+		<tr>
+			<td>Window</td>
+			<td>FPL_NO_X11_DRM</td>
+			<td>
+				[X11] Define this to leave out DRM/KMS (libdrm), which the display modes under XWayland come from.<br>
+				The display functions then return the modes XWayland makes up. Builds with FPL_NO_RUNTIME_LINKING need no -ldrm then.
 			</td>
 			<td>Not set by default</td>
 		</tr>

@@ -184,6 +184,7 @@ SOFTWARE.
 	- Additional windows next to the main window, with Multi variants of the window functions and video in every window
 	- Keyboard grab, mouse grab, cursor warp and a relative mouse mode with raw deltas, for games and virtual machine displays
 	- Physical key codes (scan codes), the horizontal mouse wheel, the side mouse buttons on X11 and mouse enter/leave events
+	- Exact refresh rates and the current mode of a display, under XWayland from DRM/KMS
 	- Windows XP support
 	- Several bugfixes
 
@@ -191,6 +192,7 @@ SOFTWARE.
 	- Changed: Renamed fplGetClipboardText() to fplClipboardGetText() and fplSetClipboardText() to fplClipboardSetText(), so the clipboard comes first in the name and the verb after it
 	- Changed: fplClipboardGetText is now returning the total number of characters required or returns zero on errors and takes a size_t as the destination length
 	- Changed: [X11] Builds with FPL_NO_RUNTIME_LINKING need libXi now (-lXi) for the relative mouse mode and the media keys, define FPL_NO_X11_XINPUT2 to build without it
+	- Changed: [X11] Builds with FPL_NO_RUNTIME_LINKING need libdrm now (-ldrm) for the display modes under XWayland, define FPL_NO_X11_DRM to build without it
 	- Changed: [Vulkan] fplVideoSurfaceVulkan.surfaceKHR is a uint64_t instead of a pointer, because VkSurfaceKHR is 64-bit on every platform
 	- Changed: [Win32] The implementation includes winsock2.h, a windows.h without WIN32_LEAN_AND_MEAN in front of it needs FPL_NO_NETWORK
 
@@ -397,6 +399,10 @@ SOFTWARE.
 	- Changed: [Win32] fplClipboardGetText() and fplClipboardSetText() fail without fplInitFlags_Window like on X11
 	- Fixed: [Win32] fplClipboardSetText() returned true and leaked the text when the system refused it
 	- Fixed: The fplWindowEventType_Shown and fplWindowEventType_Hidden of fplSetWindowVisibility() after the poll loop were cleared by the next fplWindowUpdate()
+	- New: Added field refreshRateMillihertz to fplDisplayMode
+	- New: Added function fplGetCurrentDisplayMode()
+	- New: [Win32] Exact refresh rate of the current display mode from QueryDisplayConfig()
+	- Fixed: [Win32] fplGetDisplayModes() did not set the DEVMODE size
 
 	#### Video
 	- New: Added field contextFlags to fplOpenGLSettings for debug and no error contexts (fplOpenGLContextFlags)
@@ -442,6 +448,9 @@ SOFTWARE.
 	- Fixed: The clipboard served UTF-8 for the Latin-1 target STRING and could not read from an owner that only has STRING
 	- Fixed: FPL_NO_INPUT with a window did not compile
 	- Fixed: [GLX] isVSync sets the swap interval (GLX_EXT_swap_control, GLX_MESA_swap_control or GLX_SGI_swap_control)
+	- New: Display modes under XWayland come from DRM/KMS (libdrm, loaded at runtime)
+	- Fixed: Wrong refresh rate of interlaced and double scan display modes
+	- Fixed: The display functions ignored XRandR and Xinerama with FPL_NO_RUNTIME_LINKING
 
 	## v1.0.0
 
