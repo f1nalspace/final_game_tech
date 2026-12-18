@@ -332,6 +332,7 @@ SOFTWARE.
 	- Fixed: [PipeWire] The target device was ignored, the stream always played on the default device
 	- Fixed: The memory of the audio backend did not include its fplAudioBackend header, the backend wrote past the platform memory (a crash in fplPlatformInit on 32-bit Windows)
 	- Fixed: [ALSA] snd_pcm_uframes_t and snd_pcm_sframes_t were 8 bytes instead of 4 on 32-bit platforms
+	- Fixed: [ALSA, OSS] fplPlayAudio() failed after fplStopAudio()
 	- Fixed: [ALSA] An unrecovered error counted as a full period on 32-bit platforms
 
 	#### Console
@@ -49142,6 +49143,9 @@ fpl_internal FPL_AUDIO_BACKEND_START_DEVICE_FUNC(fpl__AudioBackendAlsaStartDevic
 
 	const fpl__AlsaAudioApi *alsaApi = &impl->api;
 
+	// A previous stop left the flag set, the initial frames below would be refused
+	impl->breakMainLoop = false;
+
 	// Prepare the device
 	if (alsaApi->snd_pcm_prepare(impl->pcmDevice) < 0) {
 		FPL__ERROR(FPL__MODULE_AUDIO_ALSA, "Failed to prepare PCM device '%p'!", impl->pcmDevice);
@@ -49204,7 +49208,6 @@ fpl_internal FPL_AUDIO_BACKEND_MAIN_LOOP_FUNC(fpl__AudioBackendAlsaMainLoop) {
 	fpl__AlsaAudioBackend *impl = FPL_GET_AUDIO_BACKEND_IMPL(backend, fpl__AlsaAudioBackend);
 	fplAssert(impl != fpl_null);
 
-	impl->breakMainLoop = false;
 	while (!impl->breakMainLoop && fpl__GetAudioFramesFromClientAlsa(context, backend)) {
 	}
 }
@@ -50256,6 +50259,8 @@ fpl_internal FPL_AUDIO_BACKEND_START_DEVICE_FUNC(fpl__AudioBackendOssStartDevice
 		FPL__ERROR(FPL__MODULE_AUDIO_OSS, "OSS device is not open");
 		return fplAudioResultType_Failed;
 	}
+	// A previous stop left the flag set, the initial frames below would be refused
+	impl->breakMainLoop = false;
 	if (!fpl__GetAudioFramesFromClientOss(context, backend)) {
 		FPL__ERROR(FPL__MODULE_AUDIO_OSS, "Failed to prime OSS audio device with initial frames");
 		return fplAudioResultType_Failed;
@@ -50285,7 +50290,6 @@ fpl_internal FPL_AUDIO_BACKEND_STOP_DEVICE_FUNC(fpl__AudioBackendOssStopDevice) 
 fpl_internal FPL_AUDIO_BACKEND_MAIN_LOOP_FUNC(fpl__AudioBackendOssMainLoop) {
 	fpl__OssAudioBackend *impl = FPL_GET_AUDIO_BACKEND_IMPL(backend, fpl__OssAudioBackend);
 	fplAssert(impl != fpl_null);
-	impl->breakMainLoop = false;
 	while (!impl->breakMainLoop && fpl__GetAudioFramesFromClientOss(context, backend)) {
 	}
 }
