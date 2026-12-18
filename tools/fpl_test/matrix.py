@@ -36,7 +36,7 @@ LINUX_LIBS = ["-ldl", "-lpthread", "-lm"]
 LINUX_DIRECT_LIBS = ["-lX11", "-lXrandr", "-lXinerama", "-lXi", "-lGL", "-lvulkan", "-lasound", "-lpulse"]
 PIPEWIRE_INCLUDES = ["-I/usr/include/pipewire-0.3", "-I/usr/include/spa-0.2"]
 PIPEWIRE_LIBS = ["-lpipewire-0.3"]
-WINDOWS_DIRECT_LIBS = ["-lopengl32", "-ldsound", "-lxinput", "-lole32", "-luser32", "-lgdi32", "-lshell32", "-lvulkan-1"]
+WINDOWS_DIRECT_LIBS = ["-lopengl32", "-ldsound", "-lxinput", "-lole32", "-luser32", "-lgdi32", "-lshell32", "-lws2_32", "-liphlpapi", "-lvulkan-1"]
 
 # name -> (C compiler, C++ compiler, platform, extra flags for every step)
 TOOLCHAINS = {
