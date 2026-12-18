@@ -427,6 +427,7 @@ SOFTWARE.
 	- New: [Win32] Exact refresh rate of the current display mode from QueryDisplayConfig()
 	- Fixed: [Win32] fplGetDisplayModes() did not set the DEVMODE size
 	- Fixed: [Win32] A fullscreen with a resolution change passed a display mode without dmSize
+	- Fixed: [Win32] A fullscreen without a resolution change after one with a change never restored the resolution
 	- Fixed: [Win32] fplSetWindowResizeable() did not update the window frame
 
 	#### Video
@@ -23110,14 +23111,15 @@ fpl_internal bool fpl__Win32LeaveFullscreen(fplWindowHandle *window) {
 	const fpl__Win32AppState *win32State = &platState->win32;
 	const fpl__Win32Api *wapi = &win32State->winApi;
 	const fplWindowSettings *settings = window->settings;
-	const fpl__Win32WindowState *win32Window = &window->state->win32;
-	const fpl__Win32LastWindowInfo *fullscreenInfo = &win32Window->lastFullscreenInfo;
+	fpl__Win32WindowState *win32Window = &window->state->win32;
+	fpl__Win32LastWindowInfo *fullscreenInfo = &win32Window->lastFullscreenInfo;
 	HWND windowHandle = win32Window->windowHandle;
 	bool isShownWithoutActivation = win32Window->isShownWithoutActivation != 0;
 	fpl__Win32RestoreWindowState(wapi, fullscreenInfo, windowHandle, isShownWithoutActivation);
 	bool result;
 	if (fullscreenInfo->wasResolutionChanged) {
 		result = (wapi->user.ChangeDisplaySettingsW(fpl_null, CDS_RESET) == DISP_CHANGE_SUCCESSFUL);
+		fullscreenInfo->wasResolutionChanged = false;
 	} else {
 		result = true;
 	}
@@ -23140,12 +23142,19 @@ fpl_internal bool fpl__Win32EnterFullscreen(fplWindowHandle *window, const int32
 	fpl__win32_SetWindowLong(windowHandle, GWL_STYLE, fullscreenInfo->style & ~(WS_CAPTION | WS_THICKFRAME));
 	fpl__win32_SetWindowLong(windowHandle, GWL_EXSTYLE, fullscreenInfo->exStyle & ~(WS_EX_DLGMODALFRAME | WS_EX_WINDOWEDGE | WS_EX_CLIENTEDGE | WS_EX_STATICEDGE));
 
+	// A fullscreen without a resolution change starts from the desktop resolution, an earlier change goes back first
+	bool changeResolution = allowResolutionChange && (fullscreenWidth > 0) && (fullscreenHeight > 0);
+	if (!changeResolution && fullscreenInfo->wasResolutionChanged) {
+		wapi->user.ChangeDisplaySettingsW(fpl_null, CDS_RESET);
+		fullscreenInfo->wasResolutionChanged = false;
+	}
+
 	MONITORINFO monitor = fplZeroInit;
 	monitor.cbSize = sizeof(monitor);
 	wapi->user.GetMonitorInfoW(wapi->user.MonitorFromWindow(windowHandle, MONITOR_DEFAULTTONEAREST), &monitor);
 
 	bool result;
-	if (allowResolutionChange && (fullscreenWidth > 0) && (fullscreenHeight > 0)) {
+	if (changeResolution) {
 		int32_t useFullscreenWidth = fullscreenWidth;
 		int32_t useFullscreenHeight = fullscreenHeight;
 
@@ -23188,7 +23197,10 @@ fpl_internal bool fpl__Win32EnterFullscreen(fplWindowHandle *window, const int32
 		fullscreenSettings.dmDisplayFrequency = useRefreshRate;
 		fullscreenSettings.dmFields = DM_PELSWIDTH | DM_PELSHEIGHT | DM_BITSPERPEL | DM_DISPLAYFREQUENCY;
 		result = (wapi->user.ChangeDisplaySettingsW(&fullscreenSettings, CDS_FULLSCREEN) == DISP_CHANGE_SUCCESSFUL);
-		fullscreenInfo->wasResolutionChanged = true;
+		// A failed change keeps the resolution as it was, so the flag only follows a successful one
+		if (result) {
+			fullscreenInfo->wasResolutionChanged = true;
+		}
 	} else {
 		RECT windowRect = fplZeroInit;
 		if ((xpos != INT32_MAX) && (ypos != INT32_MAX) && (fullscreenWidth != 0) && (fullscreenHeight != 0)) {
@@ -23207,7 +23219,6 @@ fpl_internal bool fpl__Win32EnterFullscreen(fplWindowHandle *window, const int32
 		wapi->user.SetWindowPlacement(windowHandle, &placement);
 		wapi->user.SetWindowPos(windowHandle, fpl_null, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
 		result = true;
-		fullscreenInfo->wasResolutionChanged = false;
 	}
 
 	return(result);
