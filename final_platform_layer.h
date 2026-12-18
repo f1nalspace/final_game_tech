@@ -335,6 +335,7 @@ SOFTWARE.
 	- Fixed: [ALSA, OSS] fplPlayAudio() failed after fplStopAudio()
 	- Fixed: [PipeWire, PulseAudio] fplPlayAudio() returned DeviceBusy after fplStopAudio()
 	- Fixed: fplStopAudio() could return before the audio thread had stopped
+	- Fixed: [PulseAudio] fplGetAudioDeviceInfo() hung forever on an unknown device
 	- Fixed: [ALSA] An unrecovered error counted as a full period on 32-bit platforms
 
 	#### Console
@@ -51184,7 +51185,7 @@ fpl_internal void fpl__PulseAudioStreamWriteCallback(pa_stream *stream, size_t r
 	}
 }
 
-// Sink-info-list callback. Fires once per sink, then once more with eol > 0 as terminator.
+// Sink-info-list callback. Fires once per sink, then once more with eol > 0 as terminator, or only once with eol < 0 on an error (e.g. an unknown sink index).
 // Fills the iteration context in the backend with one fplAudioDeviceInfo record per sink.
 fpl_internal void fpl__PulseAudioSinkInfoListCallback(pa_context *context, const pa_sink_info *info, int eol, void *userData) {
 	FPL__UNUSED(context);
@@ -51193,7 +51194,7 @@ fpl_internal void fpl__PulseAudioSinkInfoListCallback(pa_context *context, const
 	fplAssert(pulseAudioBackend != fpl_null);
 	const fpl__PulseAudioApi *pulseAudioApi = &pulseAudioBackend->api;
 	fpl__PulseDeviceIterationContext *iter = &pulseAudioBackend->iterContext;
-	if (eol > 0) {
+	if (eol != 0) {
 		iter->isDone = 1;
 		pulseAudioApi->pa_threaded_mainloop_signal(pulseAudioBackend->mainloop, 0);
 		return;
