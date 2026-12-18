@@ -449,6 +449,10 @@ SOFTWARE.
 	- Fixed: [GLX] A context version the driver rejects ended the process with an X error
 	- Fixed: [GLX] An uninitialized context was destroyed when neither a visual nor a frame buffer config was found
 	- Fixed: [WGL] The legacy context leaked when no modern context could be requested
+	- Fixed: [WGL] An uninitialized pixel format was used when no format matched the multisampling count
+	- Fixed: [X11] The software backend leaked a graphics context and an image on every back buffer rebuild
+	- Fixed: [X11] The software back buffer of the main window lost its content on every move
+	- Changed: The output rectangle of the main window survives a back buffer resize
 	- Fixed: [Vulkan] 32-bit builds used pointers for the 64-bit surface and debug messenger handles
 
 	#### X11
@@ -11998,7 +12002,7 @@ fpl_common_api bool fplResizeVideoBackBuffer(const uint32_t width, const uint32_
 * @param[in] height The height in pixels.
 * @return Returns true when the video backbuffer could be resized, false for an unknown window, without video, when the video backend has no backbuffer or the size is empty.
 * @note With @ref fplVideoSettings::isAutoSize the backbuffer of every window follows the size of its window by itself.
-* @note The resized backbuffer is filled with the background color of the window. An additional window keeps its backbuffer when the size does not change, and when the new one cannot be allocated.
+* @note The resized backbuffer is filled with the background color of the window. Every window keeps its backbuffer when the size does not change, an additional window also when the new one cannot be allocated. The output rectangle survives the resize.
 * @see fplResizeVideoBackBuffer()
 */
 fpl_common_api bool fplVideoResizeBackBufferMulti(fplWindowHandle *window, const uint32_t width, const uint32_t height);
@@ -44017,10 +44021,14 @@ fpl_internal FPL__FUNC_VIDEO_BACKEND_PREPAREWINDOW(fpl__VideoBackend_Win32OpenGL
 												FPL__WGL_SAMPLES_ARB, multisampleCount,
 												0
 											};
-											int pixelFormat;
-											UINT numFormats;
-											if (glApi.wglChoosePixelFormatARB(tempDC, pixelAttribs, NULL, 1, &pixelFormat, &numFormats)) {
+											// The call succeeds without a matching format too, then numFormats is zero and pixelFormat untouched
+											int pixelFormat = 0;
+											UINT numFormats = 0;
+											BOOL choosePixelFormatResult = glApi.wglChoosePixelFormatARB(tempDC, pixelAttribs, NULL, 1, &pixelFormat, &numFormats);
+											if (choosePixelFormatResult && numFormats > 0) {
 												nativeWindowState->pixelFormat = pixelFormat;
+											} else {
+												FPL__WARNING(FPL__MODULE_VIDEO_OPENGL, "No pixel format with %d samples found, falling back to the legacy pixel format", multisampleCount);
 											}
 										}
 										glApi.wglMakeCurrent(fpl_null, fpl_null);
@@ -45157,11 +45165,13 @@ fpl_internal FPL__FUNC_VIDEO_BACKEND_SHUTDOWN(fpl__VideoBackend_X11Software_Shut
 	fpl__VideoBackendX11Software *nativeBackend = (fpl__VideoBackendX11Software *)backend;
 
 	if (nativeBackend->buffer != fpl_null) {
-		// @NOTE(final): Dont use XDestroyImage here, as it points to the backbuffer memory directly - which is released later
+		// @NOTE(final): Dont use XDestroyImage here, as it points to the backbuffer memory directly - which is released later, XFree releases the image structure only
+		x11Api->XFree(nativeBackend->buffer);
 		nativeBackend->buffer = fpl_null;
 	}
 
 	if (nativeBackend->graphicsContext != fpl_null) {
+		x11Api->XFreeGC(nativeWindowState->display, nativeBackend->graphicsContext);
 		nativeBackend->graphicsContext = fpl_null;
 	}
 }
@@ -55243,8 +55253,24 @@ fpl_common_api bool fplVideoResizeBackBufferMulti(fplWindowHandle *window, const
 	}
 	// The main window builds the video backend anew, as it always did
 	if (window->isMain) {
+#if defined(FPL__ENABLE_VIDEO_SOFTWARE)
+		fplVideoBackBuffer *mainBackbuffer = &videoState->data.backbuffer;
+		fplVideoRect outputRect = mainBackbuffer->outputRect;
+		fpl_b32 useOutputRect = mainBackbuffer->useOutputRect;
+		// Moving or restacking a window reports the same size again, the back buffer keeps its content then
+		if (videoState->backendType == fplVideoBackendType_Software && mainBackbuffer->width == width && mainBackbuffer->height == height) {
+			return(true);
+		}
+#endif
 		fpl__ShutdownVideoBackend(appState, videoState);
 		bool result = fpl__InitializeVideoBackend(videoState->backendType, &appState->currentSettings.video, width, height, appState, videoState);
+#if defined(FPL__ENABLE_VIDEO_SOFTWARE)
+		// The output rectangle belongs to the app, it survives the resize
+		if (result && videoState->backendType == fplVideoBackendType_Software) {
+			mainBackbuffer->outputRect = outputRect;
+			mainBackbuffer->useOutputRect = useOutputRect;
+		}
+#endif
 		return(result);
 	}
 	if (!fpl__CheckVideoWindow(videoState, window)) {
