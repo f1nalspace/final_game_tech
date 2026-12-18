@@ -348,6 +348,7 @@ SOFTWARE.
 	- Fixed: [X11] Media and volume keys were reported as fplKey_None
 	- New: [X11] Media and volume keys reach the focused window even while the desktop uses them as global shortcuts, read from XInput2 raw key events
 	- Fixed: [X11/Win32] Undefined behavior (1 << 31) in the key press handling
+	- Fixed: [Win32] The virtual keys 0x01 and 0x03 (Ctrl+Break) were reported as Escape
 
 	#### Window
 	- New: Added field initialState to fplWindowSettings, the fplWindowState the window starts in (fplWindowState_Fullscreen is the same as isFullscreen)
@@ -24732,12 +24733,9 @@ fpl_internal bool fpl__Win32InitWindow(fplWindowHandle *window, const fplSetting
 	if (window->isMain) {
 		// Init keymap
 		fplClearStruct(platformWindow->keyMap);
-		for (int i = 0; i < 256; ++i) {
-			int vk = wapi->user.MapVirtualKeyW(MAPVK_VSC_TO_VK, i);
-			if (vk == 0) {
-				vk = i;
-			}
-			platformWindow->keyMap[i] = fpl__Win32TranslateVirtualKey(wapi, vk);
+		// The key map is indexed by the virtual key
+		for (int virtualKey = 0; virtualKey < 256; ++virtualKey) {
+			platformWindow->keyMap[virtualKey] = fpl__Win32TranslateVirtualKey(wapi, virtualKey);
 		}
 
 		// Hint for windows to know, that the application is in use always
@@ -25853,12 +25851,9 @@ fpl_internal bool fpl__InputBackendWin32_PollKeyboard(fpl__InputBackendWin32 *ba
 	const fpl__Win32Api *wapi = &appState->winApi;
 	fplClearStruct(outState);
 	outState->modifiers = fpl__Win32GetKeyboardModifiers(wapi);
+	// The key code is the virtual key
 	for (uint32_t keyCode = 0; keyCode < 256; ++keyCode) {
-		int k = wapi->user.MapVirtualKeyW(MAPVK_VSC_TO_VK, keyCode);
-		if (k == 0) {
-			k = (int)keyCode;
-		}
-		bool down = fpl__Win32IsKeyDown(wapi, k);
+		bool down = fpl__Win32IsKeyDown(wapi, (int)keyCode);
 		outState->keyStatesRaw[keyCode] = down;
 #		if defined(FPL__ENABLE_WINDOW)
 		if (!backend->detached) {
