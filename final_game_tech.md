@@ -16,9 +16,11 @@ Core library is the Final Platform Layer (FPL) library that contains various dem
 ├── final_tiletrace.hpp             # Single-header-file contour tile tracing library (C++/11)
 ├── final_ui.h                      # Single-header-file immediate mode user interface library (C99)
 ├── final_ui_texteditor.h           # Single-header-file code and text editor widget for final_ui.h (C99)
+├── final_font.h                    # Single-header-file font atlas generator and text layouter with full unicode (C99)
 ├── apps/
 │   ├── EnumToSwitchConverter/      # C# GUI tool to convert enums to switch statements
 │   ├── FontRendering/              # C++ font rendering tool using stb_truetype
+│   ├── fonttest/                   # C tests and benchmark for final_font.h against final_fontloader.h
 │   ├── gamepaddbgen/               # C tool for generating gamepad database
 │   ├── OpenGLExtParser/            # C++ parser for OpenGL extensions
 │   ├── ProtParser/                 # C# prototype/function parser generator
@@ -27,6 +29,7 @@ Core library is the Final Platform Layer (FPL) library that contains various dem
 ├── demos/
 │   ├── Final_Testbed/              # Playground for testing font loading and game platform
 │   ├── FMEM_Test/                  # Tests for final_memory.h
+│   ├── FNT_TextRenderer/           # Demo for final_font.h: english, german and japanese text, atlas textures
 │   ├── FOGL_Test/                  # Tests for final_dynamic_opengl.h
 │   ├── FTT_TileTracingDemo/        # Demo for final_tiletrace.hpp
 │   ├── FUI_Diff/                   # Diff viewer built on final_ui_texteditor.h, unified and side by side
@@ -36,6 +39,7 @@ Core library is the Final Platform Layer (FPL) library that contains various dem
 │   ├── FUI_Test/                   # Demo for final_ui.h on FPL and legacy OpenGL
 │   ├── FXML_Test/                  # Tests for final_xml.h
 │   ├── Final_AudioTest/            # Audio format conversion testing
+│   ├── Final_FontTest/             # Playground for final_font.h with font fallback and kanji textures
 │   ├── FPL_AudioPlayer/            # Full-featured audio playback demo
 │   ├── FPL_Chat/                   # Chat with a window, host or client, binary protocol
 │   ├── FPL_Console/                # Hello-World console application
@@ -81,6 +85,7 @@ Core library is the Final Platform Layer (FPL) library that contains various dem
 │       ├── final_debug.h           # Debug utilities
 │       ├── final_fontloader.h      # Font file loader
 │       ├── final_fonts.h           # Embedded font data
+│       ├── font_kleeone_regular.h  # Embedded Klee One font data (japanese)
 │       ├── final_game.h            # API of the Game framework
 │       ├── final_gameplatform.h    # Implementation of the Game framework
 │       ├── final_geometry.h        # Geometric shapes and operations
@@ -416,6 +421,17 @@ The same interface as FUI_Test - including the project tree - built on the Final
 - Uses final_gameplatform.h, final_render.h, final_assets.h and the game memory block
 - Wears a teal accent and names its host in the status bar, so a screenshot says which of the two demos it came from
 
+#### FNT_TextRenderer
+Demonstrates final_font.h on FPL and legacy OpenGL:
+- English, german and japanese text from one atlas: Noto Sans for latin, Klee One for kana and kanji, the second font fills in what the first lacks
+- Five sample texts with kerning, multiple lines, tabs, missing glyphs and broken UTF-8 shown as U+FFFD
+- An atlas view that steps through every texture, with the code point ranges and the glyph rectangles in it
+
+#### Final_FontTest
+Playground for final_font.h:
+- Bakes latin, kana and all kanji of Klee One at 128 px into several textures
+- Draws baseline, ascent, descent, quads and ink bounds, in Y-down and cartesian coordinates
+
 ## Additional Libraries
 
 ### Top-level Single-Header Libraries
@@ -428,6 +444,7 @@ The same interface as FUI_Test - including the project tree - built on the Final
 - **final_tiletrace.hpp**: C++/11 contour tile tracing for solid tilemaps
 - **final_ui.h**: Immediate mode user interface library, renderer agnostic
 - **final_ui_texteditor.h**: Code and text editor widget for final_ui.h - gap buffer, line index, lexer, undo, find and replace, encodings and word wrap
+- **final_font.h**: Font atlas generator and text layouter - full unicode with UTF-8, several fonts with fallback, glyphs spread over several atlas textures, kerning
 
 ### demos/additions/
 
@@ -446,6 +463,7 @@ Rendering:
 - **final_opengl_render.h**: OpenGL rendering backend
 - **final_graphics.h**: Graphics utilities
 - **final_fonts.h**: Embedded font data
+- **font_kleeone_regular.h**: Embedded Klee One font data, japanese with all kanji
 - **final_fontloader.h**: Font file loader
 
 User Interface:
@@ -471,6 +489,7 @@ Utilities:
 
 - **EnumToSwitchConverter**: C# GUI tool to convert enum definitions to switch/case statements
 - **FontRendering**: C++ tool for font rendering using stb_truetype.h
+- **fonttest**: C tests and benchmark for final_font.h, compared with final_fontloader.h
 - **gamepaddbgen**: C tool for generating gamepad database
 - **OpenGLExtParser**: C++ parser that processes OpenGL extension specifications
 - **ProtParser**: C# tool to parse and generate prototype/function declarations
