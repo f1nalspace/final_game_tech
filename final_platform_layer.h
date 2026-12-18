@@ -442,6 +442,7 @@ SOFTWARE.
 	- New: The clipboard releases the text it owns when another application takes the selection away
 	- New: XInput2 (libXi) is loaded at runtime when it is available, it gives the raw movement of the relative mouse mode - without it the mode warps the cursor back to the window center
 	- Fixed: fplPollEvent(), fplPollEvents(), fplQueryCursorPosition() and the display functions crashed without fplInitFlags_Window
+	- Fixed: C++ builds with FPL_NO_RUNTIME_LINKING and FPL_NO_PLATFORM_INCLUDES did not link
 	- Fixed: fplClipboardGetText() failed or reserved too much memory when the owner announced a huge INCR size
 	- Fixed: A drag source that was gone or made up ended the process
 	- Fixed: A chunked clipboard transfer kept the property events of the receiving window selected
@@ -15596,7 +15597,11 @@ typedef FPL__FUNC_X11_XRaiseWindow(fpl__func_x11_XRaiseWindow);
 
 
 // Direct extern declarations for non-runtime-linking builds (no X11 headers present)
+// The X11 library exports C symbols - C linkage is required so C++ builds do not mangle them
 #if defined(FPL_NO_RUNTIME_LINKING) && !defined(FPL__HAS_PLATFORM_INCLUDES)
+#if defined(__cplusplus)
+extern "C" {
+#endif
 extern FPL__FUNC_X11_XAllocSizeHints(XAllocSizeHints);
 extern FPL__FUNC_X11_XChangeProperty(XChangeProperty);
 extern FPL__FUNC_X11_XCheckTypedWindowEvent(XCheckTypedWindowEvent);
@@ -15689,6 +15694,9 @@ extern FPL__FUNC_X11_XNextRequest(XNextRequest);
 extern FPL__FUNC_X11_XUnmapWindow(XUnmapWindow);
 extern FPL__FUNC_X11_XUnsetICFocus(XUnsetICFocus);
 extern FPL__FUNC_X11_Xutf8LookupString(Xutf8LookupString);
+#if defined(__cplusplus)
+}
+#endif
 #endif
 
 typedef struct fpl__X11Api {
@@ -44359,7 +44367,11 @@ typedef FPL__FUNC_GLX_glXSwapIntervalSGI(fpl__func_glx_glXSwapIntervalSGI);
 
 
 // Direct extern declarations for non-runtime-linking builds (no X11 headers present)
+// The GL library exports C symbols - C linkage is required so C++ builds do not mangle them
 #if defined(FPL_NO_RUNTIME_LINKING) && !defined(FPL__HAS_PLATFORM_INCLUDES)
+#if defined(__cplusplus)
+extern "C" {
+#endif
 extern FPL__FUNC_GLX_glXChooseFBConfig(glXChooseFBConfig);
 extern FPL__FUNC_GLX_glXChooseVisual(glXChooseVisual);
 extern FPL__FUNC_GLX_glXCreateContext(glXCreateContext);
@@ -44377,6 +44389,9 @@ extern FPL__FUNC_GLX_glXQueryExtension(glXQueryExtension);
 extern FPL__FUNC_GLX_glXQueryExtensionsString(glXQueryExtensionsString);
 extern FPL__FUNC_GLX_glXQueryVersion(glXQueryVersion);
 extern FPL__FUNC_GLX_glXSwapBuffers(glXSwapBuffers);
+#if defined(__cplusplus)
+}
+#endif
 #endif
 
 typedef struct fpl__X11VideoOpenGLApi {
