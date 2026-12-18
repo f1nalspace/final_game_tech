@@ -27,7 +27,9 @@ for rendering text in custom rendering engines.
 	Limitations
 -------------------------------------------------------------------------------
 
-- Kerning pairs are read out of the font for every pair of glyphs in the kerning ranges of a font (N^2),
+- Kerning pairs are read straight out of the GPOS and kern tables, the same pairs stb_truetype finds:
+  x advance pair adjustments (GPOS lookup types 2 and 9) and the first kern subtable for pairs without a GPOS value.
+- The kerning table of a font is dense, (kerning glyphs + 1)^2 floats,
   so only enable kerning for ranges that need it (latin, greek, cyrillic), not for CJK.
   At most FNT_MAX_KERNING_GLYPH_COUNT glyphs per font take part in kerning.
 - No shaping: no ligatures, no right-to-left, no combining of marks.
@@ -123,7 +125,7 @@ SOFTWARE.
 
 /*!
 	\file final_font.h
-	\version v0.5.0 alpha
+	\version v0.5.1 alpha
 	\author Torsten Spaete
 	\brief Final Font (FNT) - A open source C99 single header file bitmap font atlas creator library.
 */
@@ -137,6 +139,9 @@ SOFTWARE.
 /*!
 	\page page_changelog Changelog
 	\tableofcontents
+
+	# v0.5.1 alpha:
+	- Changed: Kerning pairs are read straight out of the GPOS and kern tables
 
 	# v0.5.0 alpha:
 	- New: Full unicode code space, fntCodePoint is 32-bit
@@ -170,7 +175,6 @@ SOFTWARE.
 	\tableofcontents
 
 	- Custom allocator support
-	- Read kerning pairs straight out of the kern/GPOS tables instead of asking for every pair
 	- Shrink the last bitmap to its used height
 */
 
@@ -680,6 +684,79 @@ extern "C" {
 #define FNT__UTF8_CONTINUATION_SHIFT 6
 #define FNT__UTF8_TRANSITION_OFFSET 256
 #define FNT__UTF8_STATE_STRIDE 16
+
+// OpenType tables are big-endian, field and record positions are byte offsets
+#define FNT__BYTE_SHIFT 8
+#define FNT__UINT16_SHIFT 16
+#define FNT__OT_UINT16_SIZE 2
+#define FNT__OT_RANGE_RECORD_SIZE 6
+#define FNT__OT_RANGE_END_FIELD 2
+#define FNT__OT_RANGE_VALUE_FIELD 4
+#define FNT__OT_INVALID_CLASS 0xFFFFu
+
+#define FNT__OT_COVERAGE_FORMAT_GLYPHS 1
+#define FNT__OT_COVERAGE_FORMAT_RANGES 2
+#define FNT__OT_COVERAGE_HEADER_SIZE 4
+#define FNT__OT_COVERAGE_COUNT_FIELD 2
+#define FNT__OT_COVERAGE_RECORDS 4
+
+#define FNT__OT_CLASSDEF_FORMAT_GLYPHS 1
+#define FNT__OT_CLASSDEF_FORMAT_RANGES 2
+#define FNT__OT_CLASSDEF_GLYPHS_HEADER_SIZE 6
+#define FNT__OT_CLASSDEF_START_GLYPH_FIELD 2
+#define FNT__OT_CLASSDEF_GLYPH_COUNT_FIELD 4
+#define FNT__OT_CLASSDEF_CLASS_VALUES 6
+#define FNT__OT_CLASSDEF_RANGES_HEADER_SIZE 4
+#define FNT__OT_CLASSDEF_RANGE_COUNT_FIELD 2
+#define FNT__OT_CLASSDEF_RANGE_RECORDS 4
+
+#define FNT__GPOS_HEADER_SIZE 10
+#define FNT__GPOS_MAJOR_VERSION 1
+#define FNT__GPOS_MAX_MINOR_VERSION 1
+#define FNT__GPOS_MINOR_VERSION_FIELD 2
+#define FNT__GPOS_LOOKUP_LIST_FIELD 8
+#define FNT__GPOS_LOOKUP_OFFSETS 2
+#define FNT__GPOS_LOOKUP_HEADER_SIZE 6
+#define FNT__GPOS_LOOKUP_SUBTABLE_COUNT_FIELD 4
+#define FNT__GPOS_LOOKUP_SUBTABLE_OFFSETS 6
+#define FNT__GPOS_LOOKUP_TYPE_PAIR 2
+#define FNT__GPOS_LOOKUP_TYPE_EXTENSION 9
+#define FNT__GPOS_EXTENSION_SIZE 8
+#define FNT__GPOS_EXTENSION_FORMAT 1
+#define FNT__GPOS_EXTENSION_TYPE_FIELD 2
+#define FNT__GPOS_EXTENSION_OFFSET_FIELD 4
+#define FNT__GPOS_PAIR_MIN_SIZE 4
+#define FNT__GPOS_PAIR_COMMON_HEADER_SIZE 8
+#define FNT__GPOS_PAIR_COVERAGE_FIELD 2
+#define FNT__GPOS_PAIR_VALUE_FORMAT1_FIELD 4
+#define FNT__GPOS_PAIR_VALUE_FORMAT2_FIELD 6
+#define FNT__GPOS_PAIR_FORMAT_SETS 1
+#define FNT__GPOS_PAIR_FORMAT_CLASSES 2
+#define FNT__GPOS_PAIR_VALUE_FORMAT_X_ADVANCE 0x0004u
+#define FNT__GPOS_PAIR_VALUE_FORMAT_X_ADVANCE_DEVICE 0x0044u
+#define FNT__GPOS_PAIR_X_ADVANCE_RECORD_SIZE 2
+#define FNT__GPOS_PAIR_X_ADVANCE_DEVICE_RECORD_SIZE 4
+#define FNT__GPOS_PAIR_SETS_HEADER_SIZE 10
+#define FNT__GPOS_PAIR_SET_COUNT_FIELD 8
+#define FNT__GPOS_PAIR_SET_OFFSETS 10
+#define FNT__GPOS_PAIR_SET_RECORDS 2
+#define FNT__GPOS_PAIR_SET_VALUE_FIELD 2
+#define FNT__GPOS_PAIR_CLASSES_HEADER_SIZE 16
+#define FNT__GPOS_PAIR_CLASSDEF1_FIELD 8
+#define FNT__GPOS_PAIR_CLASSDEF2_FIELD 10
+#define FNT__GPOS_PAIR_CLASS1_COUNT_FIELD 12
+#define FNT__GPOS_PAIR_CLASS2_COUNT_FIELD 14
+#define FNT__GPOS_PAIR_CLASS_RECORDS 16
+
+#define FNT__KERN_HEADER_SIZE 18
+#define FNT__KERN_TABLE_COUNT_FIELD 2
+#define FNT__KERN_COVERAGE_FIELD 8
+#define FNT__KERN_PAIR_COUNT_FIELD 10
+#define FNT__KERN_PAIRS 18
+#define FNT__KERN_PAIR_SIZE 6
+#define FNT__KERN_RIGHT_FIELD 2
+#define FNT__KERN_VALUE_FIELD 4
+#define FNT__KERN_COVERAGE_HORIZONTAL_FORMAT0 1
 
 #define FNT__MIN(a, b) ((a) < (b) ? (a) : (b))
 #define FNT__MAX(a, b) ((a) > (b) ? (a) : (b))
@@ -1653,16 +1730,604 @@ extern "C" {
 		return(true);
 	}
 
-	static bool fnt__ReadKerningPair(fntFontAtlas *atlas, fntFont *font, const stbtt_fontinfo *fontInfo, const uint32_t leftGlyphIndex, const uint32_t rightGlyphIndex, const float rawToUnits) {
-		int leftFontGlyph = atlas->glyphs[leftGlyphIndex].fontGlyphIndex;
-		int rightFontGlyph = atlas->glyphs[rightGlyphIndex].fontGlyphIndex;
-		int kerningRaw = stbtt_GetGlyphKernAdvance(fontInfo, leftFontGlyph, rightFontGlyph);
-		if (kerningRaw == 0) {
+	//
+	// Kerning tables
+	//
+
+	// The font data the kerning tables are read from, every read is checked against its size
+	typedef struct fnt__FontBytes {
+		//! The font data
+		const uint8_t *data;
+		//! The number of bytes
+		size_t size;
+	} fnt__FontBytes;
+
+	static inline bool fnt__HasFontBytes(const fnt__FontBytes *bytes, const size_t offset, const size_t length) {
+		bool result = offset <= bytes->size && length <= bytes->size - offset;
+		return(result);
+	}
+
+	static inline uint16_t fnt__ReadFontUInt16(const fnt__FontBytes *bytes, const size_t offset) {
+		const uint8_t *source = bytes->data + offset;
+		uint32_t high = (uint32_t)source[0] << FNT__BYTE_SHIFT;
+		uint16_t result = (uint16_t)(high | (uint32_t)source[1]);
+		return(result);
+	}
+
+	static inline int16_t fnt__ReadFontInt16(const fnt__FontBytes *bytes, const size_t offset) {
+		uint16_t value = fnt__ReadFontUInt16(bytes, offset);
+		int16_t result = (int16_t)value;
+		return(result);
+	}
+
+	static inline uint32_t fnt__ReadFontUInt32(const fnt__FontBytes *bytes, const size_t offset) {
+		uint32_t high = fnt__ReadFontUInt16(bytes, offset);
+		uint32_t low = fnt__ReadFontUInt16(bytes, offset + FNT__OT_UINT16_SIZE);
+		uint32_t result = (high << FNT__UINT16_SHIFT) | low;
+		return(result);
+	}
+
+	// Binary search in sorted range records (first glyph, last glyph, value), the caller checked that all records lie inside the font data
+	static bool fnt__FindGlyphRange(const fnt__FontBytes *bytes, const size_t recordsOffset, const uint32_t recordCount, const uint32_t glyph, size_t *outRecordOffset) {
+		uint32_t low = 0;
+		uint32_t high = recordCount;
+		while (low < high) {
+			uint32_t middle = low + (high - low) / 2;
+			size_t recordOffset = recordsOffset + (size_t)middle * FNT__OT_RANGE_RECORD_SIZE;
+			uint32_t firstGlyph = fnt__ReadFontUInt16(bytes, recordOffset);
+			uint32_t lastGlyph = fnt__ReadFontUInt16(bytes, recordOffset + FNT__OT_RANGE_END_FIELD);
+			if (glyph < firstGlyph) {
+				high = middle;
+			} else if (glyph > lastGlyph) {
+				low = middle + 1;
+			} else {
+				*outRecordOffset = recordOffset;
+				return(true);
+			}
+		}
+		return(false);
+	}
+
+	// The coverage index of a glyph, -1 when the coverage table does not cover it
+	static int32_t fnt__GetCoverageIndex(const fnt__FontBytes *bytes, const size_t coverageOffset, const uint32_t glyph) {
+		if (!fnt__HasFontBytes(bytes, coverageOffset, FNT__OT_COVERAGE_HEADER_SIZE)) {
+			return(-1);
+		}
+		uint16_t format = fnt__ReadFontUInt16(bytes, coverageOffset);
+		uint32_t recordCount = fnt__ReadFontUInt16(bytes, coverageOffset + FNT__OT_COVERAGE_COUNT_FIELD);
+		size_t recordsOffset = coverageOffset + FNT__OT_COVERAGE_RECORDS;
+		if (format == FNT__OT_COVERAGE_FORMAT_GLYPHS) {
+			size_t recordsSize = (size_t)recordCount * FNT__OT_UINT16_SIZE;
+			if (!fnt__HasFontBytes(bytes, recordsOffset, recordsSize)) {
+				return(-1);
+			}
+			uint32_t low = 0;
+			uint32_t high = recordCount;
+			while (low < high) {
+				uint32_t middle = low + (high - low) / 2;
+				size_t glyphOffset = recordsOffset + (size_t)middle * FNT__OT_UINT16_SIZE;
+				uint32_t coveredGlyph = fnt__ReadFontUInt16(bytes, glyphOffset);
+				if (glyph < coveredGlyph) {
+					high = middle;
+				} else if (glyph > coveredGlyph) {
+					low = middle + 1;
+				} else {
+					return((int32_t)middle);
+				}
+			}
+		} else if (format == FNT__OT_COVERAGE_FORMAT_RANGES) {
+			size_t recordsSize = (size_t)recordCount * FNT__OT_RANGE_RECORD_SIZE;
+			if (!fnt__HasFontBytes(bytes, recordsOffset, recordsSize)) {
+				return(-1);
+			}
+			size_t rangeOffset;
+			if (fnt__FindGlyphRange(bytes, recordsOffset, recordCount, glyph, &rangeOffset)) {
+				uint32_t firstGlyph = fnt__ReadFontUInt16(bytes, rangeOffset);
+				uint32_t firstCoverageIndex = fnt__ReadFontUInt16(bytes, rangeOffset + FNT__OT_RANGE_VALUE_FIELD);
+				int32_t result = (int32_t)(firstCoverageIndex + glyph - firstGlyph);
+				return(result);
+			}
+		}
+		return(-1);
+	}
+
+	// The class of a glyph, 0 when the class definition leaves it out and -1 for an unsupported or broken class definition
+	static int32_t fnt__GetGlyphClass(const fnt__FontBytes *bytes, const size_t classDefOffset, const uint32_t glyph) {
+		if (!fnt__HasFontBytes(bytes, classDefOffset, FNT__OT_UINT16_SIZE)) {
+			return(-1);
+		}
+		uint16_t format = fnt__ReadFontUInt16(bytes, classDefOffset);
+		if (format == FNT__OT_CLASSDEF_FORMAT_GLYPHS) {
+			if (!fnt__HasFontBytes(bytes, classDefOffset, FNT__OT_CLASSDEF_GLYPHS_HEADER_SIZE)) {
+				return(-1);
+			}
+			uint32_t startGlyph = fnt__ReadFontUInt16(bytes, classDefOffset + FNT__OT_CLASSDEF_START_GLYPH_FIELD);
+			uint32_t glyphCount = fnt__ReadFontUInt16(bytes, classDefOffset + FNT__OT_CLASSDEF_GLYPH_COUNT_FIELD);
+			if (glyph < startGlyph || glyph >= startGlyph + glyphCount) {
+				return(0);
+			}
+			size_t valueOffset = classDefOffset + FNT__OT_CLASSDEF_CLASS_VALUES + (size_t)(glyph - startGlyph) * FNT__OT_UINT16_SIZE;
+			if (!fnt__HasFontBytes(bytes, valueOffset, FNT__OT_UINT16_SIZE)) {
+				return(-1);
+			}
+			int32_t result = fnt__ReadFontUInt16(bytes, valueOffset);
+			return(result);
+		}
+		if (format == FNT__OT_CLASSDEF_FORMAT_RANGES) {
+			if (!fnt__HasFontBytes(bytes, classDefOffset, FNT__OT_CLASSDEF_RANGES_HEADER_SIZE)) {
+				return(-1);
+			}
+			uint32_t recordCount = fnt__ReadFontUInt16(bytes, classDefOffset + FNT__OT_CLASSDEF_RANGE_COUNT_FIELD);
+			size_t recordsOffset = classDefOffset + FNT__OT_CLASSDEF_RANGE_RECORDS;
+			size_t recordsSize = (size_t)recordCount * FNT__OT_RANGE_RECORD_SIZE;
+			if (!fnt__HasFontBytes(bytes, recordsOffset, recordsSize)) {
+				return(-1);
+			}
+			size_t rangeOffset;
+			if (!fnt__FindGlyphRange(bytes, recordsOffset, recordCount, glyph, &rangeOffset)) {
+				return(0);
+			}
+			int32_t result = fnt__ReadFontUInt16(bytes, rangeOffset + FNT__OT_RANGE_VALUE_FIELD);
+			return(result);
+		}
+		return(-1);
+	}
+
+	typedef enum fnt__PairSubtableKind {
+		//! Unsupported format or value format, a covered left glyph ends the GPOS lookup like in stb_truetype
+		fnt__PairSubtableKind_Stop = 0,
+		//! PairPos format 1, a set of right glyphs per left glyph
+		fnt__PairSubtableKind_Sets,
+		//! PairPos format 2, a value per pair of glyph classes
+		fnt__PairSubtableKind_Classes,
+	} fnt__PairSubtableKind;
+
+	typedef struct fnt__PairSubtable {
+		//! Offset of the PairPos subtable in the font data
+		size_t offset;
+		//! Offset of its coverage table in the font data
+		size_t coverageOffset;
+		//! Format 2: the class of every kerning candidate in the second class definition, FNT__OT_INVALID_CLASS for none
+		uint16_t *candidateClasses;
+		//! How the subtable is read
+		fnt__PairSubtableKind kind;
+		//! The bytes of one value record: the x advance, maybe followed by a device table offset
+		uint32_t valueRecordSize;
+	} fnt__PairSubtable;
+
+	// Reads the kerning of the kerning candidates of one font straight out of its GPOS and kern tables, one left candidate (row) at a time.
+	// The values match stbtt_GetGlyphKernAdvance(): the first GPOS pair adjustment that has the pair wins, the kern table only fills the pairs GPOS leaves at zero.
+	typedef struct fnt__KerningReader {
+		//! The font data
+		fnt__FontBytes bytes;
+		//! The PairPos subtables of the GPOS table in lookup order
+		fnt__PairSubtable *subtables;
+		//! The classes of the format 2 subtables, one block of candidates per subtable
+		uint16_t *candidateClasses;
+		//! The font glyph of every kerning candidate
+		uint32_t *candidateGlyphs;
+		//! The first kerning candidate per font glyph, FNT__INVALID_INDEX for none
+		uint32_t *firstCandidates;
+		//! The next kerning candidate with the same font glyph, FNT__INVALID_INDEX for none
+		uint32_t *nextCandidates;
+		//! The row in which a candidate got its value
+		uint32_t *valueRows;
+		//! The raw kerning value per candidate, valid when its value row is the current row
+		int32_t *rowValues;
+		//! The right candidates of the current row with a value other than zero
+		uint32_t *rowCandidates;
+		//! Offset of the pairs of the kern table in the font data
+		size_t kernPairsOffset;
+		//! The number of pairs in the kern table, zero without a usable kern table
+		uint32_t kernPairCount;
+		//! The number of PairPos subtables
+		uint32_t subtableCount;
+		//! The capacity of PairPos subtables
+		uint32_t subtableCapacity;
+		//! The number of kerning candidates
+		uint32_t candidateCount;
+		//! The number of glyphs in the font
+		uint32_t fontGlyphCount;
+		//! The current row, the first row is one
+		uint32_t row;
+		//! The number of right candidates of the current row with a value
+		uint32_t rowCandidateCount;
+	} fnt__KerningReader;
+
+	// Unsupported formats and value formats become a stop, stb_truetype ends its lookup at them
+	static void fnt__DescribePairSubtable(const fnt__FontBytes *bytes, const size_t subtableOffset, fnt__PairSubtable *outSubtable) {
+		FNT_MEMSET(outSubtable, 0, sizeof(*outSubtable));
+		uint32_t coverageField = fnt__ReadFontUInt16(bytes, subtableOffset + FNT__GPOS_PAIR_COVERAGE_FIELD);
+		outSubtable->offset = subtableOffset;
+		outSubtable->coverageOffset = subtableOffset + coverageField;
+		outSubtable->kind = fnt__PairSubtableKind_Stop;
+		if (!fnt__HasFontBytes(bytes, subtableOffset, FNT__GPOS_PAIR_COMMON_HEADER_SIZE)) {
+			return;
+		}
+		uint16_t format = fnt__ReadFontUInt16(bytes, subtableOffset);
+		uint16_t valueFormat1 = fnt__ReadFontUInt16(bytes, subtableOffset + FNT__GPOS_PAIR_VALUE_FORMAT1_FIELD);
+		uint16_t valueFormat2 = fnt__ReadFontUInt16(bytes, subtableOffset + FNT__GPOS_PAIR_VALUE_FORMAT2_FIELD);
+		if (valueFormat2 != 0) {
+			return;
+		}
+		if (valueFormat1 == FNT__GPOS_PAIR_VALUE_FORMAT_X_ADVANCE) {
+			outSubtable->valueRecordSize = FNT__GPOS_PAIR_X_ADVANCE_RECORD_SIZE;
+		} else if (valueFormat1 == FNT__GPOS_PAIR_VALUE_FORMAT_X_ADVANCE_DEVICE) {
+			outSubtable->valueRecordSize = FNT__GPOS_PAIR_X_ADVANCE_DEVICE_RECORD_SIZE;
+		} else {
+			return;
+		}
+		if (format == FNT__GPOS_PAIR_FORMAT_SETS && fnt__HasFontBytes(bytes, subtableOffset, FNT__GPOS_PAIR_SETS_HEADER_SIZE)) {
+			outSubtable->kind = fnt__PairSubtableKind_Sets;
+		} else if (format == FNT__GPOS_PAIR_FORMAT_CLASSES && fnt__HasFontBytes(bytes, subtableOffset, FNT__GPOS_PAIR_CLASSES_HEADER_SIZE)) {
+			outSubtable->kind = fnt__PairSubtableKind_Classes;
+		}
+	}
+
+	static bool fnt__AppendPairSubtable(fnt__KerningReader *reader, const fnt__PairSubtable *subtable) {
+		uint32_t newCount = reader->subtableCount + 1;
+		void *grownSubtables = fnt__GrowArray(reader->subtables, &reader->subtableCapacity, newCount, sizeof(fnt__PairSubtable));
+		if (grownSubtables == NULL) {
+			return(false);
+		}
+		reader->subtables = (fnt__PairSubtable *)grownSubtables;
+		reader->subtables[reader->subtableCount] = *subtable;
+		reader->subtableCount = newCount;
+		return(true);
+	}
+
+	// The PairPos subtables of all pair adjustment lookups, also inside extension lookups, in the order stb_truetype visits them
+	static bool fnt__CollectPairSubtables(fnt__KerningReader *reader, const size_t gposOffset) {
+		const fnt__FontBytes *bytes = &reader->bytes;
+		if (gposOffset == 0 || !fnt__HasFontBytes(bytes, gposOffset, FNT__GPOS_HEADER_SIZE)) {
 			return(true);
 		}
-		float value = (float)kerningRaw * rawToUnits;
-		bool result = fnt__AddKerningPair(font, leftGlyphIndex, rightGlyphIndex, value);
+		uint16_t majorVersion = fnt__ReadFontUInt16(bytes, gposOffset);
+		uint16_t minorVersion = fnt__ReadFontUInt16(bytes, gposOffset + FNT__GPOS_MINOR_VERSION_FIELD);
+		if (majorVersion != FNT__GPOS_MAJOR_VERSION || minorVersion > FNT__GPOS_MAX_MINOR_VERSION) {
+			return(true);
+		}
+		uint32_t lookupListField = fnt__ReadFontUInt16(bytes, gposOffset + FNT__GPOS_LOOKUP_LIST_FIELD);
+		size_t lookupListOffset = gposOffset + lookupListField;
+		if (!fnt__HasFontBytes(bytes, lookupListOffset, FNT__OT_UINT16_SIZE)) {
+			return(true);
+		}
+		uint32_t lookupCount = fnt__ReadFontUInt16(bytes, lookupListOffset);
+		size_t lookupFieldsSize = (size_t)lookupCount * FNT__OT_UINT16_SIZE;
+		if (!fnt__HasFontBytes(bytes, lookupListOffset + FNT__GPOS_LOOKUP_OFFSETS, lookupFieldsSize)) {
+			return(true);
+		}
+		for (uint32_t lookupIndex = 0; lookupIndex < lookupCount; ++lookupIndex) {
+			size_t lookupFieldOffset = lookupListOffset + FNT__GPOS_LOOKUP_OFFSETS + (size_t)lookupIndex * FNT__OT_UINT16_SIZE;
+			uint32_t lookupField = fnt__ReadFontUInt16(bytes, lookupFieldOffset);
+			size_t lookupOffset = lookupListOffset + lookupField;
+			if (!fnt__HasFontBytes(bytes, lookupOffset, FNT__GPOS_LOOKUP_HEADER_SIZE)) {
+				continue;
+			}
+			uint16_t lookupType = fnt__ReadFontUInt16(bytes, lookupOffset);
+			if (lookupType != FNT__GPOS_LOOKUP_TYPE_PAIR && lookupType != FNT__GPOS_LOOKUP_TYPE_EXTENSION) {
+				continue;
+			}
+			uint32_t subtableCount = fnt__ReadFontUInt16(bytes, lookupOffset + FNT__GPOS_LOOKUP_SUBTABLE_COUNT_FIELD);
+			size_t subtableFieldsSize = (size_t)subtableCount * FNT__OT_UINT16_SIZE;
+			if (!fnt__HasFontBytes(bytes, lookupOffset + FNT__GPOS_LOOKUP_SUBTABLE_OFFSETS, subtableFieldsSize)) {
+				continue;
+			}
+			for (uint32_t subtableIndex = 0; subtableIndex < subtableCount; ++subtableIndex) {
+				size_t subtableFieldOffset = lookupOffset + FNT__GPOS_LOOKUP_SUBTABLE_OFFSETS + (size_t)subtableIndex * FNT__OT_UINT16_SIZE;
+				uint32_t subtableField = fnt__ReadFontUInt16(bytes, subtableFieldOffset);
+				size_t subtableOffset = lookupOffset + subtableField;
+				if (lookupType == FNT__GPOS_LOOKUP_TYPE_EXTENSION) {
+					if (!fnt__HasFontBytes(bytes, subtableOffset, FNT__GPOS_EXTENSION_SIZE)) {
+						continue;
+					}
+					uint16_t extensionFormat = fnt__ReadFontUInt16(bytes, subtableOffset);
+					uint16_t extensionType = fnt__ReadFontUInt16(bytes, subtableOffset + FNT__GPOS_EXTENSION_TYPE_FIELD);
+					uint32_t extensionField = fnt__ReadFontUInt32(bytes, subtableOffset + FNT__GPOS_EXTENSION_OFFSET_FIELD);
+					if (extensionFormat != FNT__GPOS_EXTENSION_FORMAT || extensionType != FNT__GPOS_LOOKUP_TYPE_PAIR || extensionField > bytes->size - subtableOffset) {
+						continue;
+					}
+					subtableOffset += extensionField;
+				}
+				if (!fnt__HasFontBytes(bytes, subtableOffset, FNT__GPOS_PAIR_MIN_SIZE)) {
+					continue;
+				}
+				fnt__PairSubtable subtable;
+				fnt__DescribePairSubtable(bytes, subtableOffset, &subtable);
+				if (!fnt__AppendPairSubtable(reader, &subtable)) {
+					return(false);
+				}
+			}
+		}
+		return(true);
+	}
+
+	// The second class of every candidate per format 2 subtable, so a row only looks up values
+	static bool fnt__ComputeCandidateClasses(fnt__KerningReader *reader) {
+		const fnt__FontBytes *bytes = &reader->bytes;
+		uint32_t classSubtableCount = 0;
+		for (uint32_t subtableIndex = 0; subtableIndex < reader->subtableCount; ++subtableIndex) {
+			if (reader->subtables[subtableIndex].kind == fnt__PairSubtableKind_Classes) {
+				++classSubtableCount;
+			}
+		}
+		if (classSubtableCount == 0) {
+			return(true);
+		}
+		size_t classesSize = sizeof(uint16_t) * classSubtableCount * reader->candidateCount;
+		reader->candidateClasses = (uint16_t *)FNT_MALLOC(classesSize);
+		if (reader->candidateClasses == NULL) {
+			return(false);
+		}
+		uint16_t *subtableClasses = reader->candidateClasses;
+		for (uint32_t subtableIndex = 0; subtableIndex < reader->subtableCount; ++subtableIndex) {
+			fnt__PairSubtable *subtable = reader->subtables + subtableIndex;
+			if (subtable->kind != fnt__PairSubtableKind_Classes) {
+				continue;
+			}
+			uint32_t classDef2Field = fnt__ReadFontUInt16(bytes, subtable->offset + FNT__GPOS_PAIR_CLASSDEF2_FIELD);
+			size_t classDef2Offset = subtable->offset + classDef2Field;
+			uint32_t class2Count = fnt__ReadFontUInt16(bytes, subtable->offset + FNT__GPOS_PAIR_CLASS2_COUNT_FIELD);
+			for (uint32_t candidate = 0; candidate < reader->candidateCount; ++candidate) {
+				uint32_t glyph = reader->candidateGlyphs[candidate];
+				int32_t glyphClass = fnt__GetGlyphClass(bytes, classDef2Offset, glyph);
+				bool isValidClass = glyphClass >= 0 && (uint32_t)glyphClass < class2Count;
+				subtableClasses[candidate] = isValidClass ? (uint16_t)glyphClass : (uint16_t)FNT__OT_INVALID_CLASS;
+			}
+			subtable->candidateClasses = subtableClasses;
+			subtableClasses += reader->candidateCount;
+		}
+		return(true);
+	}
+
+	// Only the first kern subtable counts and only when it is horizontal format 0, like in stb_truetype
+	static void fnt__FindKernPairs(fnt__KerningReader *reader, const size_t kernOffset) {
+		const fnt__FontBytes *bytes = &reader->bytes;
+		if (kernOffset == 0 || !fnt__HasFontBytes(bytes, kernOffset, FNT__KERN_HEADER_SIZE)) {
+			return;
+		}
+		uint32_t tableCount = fnt__ReadFontUInt16(bytes, kernOffset + FNT__KERN_TABLE_COUNT_FIELD);
+		uint16_t coverage = fnt__ReadFontUInt16(bytes, kernOffset + FNT__KERN_COVERAGE_FIELD);
+		if (tableCount == 0 || coverage != FNT__KERN_COVERAGE_HORIZONTAL_FORMAT0) {
+			return;
+		}
+		uint32_t pairCount = fnt__ReadFontUInt16(bytes, kernOffset + FNT__KERN_PAIR_COUNT_FIELD);
+		size_t pairsOffset = kernOffset + FNT__KERN_PAIRS;
+		size_t pairsSize = (size_t)pairCount * FNT__KERN_PAIR_SIZE;
+		if (!fnt__HasFontBytes(bytes, pairsOffset, pairsSize)) {
+			return;
+		}
+		reader->kernPairsOffset = pairsOffset;
+		reader->kernPairCount = pairCount;
+	}
+
+	static void fnt__FreeKerningReader(fnt__KerningReader *reader) {
+		fnt__FreeNotNull(reader->subtables);
+		fnt__FreeNotNull(reader->candidateClasses);
+		fnt__FreeNotNull(reader->candidateGlyphs);
+		fnt__FreeNotNull(reader->firstCandidates);
+		fnt__FreeNotNull(reader->nextCandidates);
+		fnt__FreeNotNull(reader->valueRows);
+		fnt__FreeNotNull(reader->rowValues);
+		fnt__FreeNotNull(reader->rowCandidates);
+		FNT_MEMSET(reader, 0, sizeof(*reader));
+	}
+
+	static bool fnt__InitKerningReader(fnt__KerningReader *reader, const fntFontAtlas *atlas, const fntFont *font, const stbtt_fontinfo *fontInfo) {
+		FNT_MEMSET(reader, 0, sizeof(*reader));
+		reader->bytes.data = font->data.data;
+		reader->bytes.size = font->data.size;
+		reader->candidateCount = font->kerningCandidateCount;
+		reader->fontGlyphCount = (fontInfo->numGlyphs > 0) ? (uint32_t)fontInfo->numGlyphs : 0;
+		if (reader->candidateCount == 0 || reader->fontGlyphCount == 0) {
+			return(true);
+		}
+
+		size_t candidatesSize = sizeof(uint32_t) * reader->candidateCount;
+		size_t fontGlyphsSize = sizeof(uint32_t) * reader->fontGlyphCount;
+		reader->candidateGlyphs = (uint32_t *)FNT_MALLOC(candidatesSize);
+		reader->firstCandidates = (uint32_t *)FNT_MALLOC(fontGlyphsSize);
+		reader->nextCandidates = (uint32_t *)FNT_MALLOC(candidatesSize);
+		reader->valueRows = (uint32_t *)FNT_MALLOC(candidatesSize);
+		reader->rowValues = (int32_t *)FNT_MALLOC(candidatesSize);
+		reader->rowCandidates = (uint32_t *)FNT_MALLOC(candidatesSize);
+		if (reader->candidateGlyphs == NULL || reader->firstCandidates == NULL || reader->nextCandidates == NULL || reader->valueRows == NULL || reader->rowValues == NULL || reader->rowCandidates == NULL) {
+			return(false);
+		}
+
+		// Font glyph to candidates, built backwards so every list runs in candidate order
+		for (uint32_t fontGlyph = 0; fontGlyph < reader->fontGlyphCount; ++fontGlyph) {
+			reader->firstCandidates[fontGlyph] = FNT__INVALID_INDEX;
+		}
+		for (uint32_t candidateNumber = reader->candidateCount; candidateNumber > 0; --candidateNumber) {
+			uint32_t candidate = candidateNumber - 1;
+			uint32_t glyphIndex = font->kerningCandidates[candidate];
+			const fntFontGlyph *glyph = atlas->glyphs + glyphIndex;
+			uint32_t fontGlyph = (uint32_t)glyph->fontGlyphIndex;
+			reader->candidateGlyphs[candidate] = fontGlyph;
+			reader->valueRows[candidate] = 0;
+			reader->nextCandidates[candidate] = FNT__INVALID_INDEX;
+			if (fontGlyph < reader->fontGlyphCount) {
+				reader->nextCandidates[candidate] = reader->firstCandidates[fontGlyph];
+				reader->firstCandidates[fontGlyph] = candidate;
+			}
+		}
+
+		size_t gposOffset = (size_t)fontInfo->gpos;
+		size_t kernOffset = (size_t)fontInfo->kern;
+		if (!fnt__CollectPairSubtables(reader, gposOffset)) {
+			return(false);
+		}
+		if (!fnt__ComputeCandidateClasses(reader)) {
+			return(false);
+		}
+		fnt__FindKernPairs(reader, kernOffset);
+		return(true);
+	}
+
+	static inline bool fnt__HasKerningTables(const fnt__KerningReader *reader) {
+		bool result = reader->subtableCount > 0 || reader->kernPairCount > 0;
 		return(result);
+	}
+
+	static inline bool fnt__HasRowValue(const fnt__KerningReader *reader, const uint32_t candidate) {
+		bool result = reader->valueRows[candidate] == reader->row;
+		return(result);
+	}
+
+	// A value of zero counts as well, GPOS gives a pair one value only
+	static inline void fnt__SetRowValue(fnt__KerningReader *reader, const uint32_t candidate, const int32_t value) {
+		reader->valueRows[candidate] = reader->row;
+		reader->rowValues[candidate] = value;
+		if (value != 0) {
+			reader->rowCandidates[reader->rowCandidateCount] = candidate;
+			++reader->rowCandidateCount;
+		}
+	}
+
+	// PairPos format 1: the pair set of the left glyph, returns false when the subtable ends the GPOS lookup
+	static bool fnt__ReadPairSetRow(fnt__KerningReader *reader, const fnt__PairSubtable *subtable, const uint32_t coverageIndex, const uint32_t firstRightCandidate) {
+		const fnt__FontBytes *bytes = &reader->bytes;
+		uint32_t pairSetCount = fnt__ReadFontUInt16(bytes, subtable->offset + FNT__GPOS_PAIR_SET_COUNT_FIELD);
+		if (coverageIndex >= pairSetCount) {
+			return(false);
+		}
+		size_t pairSetFieldOffset = subtable->offset + FNT__GPOS_PAIR_SET_OFFSETS + (size_t)coverageIndex * FNT__OT_UINT16_SIZE;
+		if (!fnt__HasFontBytes(bytes, pairSetFieldOffset, FNT__OT_UINT16_SIZE)) {
+			return(false);
+		}
+		uint32_t pairSetField = fnt__ReadFontUInt16(bytes, pairSetFieldOffset);
+		size_t pairSetOffset = subtable->offset + pairSetField;
+		if (!fnt__HasFontBytes(bytes, pairSetOffset, FNT__OT_UINT16_SIZE)) {
+			return(true);
+		}
+		uint32_t pairCount = fnt__ReadFontUInt16(bytes, pairSetOffset);
+		size_t recordSize = FNT__OT_UINT16_SIZE + subtable->valueRecordSize;
+		size_t recordsOffset = pairSetOffset + FNT__GPOS_PAIR_SET_RECORDS;
+		size_t recordsSize = (size_t)pairCount * recordSize;
+		if (!fnt__HasFontBytes(bytes, recordsOffset, recordsSize)) {
+			return(true);
+		}
+		for (uint32_t pairIndex = 0; pairIndex < pairCount; ++pairIndex) {
+			size_t recordOffset = recordsOffset + (size_t)pairIndex * recordSize;
+			uint32_t rightGlyph = fnt__ReadFontUInt16(bytes, recordOffset);
+			if (rightGlyph >= reader->fontGlyphCount) {
+				continue;
+			}
+			int32_t value = fnt__ReadFontInt16(bytes, recordOffset + FNT__GPOS_PAIR_SET_VALUE_FIELD);
+			uint32_t candidate = reader->firstCandidates[rightGlyph];
+			while (candidate != FNT__INVALID_INDEX) {
+				if (candidate >= firstRightCandidate && !fnt__HasRowValue(reader, candidate)) {
+					fnt__SetRowValue(reader, candidate, value);
+				}
+				candidate = reader->nextCandidates[candidate];
+			}
+		}
+		return(true);
+	}
+
+	// PairPos format 2: the class row of the left glyph gives every right candidate its value and always ends the GPOS lookup
+	static void fnt__ReadClassRow(fnt__KerningReader *reader, const fnt__PairSubtable *subtable, const uint32_t leftGlyph, const uint32_t firstRightCandidate) {
+		const fnt__FontBytes *bytes = &reader->bytes;
+		uint32_t classDef1Field = fnt__ReadFontUInt16(bytes, subtable->offset + FNT__GPOS_PAIR_CLASSDEF1_FIELD);
+		size_t classDef1Offset = subtable->offset + classDef1Field;
+		uint32_t class1Count = fnt__ReadFontUInt16(bytes, subtable->offset + FNT__GPOS_PAIR_CLASS1_COUNT_FIELD);
+		uint32_t class2Count = fnt__ReadFontUInt16(bytes, subtable->offset + FNT__GPOS_PAIR_CLASS2_COUNT_FIELD);
+		int32_t leftClass = fnt__GetGlyphClass(bytes, classDef1Offset, leftGlyph);
+		if (leftClass < 0 || (uint32_t)leftClass >= class1Count) {
+			return;
+		}
+		size_t classRowSize = (size_t)class2Count * subtable->valueRecordSize;
+		size_t classRowOffset = subtable->offset + FNT__GPOS_PAIR_CLASS_RECORDS + (size_t)leftClass * classRowSize;
+		if (!fnt__HasFontBytes(bytes, classRowOffset, classRowSize)) {
+			return;
+		}
+		for (uint32_t candidate = firstRightCandidate; candidate < reader->candidateCount; ++candidate) {
+			uint32_t rightClass = subtable->candidateClasses[candidate];
+			if (rightClass == FNT__OT_INVALID_CLASS || fnt__HasRowValue(reader, candidate)) {
+				continue;
+			}
+			size_t valueOffset = classRowOffset + (size_t)rightClass * subtable->valueRecordSize;
+			int32_t value = fnt__ReadFontInt16(bytes, valueOffset);
+			fnt__SetRowValue(reader, candidate, value);
+		}
+	}
+
+	// The kern table fills the pairs without a GPOS value, its pairs are sorted by left and right glyph
+	static void fnt__ReadKernRow(fnt__KerningReader *reader, const uint32_t leftGlyph, const uint32_t firstRightCandidate) {
+		const fnt__FontBytes *bytes = &reader->bytes;
+		uint32_t firstKey = leftGlyph << FNT__UINT16_SHIFT;
+		uint32_t low = 0;
+		uint32_t high = reader->kernPairCount;
+		while (low < high) {
+			uint32_t middle = low + (high - low) / 2;
+			size_t pairOffset = reader->kernPairsOffset + (size_t)middle * FNT__KERN_PAIR_SIZE;
+			uint32_t pairKey = fnt__ReadFontUInt32(bytes, pairOffset);
+			if (pairKey < firstKey) {
+				low = middle + 1;
+			} else {
+				high = middle;
+			}
+		}
+		for (uint32_t pairIndex = low; pairIndex < reader->kernPairCount; ++pairIndex) {
+			size_t pairOffset = reader->kernPairsOffset + (size_t)pairIndex * FNT__KERN_PAIR_SIZE;
+			uint32_t pairLeftGlyph = fnt__ReadFontUInt16(bytes, pairOffset);
+			if (pairLeftGlyph != leftGlyph) {
+				break;
+			}
+			uint32_t rightGlyph = fnt__ReadFontUInt16(bytes, pairOffset + FNT__KERN_RIGHT_FIELD);
+			int32_t value = fnt__ReadFontInt16(bytes, pairOffset + FNT__KERN_VALUE_FIELD);
+			if (rightGlyph >= reader->fontGlyphCount || value == 0) {
+				continue;
+			}
+			uint32_t candidate = reader->firstCandidates[rightGlyph];
+			while (candidate != FNT__INVALID_INDEX) {
+				bool hasValue = fnt__HasRowValue(reader, candidate) && reader->rowValues[candidate] != 0;
+				if (candidate >= firstRightCandidate && !hasValue) {
+					fnt__SetRowValue(reader, candidate, value);
+				}
+				candidate = reader->nextCandidates[candidate];
+			}
+		}
+	}
+
+	// Reads the kerning of one left candidate against the right candidates from firstRightCandidate on
+	static void fnt__ReadKerningRow(fnt__KerningReader *reader, const uint32_t leftCandidate, const uint32_t firstRightCandidate) {
+		++reader->row;
+		reader->rowCandidateCount = 0;
+		const uint32_t leftGlyph = reader->candidateGlyphs[leftCandidate];
+		for (uint32_t subtableIndex = 0; subtableIndex < reader->subtableCount; ++subtableIndex) {
+			const fnt__PairSubtable *subtable = reader->subtables + subtableIndex;
+			int32_t coverageIndex = fnt__GetCoverageIndex(&reader->bytes, subtable->coverageOffset, leftGlyph);
+			if (coverageIndex < 0) {
+				continue;
+			}
+			bool continueLookup = false;
+			if (subtable->kind == fnt__PairSubtableKind_Sets) {
+				continueLookup = fnt__ReadPairSetRow(reader, subtable, (uint32_t)coverageIndex, firstRightCandidate);
+			} else if (subtable->kind == fnt__PairSubtableKind_Classes) {
+				fnt__ReadClassRow(reader, subtable, leftGlyph, firstRightCandidate);
+			}
+			if (!continueLookup) {
+				break;
+			}
+		}
+		if (reader->kernPairCount > 0) {
+			fnt__ReadKernRow(reader, leftGlyph, firstRightCandidate);
+		}
+	}
+
+	static bool fnt__AddKerningRow(fntFont *font, const fnt__KerningReader *reader, const uint32_t leftCandidate, const float rawToUnits) {
+		uint32_t leftGlyphIndex = font->kerningCandidates[leftCandidate];
+		for (uint32_t index = 0; index < reader->rowCandidateCount; ++index) {
+			uint32_t rightCandidate = reader->rowCandidates[index];
+			uint32_t rightGlyphIndex = font->kerningCandidates[rightCandidate];
+			float value = (float)reader->rowValues[rightCandidate] * rawToUnits;
+			if (!fnt__AddKerningPair(font, leftGlyphIndex, rightGlyphIndex, value)) {
+				return(false);
+			}
+		}
+		return(true);
 	}
 
 	// Reads the pairs of the new glyphs against all kerning glyphs of the font (both orders) and rebuilds the table
@@ -1683,32 +2348,30 @@ extern "C" {
 
 		uint32_t oldPairCount = font->kerningPairCount;
 
+		fnt__KerningReader reader;
+		bool result = fnt__InitKerningReader(&reader, atlas, font, fontInfo);
+		bool hasTables = fnt__HasKerningTables(&reader);
+
 		// New glyph on the left, any glyph on the right
-		for (uint32_t leftIndex = oldCandidateCount; leftIndex < newCandidateCount; ++leftIndex) {
-			uint32_t leftGlyphIndex = font->kerningCandidates[leftIndex];
-			for (uint32_t rightIndex = 0; rightIndex < newCandidateCount; ++rightIndex) {
-				uint32_t rightGlyphIndex = font->kerningCandidates[rightIndex];
-				if (!fnt__ReadKerningPair(atlas, font, fontInfo, leftGlyphIndex, rightGlyphIndex, rawToUnits)) {
-					return(false);
-				}
-			}
+		for (uint32_t leftCandidate = oldCandidateCount; result && hasTables && leftCandidate < newCandidateCount; ++leftCandidate) {
+			fnt__ReadKerningRow(&reader, leftCandidate, 0);
+			result = fnt__AddKerningRow(font, &reader, leftCandidate, rawToUnits);
 		}
 
 		// Old glyph on the left, new glyph on the right
-		for (uint32_t leftIndex = 0; leftIndex < oldCandidateCount; ++leftIndex) {
-			uint32_t leftGlyphIndex = font->kerningCandidates[leftIndex];
-			for (uint32_t rightIndex = oldCandidateCount; rightIndex < newCandidateCount; ++rightIndex) {
-				uint32_t rightGlyphIndex = font->kerningCandidates[rightIndex];
-				if (!fnt__ReadKerningPair(atlas, font, fontInfo, leftGlyphIndex, rightGlyphIndex, rawToUnits)) {
-					return(false);
-				}
-			}
+		for (uint32_t leftCandidate = 0; result && hasTables && leftCandidate < oldCandidateCount; ++leftCandidate) {
+			fnt__ReadKerningRow(&reader, leftCandidate, oldCandidateCount);
+			result = fnt__AddKerningRow(font, &reader, leftCandidate, rawToUnits);
 		}
 
+		fnt__FreeKerningReader(&reader);
+		if (!result) {
+			return(false);
+		}
 		if (font->kerningPairCount == oldPairCount) {
 			return(true);
 		}
-		bool result = fnt__BuildKerningTable(atlas, font);
+		result = fnt__BuildKerningTable(atlas, font);
 		return(result);
 	}
 
