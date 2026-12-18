@@ -435,6 +435,7 @@ SOFTWARE.
 	- Fixed: [GLX] An uninitialized context was destroyed when neither a visual nor a frame buffer config was found
 	- Fixed: [WGL] The legacy context leaked when no modern context could be requested
 	- Fixed: [WGL] An uninitialized pixel format was used when no format matched the multisampling count
+	- Fixed: [X11] The software backend leaked a graphics context and an image on every back buffer rebuild
 	- Fixed: [Vulkan] 32-bit builds used pointers for the 64-bit surface and debug messenger handles
 
 	#### X11
@@ -45099,11 +45100,13 @@ fpl_internal FPL__FUNC_VIDEO_BACKEND_SHUTDOWN(fpl__VideoBackend_X11Software_Shut
 	fpl__VideoBackendX11Software *nativeBackend = (fpl__VideoBackendX11Software *)backend;
 
 	if (nativeBackend->buffer != fpl_null) {
-		// @NOTE(final): Dont use XDestroyImage here, as it points to the backbuffer memory directly - which is released later
+		// @NOTE(final): Dont use XDestroyImage here, as it points to the backbuffer memory directly - which is released later, XFree releases the image structure only
+		x11Api->XFree(nativeBackend->buffer);
 		nativeBackend->buffer = fpl_null;
 	}
 
 	if (nativeBackend->graphicsContext != fpl_null) {
+		x11Api->XFreeGC(nativeWindowState->display, nativeBackend->graphicsContext);
 		nativeBackend->graphicsContext = fpl_null;
 	}
 }
