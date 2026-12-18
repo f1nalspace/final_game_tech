@@ -338,6 +338,7 @@ SOFTWARE.
 	- Fixed: [PulseAudio] fplGetAudioDeviceInfo() hung forever on an unknown device
 	- Fixed: fplGetAudioDeviceInfo() returned true for an unknown device
 	- Fixed: fplGetAudioDevices() returned more devices than the array holds
+	- Fixed: [ALSA] Crash for an audio format without an ALSA equivalent (S64)
 	- Fixed: [ALSA] An unrecovered error counted as a full period on 32-bit platforms
 
 	#### Console
@@ -49509,7 +49510,8 @@ fpl_internal FPL_AUDIO_BACKEND_INITIALIZE_DEVICE_FUNC(fpl__AudioBackendAlsaIniti
 
 	snd_pcm_format_t foundFormat;
 	snd_pcm_format_t preferredFormat = fpl__MapAudioFormatToAlsaFormat(targetFormat->type);
-	if (!alsaApi->snd_pcm_format_mask_test(formatMask, preferredFormat)) {
+	// SND_PCM_FORMAT_UNKNOWN must not reach snd_pcm_format_mask_test, it crashes there
+	if (preferredFormat == SND_PCM_FORMAT_UNKNOWN || !alsaApi->snd_pcm_format_mask_test(formatMask, preferredFormat)) {
 		// The required format is not supported. Try a list of default formats.
 		bool isBigEndian = fplIsBigEndian();
 		snd_pcm_format_t defaultFormats[] = {
