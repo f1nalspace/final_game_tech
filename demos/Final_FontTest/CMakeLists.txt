@@ -25,7 +25,7 @@ set(MY_HEADER_FILES
 	"../../final_platform_layer.h"
 	"../../final_font.h"
 	"font_avril_sans_regular.h"
-	"font_kleeone_regular.h"
+	"../additions/font_kleeone_regular.h"
 	"font_sulfur_point_regular.h"
 	)
 
