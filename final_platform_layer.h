@@ -426,6 +426,7 @@ SOFTWARE.
 	- New: Added function fplGetCurrentDisplayMode()
 	- New: [Win32] Exact refresh rate of the current display mode from QueryDisplayConfig()
 	- Fixed: [Win32] fplGetDisplayModes() did not set the DEVMODE size
+	- Fixed: [Win32] A fullscreen with a resolution change passed a display mode without dmSize
 	- Fixed: [Win32] fplSetWindowResizeable() did not update the window frame
 
 	#### Video
@@ -23179,6 +23180,7 @@ fpl_internal bool fpl__Win32EnterFullscreen(fplWindowHandle *window, const int32
 		wapi->user.SetWindowPos(windowHandle, fpl_null, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
 
 		DEVMODEW fullscreenSettings = fplZeroInit;
+		fullscreenSettings.dmSize = sizeof(fullscreenSettings);
 		wapi->user.EnumDisplaySettingsW(fpl_null, 0, &fullscreenSettings);
 		fullscreenSettings.dmPelsWidth = useFullscreenWidth;
 		fullscreenSettings.dmPelsHeight = useFullscreenHeight;
