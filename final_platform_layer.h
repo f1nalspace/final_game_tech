@@ -26042,8 +26042,10 @@ fpl_internal bool fpl__Win32ThreadWaitForMultiple(fplThreadHandle **threads, con
 
 fpl_internal bool fpl__Win32SignalWaitForMultiple(fplSignalHandle **signals, const size_t count, const size_t stride, const fplTimeoutValue timeout, const bool waitForAll) {
 	FPL__CheckArgumentNull(signals, false);
-	// @NOTE(final): WaitForMultipleObjects caps at MAXIMUM_WAIT_OBJECTS (64), so the effective ceiling on Windows is lower than FPL_MAX_SIGNAL_WAIT_COUNT.
+	FPL__CheckArgumentMin(count, 1, false);
 	FPL__CheckArgumentMax(count, FPL_MAX_SIGNAL_WAIT_COUNT, false);
+	// WaitForMultipleObjects takes at most MAXIMUM_WAIT_OBJECTS (64) handles, fewer than FPL_MAX_SIGNAL_WAIT_COUNT by default
+	FPL__CheckArgumentMax(count, MAXIMUM_WAIT_OBJECTS, false);
 
 	// @MEMORY(final): This wastes a lot memory, use temporary memory allocation here.
 	HANDLE signalHandles[FPL_MAX_SIGNAL_WAIT_COUNT];
@@ -26060,11 +26062,25 @@ fpl_internal bool fpl__Win32SignalWaitForMultiple(fplSignalHandle **signals, con
 			return false;
 		}
 		HANDLE handle = availableSignal->internalHandle.win32EventHandle;
+		// WaitForMultipleObjects rejects the same handle twice, the check gives a clear error instead
+		for (uint32_t previousIndex = 0; previousIndex < index; ++previousIndex) {
+			if (signalHandles[previousIndex] == handle) {
+				FPL__ERROR(FPL__MODULE_THREADING, "Signal '%p' for index '%d' is already at index '%d'", availableSignal, index, previousIndex);
+				return false;
+			}
+		}
 		signalHandles[index] = handle;
 	}
 	DWORD t = timeout == FPL_TIMEOUT_INFINITE ? INFINITE : timeout;
 	DWORD code = WaitForMultipleObjects((DWORD)count, signalHandles, waitForAll ? TRUE : FALSE, t);
-	bool result = (code >= WAIT_OBJECT_0);
+	if (code == WAIT_FAILED) {
+		DWORD lastError = GetLastError();
+		FPL__ERROR(FPL__MODULE_THREADING, "Failed waiting for '%d' signals, error code: %d", (int)count, (int)lastError);
+		return false;
+	}
+	// WAIT_OBJECT_0 to WAIT_OBJECT_0 + count - 1 is a set signal, WAIT_TIMEOUT is no signal
+	DWORD signaledCodeEnd = WAIT_OBJECT_0 + (DWORD)count;
+	bool result = (code < signaledCodeEnd);
 	return(result);
 }
 
