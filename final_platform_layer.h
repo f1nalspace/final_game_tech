@@ -2193,9 +2193,8 @@ SOFTWARE.
 	- MSVC
 	- GCC
 	- CLANG
+	- MinGW-w64, 32 and 64 bit (FPL_Test builds and runs under Wine)
 	- Intel (untested)
-	- MingW32 (untested)
-	- MingW64 (untested)
 	- CC ARM (untested)
 
 	@section section_support_status_supported_subplatforms Supported Sub-Platforms
@@ -2214,6 +2213,7 @@ SOFTWARE.
 	- [Vulkan] The debug messenger message-type filter (GENERAL/VALIDATION/PERFORMANCE) is hardcoded to all types - fplVulkanSettings only exposes severity filtering, not message-type filtering
 	- [Vulkan] When FPL creates the Vulkan instance itself, fplVulkanSettings (appName/engineName/versions/apiVersion) are passed through without validation - invalid values surface later as a raw vkCreateInstance VkResult instead of an early FPL error
 	- [Window] The mouse grab, the relative mouse mode, the keyboard grab and the cursor warp work on the main window only, not on additional windows
+	- [X11] The display resolution and the refresh rate cannot be changed: the size and refresh rate of fplSetWindowFullscreenSize() and of fplWindowSettings.fullscreenSize/fullscreenRefreshRate are ignored, the window goes fullscreen in the current display mode
 	- [Network] Local sockets need Windows 10 version 1803 or newer, and Windows supports local stream sockets only
 	- [Network] Windows XP has no dual-stack sockets, and waking a blocked receive with fplNetworkSocketShutdown() needs Windows Vista or newer
 	- [Network] A ping needs the group of the process in net.ipv4.ping_group_range on Linux, and root on BSD
@@ -2824,7 +2824,12 @@ SOFTWARE.
 #	define fpl_internal_inline static inline
 #endif
 
-//! Extern inline function
+/**
+* @def fpl_extern_inline
+* @brief Extern inline function.
+* @note FPL itself does not use it, it is meant for inline functions in other headers, such as the ones in demos/additions.
+* @note In C++ it is always "inline". In C it is "extern inline" by default, so every C translation-unit that includes such a header emits an external definition, which gives duplicate symbol linker errors when the header is included in more than one C translation-unit of a program. Define FPL_MULTI_TRANSLATION_UNIT to make it "static inline" then.
+*/
 // @NOTE(final): FPL_MULTI_TRANSLATION_UNIT switches "extern inline" (unity-only) to multi-TU-safe "static inline".
 #if defined(FPL_IS_CPP)
 #	define fpl_extern_inline inline
@@ -2929,9 +2934,11 @@ SOFTWARE.
 // Version
 //
 
-//! Version of this library, so an application can report which build it was compiled against
+//! Major version of this library, so an application can report which build it was compiled against
 #define FPL_VERSION_MAJOR 1
+//! Minor version of this library
 #define FPL_VERSION_MINOR 1
+//! Patch version of this library
 #define FPL_VERSION_PATCH 0
 
 // Two expansion steps are required here, because the argument of the # operator is not macro-expanded, so the outer macro expands the version constant to its number first
@@ -5162,7 +5169,10 @@ typedef struct fpl__Win32ConditionVariable {
 /**
 * @def FPL_MAX_PATH_LENGTH
 * @brief Maximum length of a path.
-* @note On Windows this is `MAX_PATH * 2` (520) and on POSIX it is 2048. Internal Win32 path buffers are sized by this constant, so paths longer than `MAX_PATH` are not supported on Windows. The Windows long-path prefix `\\?\` is intentionally not used by FPL — callers that need long-path support must work around this at the application level.
+* @note On Windows this is `MAX_PATH * 2` (520) and on POSIX it is 2048.
+* @note Fixed buffers of this length are still used by: the root path of a directory listing (@ref fplFileEntry) and the paths of dropped files on all platforms, the file and directory functions and @ref fplDynamicLibraryLoad() on Win32, @ref fplDirectoriesCreate() and @ref fplGetExecutableFilePath() on POSIX.
+* @note @ref fplPathNormalize() has no length limit. On Win32 @ref fplDirectoryListBegin(), @ref fplGetExecutableFilePath() and @ref fplGetHomePath() are limited to `MAX_PATH` (260).
+* @note The Windows long-path prefix `\\?\` is intentionally not used by FPL — callers that need long-path support must work around this at the application level.
 */
 #define FPL_MAX_PATH_LENGTH FPL__M_MAX_PATH_LENGTH
 
@@ -6046,9 +6056,7 @@ typedef char fplVersionNumberPart[FPL_MAX_VERSION_PART_LENGTH + 1];
 typedef struct fplVersionInfo {
 	//! Full name.
 	char fullName[FPL_MAX_NAME_LENGTH];
-	//! Full version.
 	union {
-		//! The version parts.
 		struct {
 			//! Major version.
 			fplVersionNumberPart major;
@@ -6058,10 +6066,10 @@ typedef struct fplVersionInfo {
 			fplVersionNumberPart fix;
 			//! Build version.
 			fplVersionNumberPart build;
-		} parts;
+		} parts; //!< The version parts.
 		//! Version number parts.
 		fplVersionNumberPart values[4];
-	} version;
+	} version; //!< Full version.
 } fplVersionInfo;
 
 /**
@@ -7202,7 +7210,6 @@ typedef struct fplWindowPosition {
 * @brief Defines a 32-bit color in format BGRA.
 */
 typedef union fplColor32 {
-	//! The BGRA components
 	struct {
 		//! The 8-bit blue component.
 		uint8_t b;
@@ -7212,7 +7219,7 @@ typedef union fplColor32 {
 		uint8_t r;
 		//! The 8-bit alpha component.
 		uint8_t a;
-	} components;
+	} components; //!< The BGRA components.
 	//! The 32-bit color value in format 0xBBGGRRAA.
 	uint32_t value;
 	//! The color components array, stored as B, G, R, A.
@@ -7434,6 +7441,7 @@ typedef struct fplInputBackendMask {
 * @brief Returns true when the given backend type bit is set in the mask.
 * @param[in] mask Reference to the mask to query.
 * @param[in] type The backend type to test.
+* @return Returns true when the bit of the backend type is set, false when it is not set, the mask is fpl_null or the type is not in the range of 0 to 31.
 */
 fpl_common_api bool fplInputBackendMaskIsEnabled(const fplInputBackendMask *mask, const fplInputBackendType type);
 
@@ -7468,7 +7476,7 @@ typedef struct fplInputSettings {
 	fpl_b32 allowMultipleGamepadBackends;
 	//! When true, native window events are forwarded to the input subsystem (Default: true).
 	fpl_b32 pollFromWindowEventLoop;
-	//! When true, the input subsystem operates without a user window. Required when @ref fplInitFlags_Window is not used (Default: false).
+	//! When true, the keyboard and mouse backends poll the global input state without the window (detached mode). Without @ref fplInitFlags_Window they always do, regardless of this field (Default: false).
 	fpl_b32 detachFromWindow;
 } fplInputSettings;
 
@@ -9482,6 +9490,8 @@ fpl_common_api size_t fplFileWriteBlock(const fplFileHandle *fileHandle, const v
 * @param[in] fileHandle Reference to the file handle structure @ref fplFileHandle.
 * @param[in] position Position in bytes.
 * @param[in] mode Position mode.
+* @return Returns the new file position in bytes from the beginning of the file, or zero when the file handle is fpl_null or not valid.
+* @note When the seek itself fails, Win32 returns zero and POSIX returns the -1 of lseek() converted to the unsigned return type.
 * @note Supports max size of 2^31.
 * @see @ref subsection_category_io_binaryfiles_pos_set
 */
@@ -9492,6 +9502,8 @@ fpl_platform_api uint32_t fplFileSetPosition32(const fplFileHandle *fileHandle, 
 * @param[in] fileHandle Reference to the file handle structure @ref fplFileHandle.
 * @param[in] position Position in bytes.
 * @param[in] mode Position mode.
+* @return Returns the new file position in bytes from the beginning of the file, or zero when the file handle is fpl_null or not valid.
+* @note When the seek itself fails, Win32 returns zero and POSIX returns the -1 of lseek() converted to the unsigned return type.
 * @note Supports max size of 2^63.
 * @see @ref subsection_category_io_binaryfiles_pos_set
 */
@@ -9502,6 +9514,8 @@ fpl_platform_api uint64_t fplFileSetPosition64(const fplFileHandle *fileHandle, 
 * @param[in] fileHandle Reference to the file handle structure @ref fplFileHandle.
 * @param[in] position Position in bytes.
 * @param[in] mode Position mode.
+* @return Returns the new file position in bytes from the beginning of the file, or zero when the file handle is fpl_null or not valid.
+* @note When the seek itself fails, Win32 returns zero and POSIX returns the -1 of lseek() converted to the unsigned return type.
 * @note Depending on the platform/architecture, this supports a max size of 2^31 or 2^63 bytes.
 * @see @ref subsection_category_io_binaryfiles_pos_set
 */
@@ -10224,6 +10238,7 @@ typedef struct fplKeyboardState {
 /**
 * @brief Polls the current keyboard state and writes it out into the output structure.
 * @param[out] outState Reference to the keyboard state structure @ref fplKeyboardState.
+* @return Returns true when a keyboard backend has written the state, false when the keyboard is not enabled, no keyboard backend is active, the platform is not initialized or @p outState is fpl_null.
 * @see @ref subsection_category_input_polling_keyboard
 */
 fpl_platform_api bool fplPollKeyboardState(fplKeyboardState *outState);
@@ -10269,6 +10284,7 @@ typedef struct fplMouseState {
 /**
 * @brief Polls the current mouse state and writes it out into the output structure.
 * @param[out] outState Reference to the mouse state structure @ref fplMouseState.
+* @return Returns true when a mouse backend has written the state, false when the mouse is not enabled, no mouse backend is active, the platform is not initialized or @p outState is fpl_null.
 * @see @ref subsection_category_input_polling_mouse
 */
 fpl_platform_api bool fplPollMouseState(fplMouseState *outState);
@@ -10470,6 +10486,8 @@ typedef struct fplGamepadStates {
 /**
 * @brief Polls the current gamepad states and writes it out into the output structure.
 * @param[out] outStates Reference to the gamepad states structure @ref fplGamepadStates.
+* @return Returns true when a gamepad backend has reported a gamepad, false when none was reported, gamepads are not enabled, the platform is not initialized or @p outStates is fpl_null. Use @ref fplGamepadState.isConnected to see which slots hold a connected gamepad.
+* @note On Unix/BSD there is no gamepad backend, this always returns false.
 * @see @ref subsection_category_input_polling_gamepad
 */
 fpl_platform_api bool fplPollGamepadStates(fplGamepadStates *outStates);
@@ -10712,12 +10730,14 @@ typedef struct fplInputDevice {
 	fplInputDeviceFeatureFlags featureFlags;
 	//! Last known connection state.
 	fplInputConnectionState connection;
-	//! Optional cached state, valid based on @ref sourceType.
 	union {
+		//! Keyboard state, for @ref fplInputSourceType_Keyboard.
 		fplKeyboardState keyboard;
+		//! Mouse state, for @ref fplInputSourceType_Mouse.
 		fplMouseState mouse;
+		//! Gamepad state, for @ref fplInputSourceType_Gamepad.
 		fplGamepadState gamepad;
-	} state;
+	} state; //!< Optional cached state, valid based on @ref sourceType. Only the DirectInput and Linux joystick backends fill it (gamepad), it is cleared otherwise.
 } fplInputDevice;
 
 /**
@@ -10762,7 +10782,7 @@ fpl_common_api bool fplGetInputBackendSupportByType(const fplInputBackendType ty
 * @param[in] sourceFilter Bitmask of @ref fplInputSourceType to filter by, or @ref fplInputSourceType_All.
 * @param[out] outDevices Caller-supplied array, may be null when @p maxDevices is 0.
 * @param[in] maxDevices Capacity of @p outDevices.
-* @return Number of devices written.
+* @return Returns the number of devices written, or the number of available devices when @p outDevices is null or @p maxDevices is 0.
 */
 fpl_common_api uint32_t fplGetInputDevices(const fplInputSourceType sourceFilter, fplInputDevice *outDevices, const uint32_t maxDevices);
 
@@ -10776,20 +10796,32 @@ fpl_common_api bool fplFindInputDevice(const fplInputDeviceGuid *guid, fplInputD
 
 /**
 * @brief Convenience wrapper that returns devices with @ref fplInputSourceType_Keyboard.
+* @param[out] outDevices Caller-supplied array, may be null when @p maxDevices is 0.
+* @param[in] maxDevices Capacity of @p outDevices.
+* @return Returns the number of devices written, or the number of available devices when @p outDevices is null or @p maxDevices is 0.
+* @see fplGetInputDevices()
 */
 fpl_common_api uint32_t fplGetKeyboardDevices(fplInputDevice *outDevices, const uint32_t maxDevices);
 /**
 * @brief Convenience wrapper that returns devices with @ref fplInputSourceType_Mouse.
+* @param[out] outDevices Caller-supplied array, may be null when @p maxDevices is 0.
+* @param[in] maxDevices Capacity of @p outDevices.
+* @return Returns the number of devices written, or the number of available devices when @p outDevices is null or @p maxDevices is 0.
+* @see fplGetInputDevices()
 */
 fpl_common_api uint32_t fplGetMouseDevices(fplInputDevice *outDevices, const uint32_t maxDevices);
 /**
 * @brief Convenience wrapper that returns devices with @ref fplInputSourceType_Gamepad.
+* @param[out] outDevices Caller-supplied array, may be null when @p maxDevices is 0.
+* @param[in] maxDevices Capacity of @p outDevices.
+* @return Returns the number of devices written, or the number of available devices when @p outDevices is null or @p maxDevices is 0.
+* @see fplGetInputDevices()
 */
 fpl_common_api uint32_t fplGetGamepadDevices(fplInputDevice *outDevices, const uint32_t maxDevices);
 
 /**
 * @brief Refreshes the input subsystem's device list and processes pending hotplug events.
-* @return True when at least one backend reported a change.
+* @return Returns false when the platform is not initialized or the input events are disabled (@ref fplInputSettings.disabledEvents), true otherwise.
 */
 fpl_common_api bool fplUpdateInputDevices(void);
 
@@ -11087,6 +11119,7 @@ fpl_common_api void fplSetWindowFloating(const bool value);
 * @return Returns true when the window was changed to the desired fullscreen mode, false otherwise.
 * @attention This may alter the display resolution or the refresh rate.
 * @note Fails while the window is hidden, use @ref fplSetWindowState() with @ref fplWindowState_Fullscreen instead.
+* @note [X11] The size and the refresh rate are ignored, the display mode is never changed and the window goes fullscreen in the current display mode.
 */
 fpl_common_api bool fplSetWindowFullscreenSize(const bool value, const uint32_t fullscreenWidth, const uint32_t fullscreenHeight, const uint32_t refreshRate);
 
@@ -11197,6 +11230,7 @@ fpl_common_api void fplSetWindowInputEvents(const bool enabled);
 * @brief Queries the cursor position in screen coordinates, relative to the root screen.
 * @param[out] outX Reference to the outgoing X position.
 * @param[out] outY Reference to the outgoing Y position.
+* @return Returns true when the position was written, false when the system could not tell it, the platform is not initialized or @p outX or @p outY is fpl_null.
 */
 fpl_platform_api bool fplQueryCursorPosition(int32_t *outX, int32_t *outY);
 
@@ -11521,6 +11555,7 @@ fpl_common_api fplWindowHandle *fplWindowGetParentMulti(fplWindowHandle *window)
 * @param[in] fullscreenHeight The fullscreen height in screen units. When set to zero, the desktop default is used.
 * @param[in] refreshRate The refresh rate in Hz. When set to zero, the desktop default is used.
 * @return Returns true when the window was changed to the desired fullscreen mode, false otherwise.
+* @note [X11] The size and the refresh rate are ignored, the display mode is never changed and the window goes fullscreen in the current display mode.
 * @see fplSetWindowFullscreenSize()
 */
 fpl_common_api bool fplWindowSetFullscreenSizeMulti(fplWindowHandle *window, const bool value, const uint32_t fullscreenWidth, const uint32_t fullscreenHeight, const uint32_t refreshRate);
@@ -13227,7 +13262,12 @@ fpl_main int main(int argc, char **args);
 #	endif
 #endif // FPL_PLATFORM_WINDOWS
 
+// The header guard is closed outside of the doxygen condition, so doxygen counts the same number of #if and #endif in both sections
+/// @endcond
+
 #endif // FPL_HEADER_H
+
+/// @cond FPL_INTERNALS
 
 // ****************************************************************************
 //
@@ -21346,8 +21386,8 @@ fpl_internal void fpl__PollEventsWithoutWindow(fpl__PlatformAppState *appState) 
 // No-window event pump. The platform-specific fplPollEvent/fplPollEvents in the FPL__ENABLE_WINDOW
 // blocks drain the OS message queue (Win32 PeekMessage / X11 XNextEvent). When no window is enabled,
 // those impls don't compile and we provide a common version that drives fpl__InputSystem_Update and
-// drains the internal event queue. Backends that own a no-window event source (Win32 RawInput on
-// HWND_MESSAGE, future X11 InputOnly window) push into the queue from their _Update path.
+// drains the internal event queue.
+// Without a window only the gamepad backends push events into the queue from their _Update path, keyboard and mouse are polled as state.
 #if !defined(FPL__ENABLE_WINDOW)
 fpl_common_api bool fplPollEvent(fplEvent *ev) {
 	FPL__CheckArgumentNull(ev, false);
