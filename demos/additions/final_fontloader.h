@@ -16,6 +16,7 @@ License:
 
 Changelog:
 	## 2026-12-18
+	- Fixed: Packed atlases lost the space advance with stb_truetype 1.22 and newer
 	- Fixed: FontGetGlyph, FontGetAscent, FontGetDescent, FontGetLineAdvance and FontGetBaseline did not link from C without optimization
 
 	## 2026-08-24
@@ -507,8 +508,10 @@ fpl_extern bool FontLoadFromMemoryEx(MemoryAllocator *allocator, const void *dat
 		characterRange.first_unicode_codepoint_in_range = firstChar;
 		characterRange.chardata_for_range = (stbtt_packedchar *)packedChars;
 
+		// stb_truetype 1.22+ writes no packed char for a 0x0 rect, the padding keeps empty glyphs like the space above that
+		const int glyphPadding = 1;
 		stbtt_pack_context packContext = fplZeroInit;
-		stbtt_PackBegin(&packContext, atlasAlphaBitmap, atlasWidth, atlasHeight, atlasWidth, 0, fpl_null);
+		stbtt_PackBegin(&packContext, atlasAlphaBitmap, atlasWidth, atlasHeight, atlasWidth, glyphPadding, fpl_null);
 		stbtt_PackSetOversampling(&packContext, oversampleH, oversampleV);
 		stbtt_PackFontRange(&packContext, (const unsigned char *)data, fontIndex, fontSize, firstChar, charCount, (stbtt_packedchar *)packedChars);
 		stbtt_PackEnd(&packContext);
