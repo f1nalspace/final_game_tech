@@ -302,6 +302,7 @@ endif
 -- Projects
 group "Apps"
 	include "mathtest/premake5"
+	include "fonttest/premake5"
 	include "tiletracetest/premake5"
 	include "gamepaddbgen/premake5"
 	include "staticdatamaker/premake5"
