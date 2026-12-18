@@ -8882,7 +8882,7 @@ fpl_platform_api bool fplSignalWaitForOne(fplSignalHandle *signal, const fplTime
 /**
 * @brief Waits until all the given signals are set.
 * @param[in, out] signals Reference to the first signal handle structure @ref fplSignalHandle.
-* @param[in] count The number of signals, at least one and at most @ref FPL_MAX_SIGNAL_WAIT_COUNT (64 on Windows).
+* @param[in] count The number of signals, at least one and at most FPL_MAX_SIGNAL_WAIT_COUNT (64 on Windows).
 * @param[in] stride The size in bytes to the next signal handle. When this is set to zero, the array default is used.
 * @param[in] timeout The number of milliseconds to wait. When this is set to @ref FPL_TIMEOUT_INFINITE, it will wait indefinitely.
 * @return Returns true when all signals were set, false when the timeout has been reached or on an error.
@@ -8894,7 +8894,7 @@ fpl_platform_api bool fplSignalWaitForAll(fplSignalHandle **signals, const size_
 /**
 * @brief Waits until any of the given signals is set or the timeout has been reached.
 * @param[in, out] signals Reference to the first signal handle structure @ref fplSignalHandle.
-* @param[in] count The number of signals, at least one and at most @ref FPL_MAX_SIGNAL_WAIT_COUNT (64 on Windows).
+* @param[in] count The number of signals, at least one and at most FPL_MAX_SIGNAL_WAIT_COUNT (64 on Windows).
 * @param[in] stride The size in bytes to the next signal handle. When this is set to zero, the array default is used.
 * @param[in] timeout The number of milliseconds to wait. When this is set to @ref FPL_TIMEOUT_INFINITE, it will wait indefinitely.
 * @return Returns true when one of the signals was set, false when the timeout has been reached or on an error.
