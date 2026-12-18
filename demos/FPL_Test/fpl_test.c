@@ -14,6 +14,11 @@ Author:
 	Torsten Spaete
 
 Changelog:
+	## 2026-12-18
+	- Added signal tests for the reset by a wait, timeouts and the lists of fplSignalWaitForAny/All
+	- The not executable process test starts C:\Windows\win.ini instead of a directory
+	- The graceful stop test is skipped on Windows when the test has no console
+
 	## 2026-12-17
 	- Added the network tests from network_tests.c, wired in through TestNetwork()
 	- Added a timestamp test with the finish taken before the start
@@ -1049,6 +1054,89 @@ static void ThreadConcurrentCreateTest(const size_t creatorCount, const size_t t
 	fplMemoryFree(creators);
 }
 
+// A wait takes a set signal (auto-reset), a timeout is no success and the multi waits take only what they report
+static void SignalSemanticsTest(void) {
+	const fplTimeoutValue shortTimeout = 100;
+	const fplTimeoutValue longTimeout = 1200;
+	const fplSeconds longTimeoutLowerBound = 1.0;
+	const size_t pairCount = 2;
+	const size_t emptyCount = 0;
+	const size_t defaultStride = 0;
+
+	ftLine();
+	ftMsg("Test signal semantics\n");
+
+	fplSignalHandle signalA = fplZeroInit;
+	fplSignalHandle signalB = fplZeroInit;
+	bool initA = fplSignalInit(&signalA, fplSignalValue_Unset);
+	bool initB = fplSignalInit(&signalB, fplSignalValue_Unset);
+	ftIsTrue(initA);
+	ftIsTrue(initB);
+	fplSignalHandle *pair[2] = { &signalA, &signalB };
+	fplSignalHandle *duplicates[2] = { &signalA, &signalA };
+
+	ftMsg("Wait for one takes a set signal once\n");
+	bool setA = fplSignalSet(&signalA);
+	ftIsTrue(setA);
+	bool firstWait = fplSignalWaitForOne(&signalA, shortTimeout);
+	ftIsTrue(firstWait);
+	bool secondWait = fplSignalWaitForOne(&signalA, shortTimeout);
+	ftIsFalse(secondWait);
+
+	ftMsg("Wait for one waits the whole timeout of %u ms and fails\n", longTimeout);
+	fplTimestamp longWaitStart = fplTimestampQuery();
+	bool longWait = fplSignalWaitForOne(&signalA, longTimeout);
+	fplTimestamp longWaitEnd = fplTimestampQuery();
+	fplSeconds longWaitSeconds = fplTimestampElapsed(longWaitStart, longWaitEnd);
+	ftIsFalse(longWait);
+	ftAssert(longWaitSeconds >= longTimeoutLowerBound);
+
+	ftMsg("Reset takes a set signal\n");
+	setA = fplSignalSet(&signalA);
+	ftIsTrue(setA);
+	bool resetA = fplSignalReset(&signalA);
+	ftIsTrue(resetA);
+	bool waitAfterReset = fplSignalWaitForOne(&signalA, 0);
+	ftIsFalse(waitAfterReset);
+
+	ftMsg("Wait for any takes only the set signal with the lowest index\n");
+	setA = fplSignalSet(&signalA);
+	ftIsTrue(setA);
+	bool setB = fplSignalSet(&signalB);
+	ftIsTrue(setB);
+	bool anyWait = fplSignalWaitForAny(pair, pairCount, defaultStride, shortTimeout);
+	ftIsTrue(anyWait);
+	bool aAfterAny = fplSignalWaitForOne(&signalA, 0);
+	ftIsFalse(aAfterAny);
+	bool bAfterAny = fplSignalWaitForOne(&signalB, 0);
+	ftIsTrue(bAfterAny);
+	bool anyTimeout = fplSignalWaitForAny(pair, pairCount, defaultStride, shortTimeout);
+	ftIsFalse(anyTimeout);
+
+	ftMsg("Wait for all takes nothing before all signals are set\n");
+	setA = fplSignalSet(&signalA);
+	ftIsTrue(setA);
+	bool allTimeout = fplSignalWaitForAll(pair, pairCount, defaultStride, shortTimeout);
+	ftIsFalse(allTimeout);
+	setB = fplSignalSet(&signalB);
+	ftIsTrue(setB);
+	bool allWait = fplSignalWaitForAll(pair, pairCount, defaultStride, shortTimeout);
+	ftIsTrue(allWait);
+	bool anyAfterAll = fplSignalWaitForAny(pair, pairCount, defaultStride, 0);
+	ftIsFalse(anyAfterAll);
+
+	ftMsg("Duplicate and empty signal lists are rejected\n");
+	bool anyDuplicates = fplSignalWaitForAny(duplicates, pairCount, defaultStride, 0);
+	ftIsFalse(anyDuplicates);
+	bool allDuplicates = fplSignalWaitForAll(duplicates, pairCount, defaultStride, 0);
+	ftIsFalse(allDuplicates);
+	bool anyEmpty = fplSignalWaitForAny(pair, emptyCount, defaultStride, 0);
+	ftIsFalse(anyEmpty);
+
+	fplSignalDestroy(&signalB);
+	fplSignalDestroy(&signalA);
+}
+
 static void TestThreading(void) {
 	if (fplPlatformInit(fplInitFlags_None, fpl_null)) {
 		//
@@ -1132,6 +1220,7 @@ static void TestThreading(void) {
 		// Signals tests
 		//
 		{
+			SignalSemanticsTest();
 			ConditionThreadsTest(2, ConditionTestType_Signal);
 			ConditionThreadsTest(3, ConditionTestType_Signal);
 			ConditionThreadsTest(4, ConditionTestType_Signal);

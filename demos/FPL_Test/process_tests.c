@@ -500,7 +500,7 @@ static void ProcessTestsStartFailures(void) {
 	{
 		// A file that exists but cannot be executed must not be reported as not found
 #if defined(FPL_PLATFORM_WINDOWS)
-		const char *notExecutablePath = "C:\\Windows";
+		const char *notExecutablePath = "C:\\Windows\\win.ini";
 #else
 		const char *notExecutablePath = "/etc/hostname";
 #endif
@@ -1579,6 +1579,17 @@ static bool ProcessTestsWaitForChildReady(fplProcessHandle *handle, const Proces
 }
 
 // The flags that change how a child is created must not change how it is started, waited for and reported
+// A console control event only reaches processes on the console of the caller, so a graceful stop on Windows needs a console (a GUI application or Wine without a terminal has none)
+static bool ProcessTestsHasConsole(void) {
+#if defined(FPL_PLATFORM_WINDOWS)
+	UINT consoleCodePage = GetConsoleCP();
+	bool result = (consoleCodePage != 0);
+	return(result);
+#else
+	return(true);
+#endif
+}
+
 static void ProcessTestsCreationFlags(const ProcessTestPaths *paths) {
 	ftMsg("Test Process creation flags\n");
 	char argumentLine[FPL_MAX_BUFFER_LENGTH];
@@ -1615,9 +1626,18 @@ static void ProcessTestsCreationFlags(const ProcessTestPaths *paths) {
 		ftIsTrue(fplProcessStart(&context, &handle, &startResult));
 		// A console control event only reaches a child that is already attached to the console, so the stop is requested once the child wrote its ready line
 		ftIsTrue(ProcessTestsWaitForChildReady(&handle, &collector));
-		ftIsTrue(fplProcessRequestStop(&handle));
+		bool hasConsole = ProcessTestsHasConsole();
+		if (hasConsole) {
+			bool stopRequested = fplProcessRequestStop(&handle);
+			ftIsTrue(stopRequested);
+		} else {
+			ftMsg("Skipped the graceful stop, this process has no console\n");
+			bool stopped = fplProcessStop(&handle);
+			ftIsTrue(stopped);
+		}
 		fplProcessResult stopResult = fplZeroInit;
-		ftIsTrue(fplProcessWait(&handle, processTestStopTimeout, &stopResult));
+		bool waited = fplProcessWait(&handle, processTestStopTimeout, &stopResult);
+		ftIsTrue(waited);
 		ftIsTrue(stopResult.hasExited);
 #if !defined(FPL_PLATFORM_WINDOWS)
 		ftAssertS32Equals(SIGTERM, stopResult.terminationSignal);
