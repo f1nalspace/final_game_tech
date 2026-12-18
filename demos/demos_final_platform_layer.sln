@@ -83,8 +83,6 @@ Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "Window", "Window", "{E46B64
 EndProject
 Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "FPL_Window", "FPL_Window\FPL_Window.vcxproj", "{7E82773E-6A3A-B98B-D341-92E7BF18547C}"
 EndProject
-Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "Final_FontTest", "Final_FontTest\Final_FontTest.vcxproj", "{FD5158E1-A39E-4BAD-9B96-DD24190427C2}"
-EndProject
 Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "FPL_MultiWindow", "FPL_MultiWindow\FPL_MultiWindow.vcxproj", "{80A2BB42-9811-4298-BC11-3BBE4DDF7B6D}"
 EndProject
 Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "Network", "Network", "{162148BA-82E1-C3F0-4B1C-0D6EB79B08CD}"
