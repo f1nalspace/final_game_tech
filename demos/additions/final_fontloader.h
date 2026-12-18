@@ -15,6 +15,9 @@ License:
 	Copyright 2017-2026 Torsten Spaete
 
 Changelog:
+	## 2026-12-18
+	- Fixed: FontGetGlyph, FontGetAscent, FontGetDescent, FontGetLineAdvance and FontGetBaseline did not link from C without optimization
+
 	## 2026-08-24
 	- Fixed the kerning table held a ratio instead of an advance: the raw value was scaled by 1/fontSize instead of by the font's raw-to-pixel scale, and then divided by the left glyph's ATLAS width. FontGetCharacterAdvance adds the entry to defaultAdvance, which is in font units, so a kerned pair collapsed onto itself
 	- Fixed kerning pairs whose left glyph carries no ink (the space, for one) were dropped, because the entry was only written when the glyph had a non-zero atlas width
@@ -114,7 +117,7 @@ typedef struct LoadedFont {
 	bool hasKerningTable;
 } LoadedFont;
 
-fpl_inline const FontGlyph *FontGetGlyph(const LoadedFont *font, const uint32_t codePoint) {
+fpl_internal_inline const FontGlyph *FontGetGlyph(const LoadedFont *font, const uint32_t codePoint) {
 	if(font == fpl_null) {
 		return(fpl_null);
 	}
@@ -125,24 +128,24 @@ fpl_inline const FontGlyph *FontGetGlyph(const LoadedFont *font, const uint32_t 
 	return(result);
 }
 
-fpl_inline float FontGetAscent(const FontInfo *fontInfo) {
+fpl_internal_inline float FontGetAscent(const FontInfo *fontInfo) {
 	float result = fontInfo->ascent;
 	return(result);
 }
 
-fpl_inline float FontGetDescent(const FontInfo *fontInfo) {
+fpl_internal_inline float FontGetDescent(const FontInfo *fontInfo) {
 	float result = fontInfo->descent;
 	return(result);
 }
 
-fpl_inline float FontGetLineAdvance(const FontInfo *fontInfo) {
+fpl_internal_inline float FontGetLineAdvance(const FontInfo *fontInfo) {
 	float result = fontInfo->lineHeight;
 	return(result);
 }
 
 // Centered baseline correction in unit-scale: shift to move the glyph midline to y=0.
 // Matches the old NBody font.h baseline = (descent - 0.5 * (ascent + descent)).
-fpl_inline float FontGetBaseline(const FontInfo *fontInfo) {
+fpl_internal_inline float FontGetBaseline(const FontInfo *fontInfo) {
 	float result = fontInfo->descent - 0.5f * (fontInfo->ascent + fontInfo->descent);
 	return(result);
 }
