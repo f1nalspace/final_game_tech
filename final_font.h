@@ -5,83 +5,91 @@ final_font.h
 	About
 -------------------------------------------------------------------------------
 
-An open source single-header-library bitmap font atlas generator.
+An open source single-header-library bitmap font atlas generator and text layouter.
 
-This library is designed to load a TTF/TTC font and create font/bitmaps atlases from it.
-The main purpose of this library is to prepare for rendering fonts for custom rendering engines.
-It supports multiple code-ranges in a single atlas
+This library is designed to load TTF/TTC fonts and create font atlases from them,
+for rendering text in custom rendering engines.
+
+-------------------------------------------------------------------------------
+	Features
+-------------------------------------------------------------------------------
+
+- Full unicode code space (U+0000 to U+10FFFF, all 17 planes)
+- UTF-8 and UTF-32 text input, malformed UTF-8 shows up as U+FFFD instead of being dropped
+- Any number of code point ranges (pages) from any number of fonts in one atlas
+- Font fallback: a code point the first font lacks is taken from the next page that has it
+- Any number of alpha bitmaps per atlas, glyphs flow into the next bitmap when one is full
+- Kerning per font, also across pages of the same font
+- Multiple lines, Y-down or cartesian coordinates
 
 -------------------------------------------------------------------------------
 	Limitations
 -------------------------------------------------------------------------------
 
-- Performance of kerning factor loading is really poor, due to the N^2+N algorythmn used.
-  Its recommend to compute this in a offline process.
+- Kerning pairs are read out of the font for every pair of glyphs in the kerning ranges of a font (N^2),
+  so only enable kerning for ranges that need it (latin, greek, cyrillic), not for CJK.
+  At most FNT_MAX_KERNING_GLYPH_COUNT glyphs per font take part in kerning.
+- No shaping: no ligatures, no right-to-left, no combining of marks.
+- Color fonts (emoji in CBDT/SBIX/COLR) are not supported, stb_truetype renders outlines only.
 
 -------------------------------------------------------------------------------
 	Dependencies
 -------------------------------------------------------------------------------
 
-- Built-in operating system libraries
+- C99 compliant or C++ compiler
 
-- C99 complaint or C++ compiler
-
-- STB_truetype.h
-
-- Bare minimum linking:
-	Win32: Link to kernel32.lib
-	Unix/Linux: Link to ld.so
+- stb_truetype.h and stb_image_write.h, included as <stb/stb_truetype.h> and <stb/stb_image_write.h>.
+  Both are compiled static into the translation unit of the implementation.
 
 -------------------------------------------------------------------------------
-	Getting started (Outdated!)
+	Getting started
 -------------------------------------------------------------------------------
 
 - Drop this file into your main C/C++ project and include it in one place you do the rendering.
 - Define FNT_IMPLEMENTATION before including this header file in that translation unit.
 
-- Load your font file/stream into the @ref fntFontData structure (size, data, name)
+- Create an atlas and add your fonts to it.
+  The font data is not copied and must stay valid as long as code points are added.
 
 @code{.c}
-size_t font_data_length = GetFileSizeFromFile("arial.ttf");
-uint8_t *font_data = (uint8_t *)malloc(font_data_length);
-LoadFontFileIntoArray("arial.ttf", font_data, font_data_length);
+fntFontAtlas atlas;
+fntInitFontAtlas(&atlas);
 
-fntFontData fontData;
-fontData.size = (size_t)font_data_length; // Get size of the font data
-fontData.data = (const uint8_t *)font_data; // Get pointer to the data of the font
-fontData.name = "Arial"; // Just any name, must not match the actual name but is required
+fntFontData fontData = {0};
+fontData.data = fontFileBytes;
+fontData.size = fontFileSize;
+fontData.name = "Arial"; // Any name, used to find the font again
+fontData.index = 0; // Font index inside a TTC collection
+
+uint32_t fontIndex = fntAddFont(&atlas, &fontData, fntCreateFontSize(32.0f));
 @endcode
 
-- Load the font informations for a particular font-size and font-index into @ref fntFontInfo struct, such as ascent, descent, space advance, etc.
+- Add code point ranges with a font context, it packs the glyphs into bitmaps of the given size.
 
 @code{.c}
-fntFontData fontData;
-fntFontInfo fontInfo;
-uint32_t fontIndex = 0;
-float fontSize = 42.0f;
-if (fntLoadFontInfo(&fontData, &fontInfo, fontIndex, fontSize)) {
-	// ...
-	fntFreeFontInfo(&fontInfo);
+fntFontContext *context = fntCreateFontContext(1024);
+fntAddCodePoints(context, &atlas, fontIndex, 0x20, 0x7E, fntCodePointFlags_Kerning); // ASCII
+fntAddCodePoints(context, &atlas, fontIndex, 0xA0, 0xFF, fntCodePointFlags_Kerning); // Latin-1
+fntAddCodePoints(context, &atlas, japaneseFontIndex, 0x3040, 0x30FF, fntCodePointFlags_None); // Hiragana + Katakana
+fntReleaseFontContext(context);
+@endcode
+
+- Upload atlas.bitmaps[0..bitmapCount-1] as one-channel textures.
+
+- Compute quads for UTF-8 text and render them, each quad names its bitmap.
+
+@code{.c}
+fntFontQuad quads[256];
+fntTextLayout layout;
+size_t textLength = strlen(text);
+if (fntComputeQuadsFromUTF8(&atlas, text, textLength, 24.0f, fntComputeQuadsFlags_None, 256, quads, &layout)) {
+	for (uint32_t i = 0; i < layout.quadCount; ++i) {
+		DrawQuad(textures[quads[i].bitmapIndex], quads[i].coords, quads[i].uv);
+	}
 }
 @endcode
 
-- Create a font atlas with the loaded fntFontInfo
-	> fntCreateFontAtlas()
-
-- Create a font context with the loaded fntFontData and fntFontInfo
-	> fntCreateFontContext()
-
-- Add your unicode point ranges to to the context and the atlas, that will create the bitmaps automatically and compute all relevant informations
-	> fntAddToFontAtlas()
-
-- Release the font context
-	> fntReleaseFontContext()
-
-- Release the font atlas
-	-> fntFreeFontAtlas()
-
-- Release the font info
-	-> fntFreeFontInfo()
+- Release everything with fntFreeFontAtlas(), after the font context was released.
 
 -------------------------------------------------------------------------------
 	License
@@ -91,7 +99,7 @@ Final Font is released under the following license:
 
 MIT License
 
-Copyright (c) 2022-2023 Torsten Spaete
+Copyright (c) 2022-2026 Torsten Spaete
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
@@ -114,7 +122,7 @@ SOFTWARE.
 
 /*!
 	\file final_font.h
-	\version v0.1.0 alpha
+	\version v0.2.0 alpha
 	\author Torsten Spaete
 	\brief Final Font (FNT) - A open source C99 single header file bitmap font atlas creator library.
 */
@@ -128,6 +136,22 @@ SOFTWARE.
 /*!
 	\page page_changelog Changelog
 	\tableofcontents
+
+	# v0.2.0 alpha:
+	- New: Full unicode code space, fntCodePoint is 32-bit
+	- New: Two-level code point lookup instead of a flat BMP table
+	- New: Font fallback, code points a font lacks are left for later pages
+	- New: Glyphs of a page flow over into further bitmaps, sorted by height
+	- New: Kerning per font with fntCodePointFlags_Kerning, also across pages
+	- New: Line breaks, tabs and U+FFFD for malformed UTF-8 and missing glyphs
+	- New: fntComputeQuadsFromCodePoints(), fntDecodeUTF8(), fntFindGlyph(), fntGetKerning(), fntSetFontContextOversampling()
+	- New: fntTextLayout with quad count, ink bounds, line count and logical size
+	- Changed: Text functions take an explicit UTF-8 length
+	- Changed: Glyph values are normalized to the font size
+	- Changed: Layout origin is the top-left of the first line box, fntComputeQuadsFlags_OriginBaseline for the baseline
+	- Removed: Whitespace table per font, fntComputeQuadConfig
+	- Removed: The codePoint patch of stb_truetype.h
+	- Fixed: Bitmap pixels were never freed
 
 	# v0.1.0 alpha:
 	- Initial version
@@ -144,6 +168,8 @@ SOFTWARE.
 	\tableofcontents
 
 	- Custom allocator support
+	- Read kerning pairs straight out of the kern/GPOS tables instead of asking for every pair
+	- Shrink the last bitmap to its used height
 */
 
 
@@ -158,9 +184,8 @@ SOFTWARE.
 //
 // Includes
 //
-#include <stddef.h> // ptrdiff_t
+#include <stddef.h> // size_t
 #include <stdint.h> // uint32_t
-#include <stdlib.h> // NULL
 #include <stdbool.h> // bool
 
 #if defined(FNT_AS_PRIVATE)
@@ -173,10 +198,10 @@ SOFTWARE.
 
 // Malloc
 #if !defined(FNT_MALLOC)
-#include <malloc.h>
-#define FNT_MALLOC(size) malloc(size)
-#define FNT_REALLOC(block, size) realloc(block, size)
-#define FNT_FREE(block) free(block)
+#	include <stdlib.h>
+#	define FNT_MALLOC(size) malloc(size)
+#	define FNT_REALLOC(block, size) realloc(block, size)
+#	define FNT_FREE(block) free(block)
 #else
 #	if !defined(FNT_MALLOC) || !defined(FNT_REALLOC) || !defined(FNT_FREE)
 #		error "Please implement all the required memory allocation macros: FNT_MALLOC, FNT_REALLOC, FNT_FREE"
@@ -194,22 +219,10 @@ SOFTWARE.
 #	endif
 #endif
 
-// Strings
-#if !defined(FNT_STRLEN)
-#include <string.h>
-#define FNT_STRLEN(s) strlen(s)
-#define FNT_STRNCPY(dest, capacity, source, count) strlcpy(dest, source, count + 1)
-#define FNT_STRCMPI(a, b) strcasecmp(a, b)
-#else
-#	if !defined(FNT_STRLEN) || !defined(FNT_STRNCPY) || !defined(FNT_STRCMPI)
-#		error "Please implement all the required string macros: FNT_STRLEN, FNT_STRNCPY, FNT_STRCMPI"
-#	endif
-#endif
-
 // Assert
 #if !defined(FNT_ASSERT)
-#include <assert.h>
-#define FNT_ASSERT(exp) assert(exp)
+#	include <assert.h>
+#	define FNT_ASSERT(exp) assert(exp)
 #endif
 
 // File I/O
@@ -225,15 +238,24 @@ SOFTWARE.
 #	endif
 #endif
 
-// See: https://en.wikipedia.org/wiki/Code_point
-#define FNT__MAX_UNICODE_POINT_COUNT (uint16_t)0xFFFF
+//! The highest unicode code point, see https://www.unicode.org/glossary/#code_point
+#define FNT_MAX_CODEPOINT 0x10FFFFu
 
-#define FNT__MIN_BITMAP_SIZE 32
+//! The code point that stands in for malformed UTF-8 and missing glyphs
+#define FNT_REPLACEMENT_CODEPOINT 0xFFFDu
 
-#define FNT__MIN_FONT_SIZE 4
+//! Code points per lookup block, 256 code points share one block of glyph numbers
+#define FNT_CODEPOINT_BLOCK_SIZE 256
 
-#define FNT__MIN(a, b) ((a) < (b) ? (a) : (b))
-#define FNT__MAX(a, b) ((a) > (b) ? (a) : (b))
+//! Maximum number of glyphs per font that take part in kerning, the kerning table of a font holds this squared at most
+#if !defined(FNT_MAX_KERNING_GLYPH_COUNT)
+#	define FNT_MAX_KERNING_GLYPH_COUNT 2048
+#endif
+
+//! A tab advances by this many spaces
+#if !defined(FNT_TAB_SPACE_COUNT)
+#	define FNT_TAB_SPACE_COUNT 4
+#endif
 
 #define FNT_ARRAYCOUNT(arr) (sizeof(arr) / sizeof((arr)[0]))
 
@@ -242,8 +264,11 @@ SOFTWARE.
 extern "C" {
 #endif
 
+	//! A unicode code point in range of U+0000 to U+10FFFF
+	typedef uint32_t fntCodePoint;
+
 	typedef struct fntFontData {
-		//! The raw font file data
+		//! The raw font file data, must stay valid as long as code points are added
 		const uint8_t *data;
 		//! The name of the font
 		const char *name;
@@ -280,29 +305,12 @@ extern "C" {
 		uint16_t height;
 	} fntBitmapRect;
 
-	typedef enum fntWhiteSpaceState {
-		fntWhiteSpaceState_No = 0,
-		fntWhiteSpaceState_WhiteSpace,
-	} fntWhiteSpaceState;
-
-	typedef struct fntWhiteSpaceTable {
-		//! The table that maps from a code-point to a number 0/1 that indicates if the code-point is a whitespace or not
-		fntWhiteSpaceState states[FNT__MAX_UNICODE_POINT_COUNT];
-		//! The horizontal whitespace mapped to all code-points in pixels
-		float advancements[FNT__MAX_UNICODE_POINT_COUNT];
-	} fntWhiteSpaceTable;
-
 	typedef struct fntFontSize {
 		//! The font size in pixels
 		float value;
 		//! The inverse font size in pixels, to scale dimensions into range of 0.0 to 1.0
 		float inverse;
 	} fntFontSize;
-
-	typedef struct fntCodePoint {
-		//! The 16-bit unicode codepoint
-		uint16_t u16;
-	} fntCodePoint;
 
 	typedef union fntVec2 {
 		struct {
@@ -327,85 +335,163 @@ extern "C" {
 	} fntVec2;
 
 	typedef struct fntBounds {
-		//! The offset to the left
+		//! The left edge
 		float left;
-		//! The offset to the right
+		//! The right edge
 		float right;
-		//! The offset to the top
+		//! The top edge (the larger Y in cartesian coordinates)
 		float top;
-		//! The offset to the bottom
+		//! The bottom edge
 		float bottom;
 	} fntBounds;
 
+	typedef enum fntGlyphFlags {
+		fntGlyphFlags_None = 0,
+		//! The glyph has no pixels (space and friends), it advances the pen but produces no quad
+		fntGlyphFlags_Empty = 1 << 0,
+		//! The code point is a unicode whitespace
+		fntGlyphFlags_WhiteSpace = 1 << 1,
+	} fntGlyphFlags;
+
 	typedef struct fntFontGlyph {
-		//! The baseline offset in pixels
+		//! The UV coordinates of the top-left corner in the bitmap
+		fntVec2 uvMin;
+		//! The UV coordinates of the bottom-right corner in the bitmap
+		fntVec2 uvMax;
+		//! The offset from the pen position on the baseline to the top-left corner, Y-down, normalized to the font size
 		fntVec2 offset;
-		//! The size in pixels
+		//! The size, normalized to the font size
 		fntVec2 size;
-		//! The bitmap rectangle
-		fntBitmapRect bitmapRect;
-		//! The default advancement to any next character in pixels
-		float horizontalAdvance;
-		//! The index of the bitmap
-		uint32_t bitmapIndex;
-		//! The code point for validation
+		//! The horizontal advance to the next glyph, normalized to the font size
+		float advance;
+		//! The code point
 		fntCodePoint codePoint;
+		//! The rectangle in the bitmap in pixels
+		fntBitmapRect bitmapRect;
+		//! The glyph index inside the font file
+		int32_t fontGlyphIndex;
+		//! The index of the bitmap
+		uint16_t bitmapIndex;
+		//! The index of the font
+		uint16_t fontIndex;
+		//! Row and column in the kerning table of the font, zero when the glyph has no kerning pairs
+		uint16_t kerningIndex;
+		//! The glyph flags (fntGlyphFlags)
+		uint16_t flags;
 	} fntFontGlyph;
 
 	typedef struct fntFontMetrics {
 		//! The ascent from the baseline in pixels
 		float ascent;
-		//! The descent from the baseline in pixels
+		//! The descent from the baseline in pixels, negative below the baseline
 		float descent;
 		//! The linegap in pixels
 		float lineGap;
+		//! The advance of the space in pixels
+		float spaceAdvance;
 	} fntFontMetrics;
 
+	typedef struct fntKerningPair {
+		//! The index of the left glyph in the atlas
+		uint32_t leftGlyphIndex;
+		//! The index of the right glyph in the atlas
+		uint32_t rightGlyphIndex;
+		//! The kerning value, normalized to the font size
+		float value;
+	} fntKerningPair;
+
 	typedef struct fntFont {
-		//! The whitespace table
-		fntWhiteSpaceTable whitespaceTable;
-		// The name of the font
+		//! The name of the font
 		char name[128];
-		// The font data
+		//! The font data
 		fntFontData data;
 		//! The font size
 		fntFontSize size;
-		//! The font metrics
+		//! The font metrics in pixels
 		fntFontMetrics metrics;
+		//! The dense kerning table of (kerningGlyphCount + 1) x (kerningGlyphCount + 1) values, normalized to the font size, the row is the left glyph, row and column 0 stand for glyphs without kerning and are zero
+		float *kerningValues;
+		//! All kerning pairs with a value, the table is rebuilt from these when kerning ranges are added
+		fntKerningPair *kerningPairs;
+		//! The atlas glyph indices of all glyphs in kerning ranges of this font
+		uint32_t *kerningCandidates;
+		//! The number of glyphs in the kerning table
+		uint32_t kerningGlyphCount;
+		//! The number of kerning pairs
+		uint32_t kerningPairCount;
+		//! The capacity of kerning pairs
+		uint32_t kerningPairCapacity;
+		//! The number of kerning candidates
+		uint32_t kerningCandidateCount;
+		//! The capacity of kerning candidates
+		uint32_t kerningCandidateCapacity;
 	} fntFont;
 
+	typedef enum fntCodePointFlags {
+		fntCodePointFlags_None = 0,
+		//! Read the kerning pairs of the range, against itself and all kerning ranges of the same font added before
+		fntCodePointFlags_Kerning = 1 << 0,
+	} fntCodePointFlags;
+
 	typedef struct fntFontPage {
-		//! The kerning values for glyph pairs in pixels
-		float *kerningValues;
-		//! The array of font glyphs
-		fntFontGlyph *glyphs;
-		//! The first code point
-		fntCodePoint codePointStart;
-		//! The number of code points (N)
-		fntCodePoint codePointCount;
+		//! The first code point of the range
+		fntCodePoint firstCodePoint;
+		//! The last code point of the range
+		fntCodePoint lastCodePoint;
+		//! The index of the first glyph in the atlas
+		uint32_t firstGlyphIndex;
+		//! The number of glyphs this range added, without the code points the font lacks or the atlas had already
+		uint32_t glyphCount;
 		//! The index of the font
 		uint32_t fontIndex;
+		//! The flags the range was added with (fntCodePointFlags)
+		uint32_t flags;
 	} fntFontPage;
+
+	typedef struct fntCodePointBlock {
+		//! One-based glyph indices for 256 code points, zero means no glyph
+		uint32_t glyphNumbers[FNT_CODEPOINT_BLOCK_SIZE];
+	} fntCodePointBlock;
 
 	typedef struct fntFontAtlas {
 		//! The fonts
 		fntFont *fonts;
-		//! The array of font pages
+		//! The array of font pages, one per added code point range
 		fntFontPage *pages;
 		//! The array of alpha bitmaps
 		fntBitmap *bitmaps;
-		//! The array of code-points mapped to a font page number in range of 1 to N, zero means not-set
-		uint32_t *codePointsToPageIndices;
-		//! The number of pages
-		uint32_t pageCount;
-		//! The number of bitmaps
-		uint32_t bitmapCount;
+		//! The array of glyphs of all pages
+		fntFontGlyph *glyphs;
+		//! The array of allocated code point blocks
+		fntCodePointBlock *blocks;
+		//! One-based block number per 256 code points of the unicode code space, zero means no glyphs in that block
+		uint16_t *blockNumbers;
 		//! The number of fonts
 		uint32_t fontCount;
+		//! The capacity of fonts
+		uint32_t fontCapacity;
+		//! The number of pages
+		uint32_t pageCount;
+		//! The capacity of pages
+		uint32_t pageCapacity;
+		//! The number of bitmaps
+		uint32_t bitmapCount;
+		//! The capacity of bitmaps
+		uint32_t bitmapCapacity;
+		//! The number of glyphs
+		uint32_t glyphCount;
+		//! The capacity of glyphs
+		uint32_t glyphCapacity;
+		//! The number of blocks
+		uint32_t blockCount;
+		//! The capacity of blocks
+		uint32_t blockCapacity;
 	} fntFontAtlas;
 
-	typedef void fntFontContext;
-	fnt_api fntFontContext *fntCreateFontContext(const uint32_t maxBitmapSize);
+	//! Packs glyphs into bitmaps, one context per atlas
+	typedef struct fntFontContext fntFontContext;
+	fnt_api fntFontContext *fntCreateFontContext(const uint32_t bitmapSize);
+	fnt_api void fntSetFontContextOversampling(fntFontContext *context, const uint32_t horizontal, const uint32_t vertical);
 	fnt_api void fntReleaseFontContext(fntFontContext *context);
 
 	fnt_api bool fntInitFontAtlas(fntFontAtlas *atlas);
@@ -413,24 +499,29 @@ extern "C" {
 
 	fnt_api uint32_t fntAddFont(fntFontAtlas *atlas, const fntFontData *data, const fntFontSize size);
 
-	fnt_api uint32_t fntFontCount(fntFontAtlas *atlas);
+	fnt_api uint32_t fntFontCount(const fntFontAtlas *atlas);
 
-	fnt_api const fntFont *fntGetFont(fntFontAtlas *atlas, const uint32_t index);
+	fnt_api const fntFont *fntGetFont(const fntFontAtlas *atlas, const uint32_t index);
 
-	fnt_api uint32_t fntGetFontIndex(fntFontAtlas *atlas, const char *name, const fntFontSize size);
+	fnt_api uint32_t fntGetFontIndex(const fntFontAtlas *atlas, const char *name, const fntFontSize size);
 
-	fnt_api bool fntHasFont(fntFontAtlas *atlas, const char *name, const fntFontSize size);
+	fnt_api bool fntHasFont(const fntFontAtlas *atlas, const char *name, const fntFontSize size);
 
 	fnt_api bool fntGetFontMetrics(const fntFontAtlas *atlas, const uint32_t fontIndex, const float charScale, fntFontMetrics *outMetrics);
 
-	fnt_api bool fntAddCodePoints(fntFontContext *context, fntFontAtlas *atlas, const uint32_t fontIndex, const fntCodePoint codePointStart, const fntCodePoint codePointEnd);
+	fnt_api bool fntAddCodePoints(fntFontContext *context, fntFontAtlas *atlas, const uint32_t fontIndex, const fntCodePoint firstCodePoint, const fntCodePoint lastCodePoint, const fntCodePointFlags flags);
+
+	fnt_api const fntFontGlyph *fntFindGlyph(const fntFontAtlas *atlas, const fntCodePoint codePoint);
+
+	//! The kerning between two glyphs, normalized to the font size, zero for glyphs of different fonts
+	fnt_api float fntGetKerning(const fntFontAtlas *atlas, const fntFontGlyph *leftGlyph, const fntFontGlyph *rightGlyph);
 
 	fnt_api bool fntSaveBitmapToFile(const fntBitmap *bitmap, const char *filePath);
 
 	typedef struct fntFontQuad {
-		//! The UV coordinates (bottom-left, top-right)
+		//! The UV coordinates (top-left, bottom-right) in the bitmap
 		fntVec2 uv[2];
-		//! The output coordinates (top-left, bottom-right)
+		//! The output coordinates of the corners that match the UV coordinates (top-left, bottom-right)
 		fntVec2 coords[2];
 		//! The index of the bitmap
 		uint32_t bitmapIndex;
@@ -438,31 +529,63 @@ extern "C" {
 		fntCodePoint codePoint;
 	} fntFontQuad;
 
-	// Top-Left aligned, Top-Down is default
+	// Origin at the top-left of the first line box, Top-Down is default
 	typedef enum fntComputeQuadsFlags {
 		fntComputeQuadsFlags_None = 0,
+		//! Y goes up, the lines go down into negative Y
 		fntComputeQuadsFlags_Cartesian = 1 << 0,
+		//! No kerning
 		fntComputeQuadsFlags_WithoutKerning = 1 << 1,
+		//! Glyphs advance by their width only
 		fntComputeQuadsFlags_GlyphAdvancement = 1 << 2,
+		//! The origin lies on the baseline of the first line instead of the top of its line box
+		fntComputeQuadsFlags_OriginBaseline = 1 << 3,
 	} fntComputeQuadsFlags;
 
-	typedef struct fntComputeQuadConfig {
-		float additionalAdvancement;
-		fntComputeQuadsFlags flags;
-	} fntComputeQuadConfig;
+	typedef struct fntTextLayout {
+		//! The bounds of all quads, zero when there are none
+		fntBounds bounds;
+		//! The pen advance of the widest line
+		float width;
+		//! From the top of the first line box to the bottom of the last
+		float height;
+		//! The Y coordinate of the first baseline
+		float baselineOffset;
+		//! The number of lines
+		uint32_t lineCount;
+		//! The number of quads, also when they did not fit into the quad array
+		uint32_t quadCount;
+		//! The number of decoded code points
+		uint32_t codePointCount;
+	} fntTextLayout;
 
 	typedef struct fntTextSize {
+		//! The pen advance of the widest line
 		float totalWidth;
+		//! From the top of the first line box to the bottom of the last
 		float totalHeight;
+		//! The Y coordinate of the first baseline
 		float baselineOffset;
+		//! The number of lines
 		uint32_t lineCount;
 	} fntTextSize;
 
 	fnt_api fntFontSize fntCreateFontSize(const float size);
 
-	fnt_api size_t fntGetQuadCountFromUTF8(const char *utf8);
-	fnt_api bool fntComputeQuadsFromUTF8(const fntFontAtlas *atlas, const char *utf8, const float charScale, const fntComputeQuadsFlags flags, const size_t numQuads, fntFontQuad *outQuads, fntBounds *outBounds, uint32_t *outLineCount, float *outBaselineOffset);
-	fnt_api fntTextSize fntComputeTextSizeFromUTF8(const fntFontAtlas *atlas, const char *utf8, const float charScale, const fntComputeQuadsFlags flags);
+	//! Decodes UTF-8 into code points, returns the number of code points, counts only when outCodePoints is NULL
+	fnt_api size_t fntDecodeUTF8(const char *utf8, const size_t utf8Length, fntCodePoint *outCodePoints, const size_t maxCodePointCount);
+
+	//! The maximum number of quads the text can produce, which is its number of code points
+	fnt_api size_t fntGetQuadCountFromUTF8(const char *utf8, const size_t utf8Length);
+
+	//! Computes the quads of UTF-8 text, returns false when the arguments are invalid or the quads did not fit, outQuads may be NULL to measure only
+	fnt_api bool fntComputeQuadsFromUTF8(const fntFontAtlas *atlas, const char *utf8, const size_t utf8Length, const float charScale, const fntComputeQuadsFlags flags, const size_t maxQuadCount, fntFontQuad *outQuads, fntTextLayout *outLayout);
+
+	//! Computes the quads of UTF-32 text, same as fntComputeQuadsFromUTF8()
+	fnt_api bool fntComputeQuadsFromCodePoints(const fntFontAtlas *atlas, const fntCodePoint *codePoints, const size_t codePointCount, const float charScale, const fntComputeQuadsFlags flags, const size_t maxQuadCount, fntFontQuad *outQuads, fntTextLayout *outLayout);
+
+	//! Measures UTF-8 text by its pen advance, without computing any quads
+	fnt_api fntTextSize fntComputeTextSizeFromUTF8(const fntFontAtlas *atlas, const char *utf8, const size_t utf8Length, const float charScale, const fntComputeQuadsFlags flags);
 
 #ifdef __cplusplus
 }
@@ -489,63 +612,82 @@ extern "C" {
 //! Macro for initialize a struct to zero
 #if defined(FNT_IS_C99)
 #	define FNT__ZERO_INIT {0}
-#	define FNT__STRUCT_INIT(type, ...) (type){__VA_ARGS__}
 #else
 #	define FNT__ZERO_INIT {}
-#	define FNT__STRUCT_INIT(type, ...) {__VA_ARGS__}
 #endif
 
+// stb_truetype and stb_image_write are compiled static and use the allocator of this library
 #define STBTT_STATIC
+#define STBTT_malloc(size, userData) ((void)(userData), FNT_MALLOC(size))
+#define STBTT_free(block, userData) ((void)(userData), FNT_FREE(block))
+#define STBTT_assert(exp) FNT_ASSERT(exp)
 #define STB_TRUETYPE_IMPLEMENTATION
-#define FINAL_STBTT_PACKEDCHAR_CODEPOINT
-#include <stb/stb_truetype.h>
 
-#define STBI_WRITE_NO_STDIO
+// Not STBI_WRITE_NO_STDIO: v1.16 then declares stbi_write_hdr_to_func static without defining it
+#define STB_IMAGE_WRITE_STATIC
 #define STB_IMAGE_WRITE_IMPLEMENTATION
+
+#if defined(__GNUC__) || defined(__clang__)
+#	pragma GCC diagnostic push
+#	pragma GCC diagnostic ignored "-Wunused-function"
+#	pragma GCC diagnostic ignored "-Wmissing-field-initializers"
+#endif
+#include <stb/stb_truetype.h>
 #include <stb/stb_image_write.h>
+#if defined(__GNUC__) || defined(__clang__)
+#	pragma GCC diagnostic pop
+#endif
+
+#define FNT__MIN_BITMAP_SIZE 32
+#define FNT__MAX_BITMAP_SIZE 32768
+#define FNT__MIN_FONT_SIZE 4
+#define FNT__MAX_OVERSAMPLING 8
+#define FNT__BITMAP_PADDING 1
+#define FNT__INITIAL_CAPACITY 16
+#define FNT__INVALID_INDEX UINT32_MAX
+
+#define FNT__CODEPOINT_BLOCK_SHIFT 8
+#define FNT__CODEPOINT_BLOCK_MASK (FNT_CODEPOINT_BLOCK_SIZE - 1)
+#define FNT__CODEPOINT_BLOCK_COUNT ((FNT_MAX_CODEPOINT >> FNT__CODEPOINT_BLOCK_SHIFT) + 1)
+
+#define FNT__FIRST_SURROGATE_CODEPOINT 0xD800u
+#define FNT__LAST_SURROGATE_CODEPOINT 0xDFFFu
+#define FNT__FIRST_PRINTABLE_CODEPOINT 0x20u
+#define FNT__DELETE_CODEPOINT 0x7Fu
+#define FNT__LAST_C1_CONTROL_CODEPOINT 0x9Fu
+#define FNT__QUESTION_MARK_CODEPOINT 0x3Fu
+#define FNT__SPACE_CODEPOINT 0x20u
+#define FNT__TAB_CODEPOINT 0x09u
+#define FNT__LINE_FEED_CODEPOINT 0x0Au
+#define FNT__VERTICAL_TAB_CODEPOINT 0x0Bu
+#define FNT__FORM_FEED_CODEPOINT 0x0Cu
+#define FNT__CARRIAGE_RETURN_CODEPOINT 0x0Du
+#define FNT__NEXT_LINE_CODEPOINT 0x85u
+#define FNT__LINE_SEPARATOR_CODEPOINT 0x2028u
+#define FNT__PARAGRAPH_SEPARATOR_CODEPOINT 0x2029u
+
+#define FNT__UTF8_SINGLE_BYTE_LIMIT 0x80u
+#define FNT__UTF8_CONTINUATION_MASK 0x3Fu
+#define FNT__UTF8_CONTINUATION_SHIFT 6
+#define FNT__UTF8_TRANSITION_OFFSET 256
+#define FNT__UTF8_STATE_STRIDE 16
+
+#define FNT__MIN(a, b) ((a) < (b) ? (a) : (b))
+#define FNT__MAX(a, b) ((a) > (b) ? (a) : (b))
 
 #ifdef __cplusplus
 extern "C" {
 #endif
 
-	static bool fnt__IsValidFontSize(const fntFontSize size) {
-		if (size.value < FNT__MIN_FONT_SIZE || size.inverse == 0) return(false);
-		return(true);
-	}
-
-	static bool fnt__IsEqualFontSize(const fntFontSize sizeA, const fntFontSize sizeB) {
-		return sizeA.value == sizeB.value;
-	}
-
-	static bool fnt__IsEqualFontName(const char *nameA, const char *nameB) {
-		if (nameA == NULL || nameB == NULL) {
-			return false;
-		}
-		int cmp = FNT_STRCMPI(nameA, nameB);
-		return cmp == 0;
-	}
-
-	static bool fnt__IsEqualFont(const char *nameA, const char *nameB, const fntFontSize sizeA, const fntFontSize sizeB) {
-		if (!fnt__IsEqualFontName(nameA, nameB)) {
-			return false;
-		}
-		if (!fnt__IsEqualFontSize(sizeA, sizeB)) {
-			return false;
-		}
-		return true;
-	}
+	//
+	// Basics
+	//
 
 	static void fnt__FreeNotNull(void *ptr) {
-		if (ptr != NULL)
+		if (ptr != NULL) {
 			FNT_FREE(ptr);
+		}
 	}
-
-	typedef struct {
-		stbtt_pack_context currentPackContext;
-		uint32_t maxBitmapSize;
-		uint32_t bitmapIndex;
-		uint32_t hasPackContext;
-	} fnt__STBFontContext;
 
 	static inline fntVec2 fnt__MakeVec2(const float x, const float y) {
 		fntVec2 result;
@@ -554,24 +696,109 @@ extern "C" {
 		return(result);
 	}
 
+	static size_t fnt__GetStringLength(const char *str) {
+		size_t result = 0;
+		if (str != NULL) {
+			while (str[result] != 0) {
+				++result;
+			}
+		}
+		return(result);
+	}
+
+	static void fnt__CopyString(char *dest, const size_t destCapacity, const char *source) {
+		FNT_ASSERT(dest != NULL && destCapacity > 0);
+		size_t sourceLength = fnt__GetStringLength(source);
+		size_t copyLength = FNT__MIN(sourceLength, destCapacity - 1);
+		if (copyLength > 0) {
+			FNT_MEMCOPY(dest, source, copyLength);
+		}
+		dest[copyLength] = 0;
+	}
+
+	static char fnt__ToLowerASCII(const char c) {
+		if (c >= 'A' && c <= 'Z') {
+			const char lowerCaseOffset = 'a' - 'A';
+			return (char)(c + lowerCaseOffset);
+		}
+		return(c);
+	}
+
+	static bool fnt__IsEqualFontName(const char *nameA, const char *nameB) {
+		if (nameA == NULL || nameB == NULL) {
+			return false;
+		}
+		size_t index = 0;
+		for (;;) {
+			char a = fnt__ToLowerASCII(nameA[index]);
+			char b = fnt__ToLowerASCII(nameB[index]);
+			if (a != b) {
+				return false;
+			}
+			if (a == 0) {
+				return true;
+			}
+			++index;
+		}
+	}
+
+	static bool fnt__IsValidFontSize(const fntFontSize size) {
+		if (size.value < FNT__MIN_FONT_SIZE || size.inverse == 0) {
+			return(false);
+		}
+		return(true);
+	}
+
+	static bool fnt__IsEqualFont(const char *nameA, const char *nameB, const fntFontSize sizeA, const fntFontSize sizeB) {
+		if (!fnt__IsEqualFontName(nameA, nameB)) {
+			return false;
+		}
+		return sizeA.value == sizeB.value;
+	}
+
+	// Grows an array to hold at least requiredCount items, returns the (moved) array or NULL when out of memory, the old array is kept then
+	static void *fnt__GrowArray(void *items, uint32_t *capacity, const uint32_t requiredCount, const size_t itemSize) {
+		if (requiredCount <= *capacity) {
+			return(items);
+		}
+		uint32_t newCapacity = (*capacity > 0) ? *capacity : FNT__INITIAL_CAPACITY;
+		while (newCapacity < requiredCount) {
+			if (newCapacity > UINT32_MAX / 2) {
+				return(NULL);
+			}
+			newCapacity *= 2;
+		}
+		void *newItems = FNT_REALLOC(items, itemSize * newCapacity);
+		if (newItems == NULL) {
+			return(NULL);
+		}
+		*capacity = newCapacity;
+		return(newItems);
+	}
+
 	static inline bool fnt__IsValidFontData(const fntFontData *data) {
-		if (data == NULL) return(false);
-		if (data->size == 0) return(false);
-		if (data->data == NULL) return(false);
-		if (data->name == NULL || FNT_STRLEN(data->name) == 0) return (false);
+		if (data == NULL) {
+			return(false);
+		}
+		if (data->size == 0 || data->data == NULL) {
+			return(false);
+		}
+		size_t nameLength = fnt__GetStringLength(data->name);
+		if (nameLength == 0) {
+			return (false);
+		}
 		return(true);
 	}
 
 	static inline bool fnt__IsValidFontAtlas(const fntFontAtlas *atlas) {
-		if (atlas == NULL) return(false);
-
-		if (atlas->codePointsToPageIndices == NULL) return(false);
-
+		if (atlas == NULL || atlas->blockNumbers == NULL) {
+			return(false);
+		}
 		return(true);
 	}
 
 	static inline bool fnt__IsValidFontIndex(const fntFontAtlas *atlas, const uint32_t index) {
-		if (atlas == NULL || index == UINT32_MAX) {
+		if (atlas == NULL || index == FNT__INVALID_INDEX) {
 			return(false);
 		}
 		if (atlas->fontCount == 0 || atlas->fonts == NULL) {
@@ -580,26 +807,12 @@ extern "C" {
 		return index < atlas->fontCount;
 	}
 
-	static inline void fnt__NewPack(fnt__STBFontContext *internalCtx, uint8_t *pixels) {
-		FNT_ASSERT(internalCtx != NULL);
-		FNT_ASSERT(pixels != NULL);
-		stbtt_pack_context *packCtx = &internalCtx->currentPackContext;
-		stbtt_PackBegin(packCtx, (unsigned char *)pixels, internalCtx->maxBitmapSize, internalCtx->maxBitmapSize, 0, 1, NULL);
-		internalCtx->hasPackContext = 1;
-	}
+	//
+	// Unicode
+	//
 
-	static inline void fnt__FinishPack(fnt__STBFontContext *internalCtx) {
-		FNT_ASSERT(internalCtx != NULL);
-		if (internalCtx->hasPackContext) {
-			stbtt_PackEnd(&internalCtx->currentPackContext);
-			internalCtx->hasPackContext = 0;
-		}
-	}
-
-	// https://en.wikipedia.org/wiki/Whitespace_character
-	// Table containing all the whitespaces, mapped to a codepoint
-	static uint32_t fnt__global__whitespaceCodepointsMap[] = {
-		// Unicode characters with property White_Space=yes
+	// Unicode characters with property White_Space=yes, see https://en.wikipedia.org/wiki/Whitespace_character
+	static const fntCodePoint fnt__global__WhiteSpaceCodePoints[] = {
 		0x0009,	// HT, Basic Latin (\t)
 		0x000A,	// LF, Basic Latin (\n)
 		0x000B,	// VT, Basic Latin (\v)
@@ -625,488 +838,58 @@ extern "C" {
 		0x202F, // Narrow no-break space, General Punctuation
 		0x205F, // MMSP, General Punctuation
 		0x3000, // CJK char, CJK Symbols and Punctuation
+	};
 
-		// Related Unicode characters property White_Space=no
+	// Related unicode characters with property White_Space=no, they take no room at all
+	static const fntCodePoint fnt__global__ZeroWidthCodePoints[] = {
 		0x180E, // MVS, Mongolian
 		0x200B, // ZWSP, zero-width space, General Punctuation
 		0x200C, // ZWNJ, zero-width non-joiner, General Punctuation
 		0x200D, // ZWJ, zero-width joiner, General Punctuation
-		0x2060, // WJ, word joiner, General Punctuation 
+		0x2060, // WJ, word joiner, General Punctuation
 		0xFEFF, // WJ, Zero-width non-breaking space, Arabic Presentation Forms-B
 	};
 
-	static void fnt__FreeWhiteSpaceTable(fntWhiteSpaceTable *whitespaceTable) {
-		FNT_ASSERT(whitespaceTable != NULL);
-		FNT_MEMSET(whitespaceTable, 0, sizeof(*whitespaceTable));
-	}
-
-	static void fnt__InitWhiteSpaceTable(fntWhiteSpaceTable *whitespaceTable, const stbtt_fontinfo *sinfo, const float fontSize) {
-		FNT_ASSERT(whitespaceTable != NULL);
-		FNT_ASSERT(sinfo != NULL);
-		FNT_ASSERT(fontSize >= FNT__MIN_FONT_SIZE);
-
-		FNT_MEMSET(whitespaceTable, 0, sizeof(*whitespaceTable));
-
-		const float rawToPixels = stbtt_ScaleForPixelHeight(sinfo, fontSize);
-
-		// Write states & advancements for whitespaces
-		const uint32_t numWhitespaceCodePoints = sizeof(fnt__global__whitespaceCodepointsMap) / sizeof(fnt__global__whitespaceCodepointsMap[0]);
-		for (uint32_t whitespaceCodeIndex = 0; whitespaceCodeIndex < numWhitespaceCodePoints; ++whitespaceCodeIndex) {
-			uint32_t whitespaceCodePoint = fnt__global__whitespaceCodepointsMap[whitespaceCodeIndex];
-
-			int advanceRaw, leftSideBearingRaw;
-			stbtt_GetCodepointHMetrics(sinfo, whitespaceCodePoint, &advanceRaw, &leftSideBearingRaw);
-
-			FNT_ASSERT(whitespaceCodePoint < FNT__MAX_UNICODE_POINT_COUNT);
-			whitespaceTable->states[whitespaceCodePoint] = fntWhiteSpaceState_WhiteSpace;
-			whitespaceTable->advancements[whitespaceCodePoint] = (float)advanceRaw * rawToPixels;
-		}
-	}
-
-	static bool fnt__InitFont(fntFont *font, const stbtt_fontinfo *sinfo, const fntFontData *data, const fntFontSize size) {
-		if (font == NULL || sinfo == NULL) return false;
-		if (!fnt__IsValidFontData(data)) return false;
-		if (!fnt__IsValidFontSize(size)) return false;
-
-		const float rawToPixels = stbtt_ScaleForPixelHeight(sinfo, size.value);
-
-		int ascentRaw, descentRaw, lineGapRaw;
-		stbtt_GetFontVMetrics(sinfo, &ascentRaw, &descentRaw, &lineGapRaw);
-
-		size_t nameLen = FNT_STRLEN(data->name);
-
-		FNT_MEMSET(font, 0, sizeof(*font));
-		font->size = size;
-		font->metrics.ascent = ascentRaw * rawToPixels;
-		font->metrics.descent = descentRaw * rawToPixels;
-		font->metrics.lineGap = lineGapRaw * rawToPixels;
-		font->data = *data;
-		FNT_STRNCPY(font->name, FNT_ARRAYCOUNT(font->name), data->name, nameLen);
-
-		fnt__InitWhiteSpaceTable(&font->whitespaceTable, sinfo, size.value);
-
-		return true;
-	}
-
-	static void fnt__FreeFont(fntFont *font) {
-		if (font == NULL) return;
-		fnt__FreeWhiteSpaceTable(&font->whitespaceTable);
-		FNT_MEMSET(font, 0, sizeof(*font));
-	}
-
-	fnt_api void fntFreeFontAtlas(fntFontAtlas *atlas) {
-		if (atlas == NULL) return;
-		fnt__FreeNotNull(atlas->codePointsToPageIndices);
-		fnt__FreeNotNull(atlas->pages);
-		fnt__FreeNotNull(atlas->bitmaps);
-		fnt__FreeNotNull(atlas->fonts);
-		FNT_MEMSET(atlas, 0, sizeof(*atlas));
-	}
-
-	fnt_api bool fntInitFontAtlas(fntFontAtlas *atlas) {
-		if (atlas == NULL) return(false);
-
-		size_t pageIndicesSize = sizeof(uint32_t) * FNT__MAX_UNICODE_POINT_COUNT;
-		uint32_t *pageIndices = (uint32_t *)FNT_MALLOC(pageIndicesSize);
-		if (pageIndices == NULL) {
-			return(false);
-		}
-		FNT_MEMSET(pageIndices, 0, pageIndicesSize);
-
-		FNT_MEMSET(atlas, 0, sizeof(*atlas));
-		atlas->codePointsToPageIndices = pageIndices;
-
-		return(true);
-	}
-
-	fnt_api uint32_t fntAddFont(fntFontAtlas *atlas, const fntFontData *data, const fntFontSize size) {
-		if (atlas == NULL || data == NULL) {
-			return UINT32_MAX; // Invalid arguments
-		}
-		if (!fnt__IsValidFontData(data)) {
-			return UINT32_MAX; // Invalid data
-		}
-		if (!fnt__IsValidFontSize(size)) {
-			return UINT32_MAX; // Invalid size
-		}
-
-		if (atlas->fontCount > 0) {
-			FNT_ASSERT(atlas->fonts != NULL);
-			for (uint32_t fontIndex = 0; fontIndex < atlas->fontCount; ++fontIndex) {
-				const fntFont *testFont = atlas->fonts + fontIndex;
-				if (fnt__IsEqualFont(data->name, testFont->name, size, testFont->size)) {
-					return fontIndex; // Font already exists
-				}
+	static bool fnt__IsCodePointInList(const fntCodePoint codePoint, const fntCodePoint *list, const size_t count) {
+		for (size_t index = 0; index < count; ++index) {
+			if (list[index] == codePoint) {
+				return(true);
 			}
 		}
-
-		int fontOffset = stbtt_GetFontOffsetForIndex(data->data, data->index);
-		if (fontOffset < 0) {
-			return UINT32_MAX; // No font for index found
-		}
-
-		stbtt_fontinfo sinfo;
-		if (!stbtt_InitFont(&sinfo, data->data, fontOffset)) {
-			return UINT32_MAX; // Failed to load font, invalid data
-		}
-
-		uint32_t oldCount = atlas->fontCount;
-		uint32_t newCount = oldCount + 1;
-		fntFont *newFonts = (fntFont *)FNT_REALLOC(atlas->fonts, sizeof(fntFont) * newCount);
-		atlas->fonts = newFonts;
-		atlas->fontCount = newCount;
-		if (newFonts == NULL) return(UINT32_MAX);
-
-		uint32_t index = oldCount;
-
-		fntFont *font = newFonts + index;
-
-		if (!fnt__InitFont(font, &sinfo, data, size)) {
-			// TODO(final): Array capacity handling instead!
-			return UINT32_MAX; // Failed retrieving info for font
-		}
-
-		return index;
+		return(false);
 	}
 
-	fnt_api uint32_t fntFontCount(fntFontAtlas *atlas) {
-		if (atlas == NULL) {
-			return 0;
-		}
-		return atlas->fontCount;
+	static bool fnt__IsWhiteSpaceCodePoint(const fntCodePoint codePoint) {
+		const size_t count = FNT_ARRAYCOUNT(fnt__global__WhiteSpaceCodePoints);
+		bool result = fnt__IsCodePointInList(codePoint, fnt__global__WhiteSpaceCodePoints, count);
+		return(result);
 	}
 
-	fnt_api const fntFont *fntGetFont(fntFontAtlas *atlas, const uint32_t index) {
-		if (atlas == NULL || atlas->fontCount == 0 || atlas->fonts == NULL) {
-			return NULL;
-		}
-		if (!(index < atlas->fontCount)) {
-			return NULL;
-		}
-		const fntFont *result = atlas->fonts + index;
-		return result;
+	static bool fnt__IsZeroWidthCodePoint(const fntCodePoint codePoint) {
+		const size_t count = FNT_ARRAYCOUNT(fnt__global__ZeroWidthCodePoints);
+		bool result = fnt__IsCodePointInList(codePoint, fnt__global__ZeroWidthCodePoints, count);
+		return(result);
 	}
 
-	fnt_api uint32_t fntGetFontIndex(fntFontAtlas *atlas, const char *name, const fntFontSize size) {
-		if (atlas == NULL || atlas->fontCount == 0 || atlas->fonts == NULL) {
-			return UINT32_MAX;
-		}
-		for (uint32_t fontIndex = 0; fontIndex < atlas->fontCount; ++fontIndex) {
-			const fntFont *testFont = atlas->fonts + fontIndex;
-			if (fnt__IsEqualFont(testFont->name, name, testFont->size, size)) {
-				return fontIndex;
-			}
-		}
-		return UINT32_MAX;
+	static bool fnt__IsLineBreakCodePoint(const fntCodePoint codePoint) {
+		bool result = codePoint == FNT__LINE_FEED_CODEPOINT || codePoint == FNT__VERTICAL_TAB_CODEPOINT || codePoint == FNT__FORM_FEED_CODEPOINT || codePoint == FNT__CARRIAGE_RETURN_CODEPOINT || codePoint == FNT__NEXT_LINE_CODEPOINT || codePoint == FNT__LINE_SEPARATOR_CODEPOINT || codePoint == FNT__PARAGRAPH_SEPARATOR_CODEPOINT;
+		return(result);
 	}
 
-	fnt_api bool fntHasFont(fntFontAtlas *atlas, const char *name, const fntFontSize size) {
-		if (atlas == NULL || name == NULL || atlas->fontCount == 0 || atlas->fonts == NULL) {
-			return false;
-		}
-		for (uint32_t fontIndex = 0; fontIndex < atlas->fontCount; ++fontIndex) {
-			const fntFont *testFont = atlas->fonts + fontIndex;
-			if (fnt__IsEqualFont(testFont->name, name, testFont->size, size)) {
-				return true;
-			}
-		}
-		return false;
+	// C0 controls, DEL and C1 controls
+	static bool fnt__IsControlCodePoint(const fntCodePoint codePoint) {
+		bool result = codePoint < FNT__FIRST_PRINTABLE_CODEPOINT || (codePoint >= FNT__DELETE_CODEPOINT && codePoint <= FNT__LAST_C1_CONTROL_CODEPOINT);
+		return(result);
 	}
 
-	static uint32_t fnt__AddBitmap(fntFontAtlas *atlas, const uint32_t width, const uint32_t height) {
-		FNT_ASSERT(atlas != NULL);
-		FNT_ASSERT(width >= FNT__MIN_BITMAP_SIZE);
-		FNT_ASSERT(height >= FNT__MIN_BITMAP_SIZE);
-
-		// @TODO(final): Collapse into one memory allocation (fntBitmap + pixels)
-
-		size_t bitmapLen = sizeof(uint8_t) * width * height;
-
-		uint32_t oldCount = atlas->bitmapCount;
-		uint32_t newCount = oldCount + 1;
-		fntBitmap *newBitmaps = (fntBitmap *)FNT_REALLOC(atlas->bitmaps, sizeof(fntBitmap) * newCount);
-		atlas->bitmaps = newBitmaps;
-		atlas->bitmapCount = newCount;
-		if (newBitmaps == NULL) return(UINT32_MAX);
-
-		uint8_t *pixels = (uint8_t *)FNT_MALLOC(bitmapLen);
-		if (pixels == NULL) return(UINT32_MAX);
-		FNT_MEMSET(pixels, 0, bitmapLen);
-
-		uint32_t index = oldCount;
-
-		fntBitmap *newBitmap = newBitmaps + index;
-		FNT_MEMSET(newBitmap, 0, sizeof(*newBitmap));
-		newBitmap->width = width;
-		newBitmap->height = height;
-		newBitmap->format = fntFontBitmapFormat_Alpha8;
-		newBitmap->pixels = pixels;
-
-		return(index);
-	}
-
-	static void fnt__FreePage(fntFontPage *page) {
-		FNT_ASSERT(page != NULL);
-		fnt__FreeNotNull(page->glyphs);
-		fnt__FreeNotNull(page->kerningValues);
-		FNT_MEMSET(page, 0, sizeof(*page));
-	}
-
-	static fntFontPage *fnt__AppendPage(fntFontAtlas *atlas, const uint32_t codePointStart, const uint32_t codePointCount, const uint32_t fontIndex) {
-		size_t glyphsSize = sizeof(fntFontGlyph) * codePointCount;
-		size_t kerningValuesSize = sizeof(float) * codePointCount * codePointCount;
-
-		uint32_t oldCount = atlas->pageCount;
-		uint32_t pageIndex = oldCount;
-		uint32_t newCount = oldCount + 1;
-
-		fntFontPage *newPages = (fntFontPage *)FNT_REALLOC(atlas->pages, sizeof(fntFontPage) * newCount);
-		fntFontGlyph *glyphs = (fntFontGlyph *)FNT_MALLOC(glyphsSize);
-		if (newPages == NULL || glyphs == NULL) {
-			fnt__FreeNotNull(newPages);
-			fnt__FreeNotNull(glyphs);
-			return(NULL);
-		}
-		FNT_MEMSET(glyphs, 0, glyphsSize);
-
-		fntFontPage *newPage = newPages + pageIndex;
-		FNT_MEMSET(newPage, 0, sizeof(*newPage));
-		newPage->codePointStart.u16 = codePointStart;
-		newPage->codePointCount.u16 = codePointCount;
-		newPage->glyphs = glyphs;
-		newPage->kerningValues = (float *)FNT_MALLOC(kerningValuesSize);
-		newPage->fontIndex = fontIndex;
-
-		atlas->pages = newPages;
-		atlas->pageCount = newCount;
-
-		uint32_t endCodePointPastOne = codePointStart + codePointCount;
-		for (uint32_t codePointIndex = codePointStart; codePointIndex < endCodePointPastOne; ++codePointIndex) {
-			atlas->codePointsToPageIndices[codePointIndex] = pageIndex + 1; // We store page (index +1) instead, so zero is invalid
-		}
-
-		return(newPage);
-	}
-
-	static void fnt__AddGlyphsToPage(fntFontGlyph *glyphs, const stbtt_fontinfo *fontInfo, const float rawToPixels, const uint32_t codePointStart, const uint32_t glyphCount, const uint32_t bitmapIndex, const stbtt_packedchar *packedChars) {
-		FNT_ASSERT(glyphs != NULL);
-		FNT_ASSERT(fontInfo != NULL);
-		FNT_ASSERT(packedChars != NULL);
-		FNT_ASSERT(glyphCount > 0);
-		FNT_ASSERT(packedChars != NULL);
-
-		for (uint32_t index = 0; index < glyphCount; ++index) {
-			const uint32_t codePoint = codePointStart + index;
-
-			int advanceRaw, leftSideBearingRaw;
-			stbtt_GetCodepointHMetrics(fontInfo, codePoint, &advanceRaw, &leftSideBearingRaw);
-
-			const stbtt_packedchar *packedChar = packedChars + index;
-			FNT_ASSERT(packedChar->codePoint == codePoint);
-
-			fntFontGlyph *targetGlyph = glyphs + index;
-
-			float x0 = packedChar->xoff;
-			float y0 = packedChar->yoff;
-			float x1 = packedChar->xoff2;
-			float y1 = packedChar->yoff2;
-
-			float w = packedChar->xoff2 - packedChar->xoff;
-			float h = packedChar->yoff2 - packedChar->yoff;
-
-			float advance = packedChar->xadvance;
-
-			// Bitmap coordinates (UV)
-			targetGlyph->bitmapRect.x = (uint16_t)packedChar->x0;
-			targetGlyph->bitmapRect.y = (uint16_t)packedChar->y0;
-			targetGlyph->bitmapRect.width = (uint16_t)(packedChar->x1 - packedChar->x0);
-			targetGlyph->bitmapRect.height = (uint16_t)(packedChar->y1 - packedChar->y0);
-
-			targetGlyph->offset = fnt__MakeVec2(x0, y0);
-			targetGlyph->size = fnt__MakeVec2(w, h);
-			targetGlyph->horizontalAdvance = advance;
-			targetGlyph->bitmapIndex = bitmapIndex;
-			targetGlyph->codePoint.u16 = codePoint;
-		}
-	}
-
-	fnt_api bool fntAddCodePoints(fntFontContext *context, fntFontAtlas *atlas, const uint32_t fontIndex, const fntCodePoint codePointStart, const fntCodePoint codePointEnd) {
-		if (context == NULL || !fnt__IsValidFontAtlas(atlas) || !fnt__IsValidFontIndex(atlas, fontIndex)) {
-			return(false);
-		}
-
-		if (codePointStart.u16 == 0 || codePointEnd.u16 == 0 || codePointEnd.u16 < codePointStart.u16) {
-			return(false);
-		}
-
-		const fntFont *font = atlas->fonts + fontIndex;
-
-		int fontOffset = stbtt_GetFontOffsetForIndex(font->data.data, font->data.index);
-		if (fontOffset < 0) {
-			return(false);
-		}
-
-		stbtt_fontinfo sinfo;
-		if (!stbtt_InitFont(&sinfo, font->data.data, fontOffset)) {
-			return(false);
-		}
-
-		const float rawToPixels = stbtt_ScaleForPixelHeight(&sinfo, font->size.value);
-
-		fnt__STBFontContext *internalCtx = (fnt__STBFontContext *)context;
-		FNT_ASSERT(internalCtx->maxBitmapSize > 0);
-
-		uint32_t codePointCount = (codePointEnd.u16 - codePointStart.u16) + 1;
-
-		fntFontPage *page = fnt__AppendPage(atlas, (uint32_t)codePointStart.u16, codePointCount, fontIndex);
-		if (page == NULL) return(false);
-
-		size_t packedCharsSize = sizeof(stbtt_packedchar) * codePointCount;
-		stbtt_packedchar *packedChars = (stbtt_packedchar *)FNT_MALLOC(packedCharsSize);
-		if (packedChars == NULL) {
-			return(false);
-		}
-		FNT_MEMSET(packedChars, 0, packedCharsSize);
-
-		uint32_t currentCodePointIndex = 0;
-		uint32_t currentCodePointStart = codePointStart.u16;
-		uint32_t remainingCodePointCount = codePointCount;
-
-		uint32_t pageCodePointIndex = 0;
-		uint32_t pageCodePointStart = codePointStart.u16;
-		uint32_t totalPageCodePointCount = 0;
-
-		stbtt_pack_context *packCtx = &internalCtx->currentPackContext;
-
-		while (remainingCodePointCount > 0) {
-			if (internalCtx->bitmapIndex == UINT32_MAX) {
-				internalCtx->bitmapIndex = fnt__AddBitmap(atlas, internalCtx->maxBitmapSize, internalCtx->maxBitmapSize);
-
-				FNT_ASSERT(internalCtx->bitmapIndex < atlas->bitmapCount);
-				fntBitmap *bitmap = atlas->bitmaps + internalCtx->bitmapIndex;
-
-				FNT_MEMSET(packCtx, 0, sizeof(*packCtx));
-				fnt__NewPack(internalCtx, (uint8_t *)bitmap->pixels);
-			}
-
-			uint32_t bitmapIndex = internalCtx->bitmapIndex;
-
-			stbtt_packedchar *currentPackedChars = packedChars + currentCodePointIndex;
-
-			stbtt_pack_range range = FNT__ZERO_INIT;
-			range.font_size = font->size.value;
-			range.num_chars = remainingCodePointCount;
-			range.first_unicode_codepoint_in_range = currentCodePointStart;
-			range.chardata_for_range = currentPackedChars;
-
-			int packResult = stbtt_PackFontRanges(packCtx, font->data.data, font->data.index, &range, 1);
-			if (packResult) {
-				totalPageCodePointCount += range.num_chars;
-				remainingCodePointCount -= range.num_chars;
-				FNT_ASSERT(remainingCodePointCount == 0);
-
-				stbtt_packedchar *pagePackedChars = currentPackedChars;
-				fntFontGlyph *pageGlyphs = page->glyphs + pageCodePointIndex;
-				fnt__AddGlyphsToPage(pageGlyphs, &sinfo, rawToPixels, range.first_unicode_codepoint_in_range, range.num_chars, bitmapIndex, pagePackedChars);
-
-				// Finished, but leave bitmap intact - no need to reset any index states here
-				currentCodePointIndex += range.num_chars;
-				break;
-			} else {
-				uint32_t numChars = 0;
-				for (uint32_t charIndex = 0; charIndex < (uint32_t)range.num_chars; ++charIndex) {
-					stbtt_packedchar *packedChar = currentPackedChars + charIndex;
-					if (packedChar->x0 == 0 && packedChar->x1 == 0 && packedChar->y0 == 0 && packedChar->y1 == 0) {
-						break;
-					}
-					++numChars;
-				}
-
-				if (numChars == 0) {
-					// Page is complete, start another page
-					stbtt_packedchar *pagePackedChars = packedChars + pageCodePointIndex;
-					FNT_ASSERT(pagePackedChars->codePoint == pageCodePointStart);
-
-					fntFontGlyph *pageGlyphs = page->glyphs + pageCodePointIndex;
-					fnt__AddGlyphsToPage(pageGlyphs, &sinfo, rawToPixels, pageCodePointStart, totalPageCodePointCount, bitmapIndex, pagePackedChars);
-
-					pageCodePointIndex = currentCodePointIndex;
-					pageCodePointStart = currentCodePointStart;
-					totalPageCodePointCount = 0;
-
-					// Bitmap is complete, start another bitmap in the next iteration and finish the pack
-					fnt__FinishPack(internalCtx);
-					internalCtx->bitmapIndex = UINT32_MAX;
-				} else {
-					remainingCodePointCount -= numChars;
-					currentCodePointStart += numChars;
-					currentCodePointIndex += numChars;
-
-					// Page is incomplete, just increase the total count
-					totalPageCodePointCount += numChars;
-				}
-			}
-		}
-
-		FNT_ASSERT(currentCodePointIndex == codePointCount);
-
-#if 0
-		char outBuffer[255];
-#endif
-
-		if (page->kerningValues != NULL) {
-			for (uint32_t codePointIndexA = 0; codePointIndexA < codePointCount; ++codePointIndexA) {
-				for (uint32_t codePointIndexB = 0; codePointIndexB < codePointCount; ++codePointIndexB) {
-					float kerning = 0.0f;
-					if (codePointIndexA != codePointIndexB) {
-						uint32_t codePointA = (uint32_t)codePointStart.u16 + codePointIndexA;
-						uint32_t codePointB = (uint32_t)codePointStart.u16 + codePointIndexB;
-						int kerningRaw = stbtt_GetCodepointKernAdvance(&sinfo, (int)codePointA, (int)codePointB);
-
-#if 0
-						if (kerningRaw != 0) {
-							sprintf_s(outBuffer, sizeof(outBuffer), "Found kerning for codepoint %c vs %c: %d\n", (char)codePointA, (char)codePointB, kerningRaw);
-							OutputDebugStringA(outBuffer);
-						}
-#endif
-
-						kerning = (float)kerningRaw * rawToPixels;
-					}
-					uint32_t kerningValueIndex = codePointIndexA * codePointCount + codePointIndexB;
-					page->kerningValues[kerningValueIndex] = kerning;
-				}
-			}
-		}
-
-		FNT_FREE(packedChars);
-
-		return(true);
-	}
-
-	fnt_api void fntReleaseFontContext(fntFontContext *context) {
-		if (context != NULL) {
-			fnt__STBFontContext *internalCtx = (fnt__STBFontContext *)context;
-			fnt__FinishPack(internalCtx);
-			FNT_FREE(internalCtx);
-		}
-	}
-
-	fnt_api fntFontContext *fntCreateFontContext(const uint32_t maxBitmapSize) {
-		if (maxBitmapSize < FNT__MIN_BITMAP_SIZE) return(NULL);
-
-		fnt__STBFontContext *result = (fnt__STBFontContext *)FNT_MALLOC(sizeof(fnt__STBFontContext));
-		if (result == NULL) {
-			return(NULL);
-		}
-
-		FNT_MEMSET(result, 0, sizeof(*result));
-		result->maxBitmapSize = maxBitmapSize;
-		result->bitmapIndex = UINT32_MAX;
-
-		return((void *)result);
+	static bool fnt__IsSurrogateCodePoint(const fntCodePoint codePoint) {
+		bool result = codePoint >= FNT__FIRST_SURROGATE_CODEPOINT && codePoint <= FNT__LAST_SURROGATE_CODEPOINT;
+		return(result);
 	}
 
 	// See: https://bjoern.hoehrmann.de/utf-8/decoder/dfa/
+	// The first 256 entries map a byte to its character class, the rest maps state and class to the next state.
+	// Rejects overlong forms, surrogates and everything above U+10FFFF.
 	static const uint8_t fnt__global__UTF8_DecodeTable[] = {
 		0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0, // 00..1f
 		0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0, // 20..3f
@@ -1129,363 +912,1283 @@ extern "C" {
 		fnt__UTF8State_Reject = 1,
 	} fnt__UTF8State;
 
-	static inline uint32_t fnt__TestDecodeUTF8(uint32_t *state, const uint32_t byte) {
-		uint8_t type = fnt__global__UTF8_DecodeTable[byte];
-		*state = fnt__global__UTF8_DecodeTable[256 + *state * 16 + type];
-		return *state;
-	}
-
-	static inline uint32_t fnt__DecodeUTF8(uint32_t *state, uint32_t *codePoint, const uint32_t byte) {
-		uint8_t type = fnt__global__UTF8_DecodeTable[byte];
-		*codePoint = (*state != fnt__UTF8State_Accept) ? (byte & 0x3fu) | (*codePoint << 6) : (0xff >> type) & (byte);
-		*state = fnt__global__UTF8_DecodeTable[256 + *state * 16 + type];
-		return *state;
-	}
-
-	static inline size_t fnt__CountUTF8String(const char *text) {
-		const uint8_t *s = (const uint8_t *)text;
-		size_t count = 0;
-		uint32_t current, prev;
-
-		for (prev = 0, current = 0; *s; prev = current, ++s) {
-			uint32_t r = fnt__TestDecodeUTF8(&current, *s);
-			switch (r) {
-				case fnt__UTF8State_Accept:
-				{
-					++count;
-				} break;
-
-				case fnt__UTF8State_Reject:
-				{
-					current = fnt__UTF8State_Accept;
-					if (prev != fnt__UTF8State_Accept) {
-						--s;
-					}
-				} break;
-			}
-		}
-
-		if (current == fnt__UTF8State_Accept) {
-			return(count);
+	static inline uint32_t fnt__DecodeUTF8Byte(uint32_t *state, uint32_t *codePoint, const uint32_t byte) {
+		const uint32_t leadByteMask = 0xFFu;
+		uint32_t type = fnt__global__UTF8_DecodeTable[byte];
+		if (*state != fnt__UTF8State_Accept) {
+			*codePoint = (byte & FNT__UTF8_CONTINUATION_MASK) | (*codePoint << FNT__UTF8_CONTINUATION_SHIFT);
 		} else {
-			return(0); // Malformed UTF-8 string
+			*codePoint = (leadByteMask >> type) & byte;
 		}
+		uint32_t transitionIndex = FNT__UTF8_TRANSITION_OFFSET + *state * FNT__UTF8_STATE_STRIDE + type;
+		*state = fnt__global__UTF8_DecodeTable[transitionIndex];
+		return *state;
 	}
 
-	fnt_api size_t fntGetQuadCountFromUTF8(const char *utf8) {
-		if (utf8 == NULL) return(0);
-		size_t result = fnt__CountUTF8String(utf8);
-		return(result);
-	}
-
-	static inline bool fnt__IsCodePointWhiteSpace(const fntFont *font, const uint16_t codePoint) {
-		FNT_ASSERT(font != NULL);
-		bool result = font->whitespaceTable.states[codePoint] != 0;
-		return(result);
-	}
-
-	static inline void fnt__ComputeQuad(const fntFontGlyph *glyph, const fntVec2 texel, const uint32_t bitmapIndex, const float scale, fntFontQuad *outQuad) {
-		float u0 = (float)glyph->bitmapRect.x * texel.u;
-		float v0 = (float)glyph->bitmapRect.y * texel.v;
-		float u1 = (float)(glyph->bitmapRect.x + glyph->bitmapRect.width) * texel.u;
-		float v1 = (float)(glyph->bitmapRect.y + glyph->bitmapRect.height) * texel.v;
-		fntVec2 uv0 = fnt__MakeVec2(u0, v0);
-		fntVec2 uv1 = fnt__MakeVec2(u1, v1);
-
-		fntVec2 size = fnt__MakeVec2(glyph->size.w * scale, glyph->size.h * scale);
-
-		fntVec2 offset = fnt__MakeVec2(glyph->offset.x * scale, glyph->offset.y * scale);
-
-		fntVec2 coords0 = fnt__MakeVec2(offset.x, offset.y);
-		fntVec2 coords1 = fnt__MakeVec2(offset.x + size.w, offset.y + size.h);
-
-		FNT_MEMSET(outQuad, 0, sizeof(*outQuad));
-		outQuad->uv[0] = uv0;
-		outQuad->uv[1] = uv1;
-		outQuad->coords[0] = coords0;
-		outQuad->coords[1] = coords1;
-		outQuad->bitmapIndex = bitmapIndex;
-		outQuad->codePoint = glyph->codePoint;
-	}
-
-	fnt_api bool fntComputeQuadsFromUTF8(const fntFontAtlas *atlas, const char *utf8, const float charScale, const fntComputeQuadsFlags flags, const size_t maxQuadCount, fntFontQuad *outQuads, fntBounds *outBounds, uint32_t *outLineCount, float *outBaselineOffset) {
-		if (!fnt__IsValidFontAtlas(atlas) || utf8 == NULL || charScale <= 0.0f || maxQuadCount == 0)  return(false);
-
-		const fntFont *defaultFont = NULL;
-		if (atlas->fontCount > 0) {
-			defaultFont = atlas->fonts + 0;
+	// Decodes the code point at the cursor and moves the cursor past it, the cursor must be before the end.
+	// A malformed sequence returns U+FFFD once per maximal subpart (Unicode 15, chapter 3.9): a byte that breaks a sequence starts the next one.
+	static inline fntCodePoint fnt__NextCodePointFromUTF8(const uint8_t **cursor, const uint8_t *end) {
+		const uint8_t *current = *cursor;
+		uint32_t leadByte = *current;
+		if (leadByte < FNT__UTF8_SINGLE_BYTE_LIMIT) {
+			*cursor = current + 1;
+			return(leadByte);
 		}
-
-		if (defaultFont == NULL)
-			return false;
-
-		size_t codePointCount = fnt__CountUTF8String(utf8);
-		if (codePointCount == 0 || maxQuadCount < codePointCount) return(false);
-
-		if (outQuads != NULL) {
-			FNT_MEMSET(outQuads, 0, sizeof(fntFontQuad) * codePointCount);
-		}
-
-		if (outBounds != NULL) {
-			FNT_MEMSET(outBounds, 0, sizeof(*outBounds));
-		}
-		if (outBaselineOffset != NULL)
-			*outBaselineOffset = 0;
-
-		float defaultScale = defaultFont->size.inverse * charScale;
-		float defaultAscent = defaultFont->metrics.ascent * defaultScale;
-		float defaultDescent = defaultFont->metrics.descent * defaultScale;
-
-		const uint8_t *s = (const uint8_t *)utf8;
-		const fntFontPage *currentPage = NULL;
-		const fntBitmap *currentBitmap = NULL;
-		uint32_t currentPageNum = 0;
-		uint32_t currentBitmapIndex = UINT32_MAX;
-
-		const float xInitalPos = 0.0f;
-		const float yInitalPos = 0.0f;
-
-		float xPos = xInitalPos;
-		float yPos = yInitalPos;
-
-		fntBounds exactBounds = FNT__ZERO_INIT;
-		exactBounds.left = exactBounds.right = xPos;
-		exactBounds.top = exactBounds.bottom = yPos;
-
-		bool advanceByWidthOnly = (flags & fntComputeQuadsFlags_GlyphAdvancement);
-
-		const uint32_t spaceCodePoint = 32;
-
+		uint32_t state = fnt__UTF8State_Accept;
 		uint32_t codePoint = 0;
-		uint32_t codePointIndex;
-		uint32_t currentDecodingState, prevDecodingState;
-		for (codePointIndex = 0, currentDecodingState = 0, prevDecodingState = 0; *s; prevDecodingState = currentDecodingState, ++s) {
-			uint32_t d = fnt__DecodeUTF8(&currentDecodingState, &codePoint, *s);
-			if (d == fnt__UTF8State_Reject) {
-				currentDecodingState = fnt__UTF8State_Accept;
-				if (prevDecodingState != fnt__UTF8State_Accept) {
-					--s;
-				}
-			} else if (d == fnt__UTF8State_Accept) {
-				// Decode next code point (for kerning)
-				uint32_t nextState = 0;
-				uint32_t nextCodePoint = 0;
-				uint32_t hasNextCodePoint = 0;
-				const uint8_t *tmp = s;
-				int tmpLen = 0;
-				while (*++tmp && tmpLen < 4) {
-					uint32_t r = fnt__DecodeUTF8(&nextState, &nextCodePoint, *tmp);
-					if (r == fnt__UTF8State_Accept) {
-						hasNextCodePoint = 1;
-						break;
-					}
-					++tmpLen;
-				}
-
-				if (fnt__IsCodePointWhiteSpace(defaultFont, nextCodePoint)) {
-					// Any whitespace is a special character, so dont accept it for kerning
-					nextCodePoint = 0;
-				}
-
-				uint32_t pageNumA = atlas->codePointsToPageIndices[codePoint];
-
-				if (pageNumA == 0) {
-					// TODO: Page not found, use a substitute character instead
-					codePoint = 32;
-				}
-
-				if (fnt__IsCodePointWhiteSpace(defaultFont, codePoint)) {
-					float whitespaceAdvancement;
-					if (codePoint == '\n') {
-						whitespaceAdvancement = 0.0f;
-					} else if (codePoint == '\t') {
-						whitespaceAdvancement = defaultFont->whitespaceTable.advancements[spaceCodePoint];
-					} else if (codePoint == '\r') {
-						whitespaceAdvancement = 0.0f;
-					} else {
-						whitespaceAdvancement = defaultFont->whitespaceTable.advancements[codePoint];
-					}
-					xPos += whitespaceAdvancement * defaultScale;
-					exactBounds.right += whitespaceAdvancement * defaultScale;
+		while (current < end) {
+			uint32_t previousState = state;
+			uint32_t byte = *current;
+			uint32_t newState = fnt__DecodeUTF8Byte(&state, &codePoint, byte);
+			if (newState == fnt__UTF8State_Accept) {
+				*cursor = current + 1;
+				return(codePoint);
+			}
+			if (newState == fnt__UTF8State_Reject) {
+				if (previousState == fnt__UTF8State_Accept) {
+					*cursor = current + 1;
 				} else {
-					FNT_ASSERT(pageNumA > 0);
-
-					// Page change
-					if (currentPageNum != pageNumA) {
-						uint32_t pageIndex = pageNumA - 1;
-						FNT_ASSERT(pageIndex < atlas->pageCount);
-						currentPage = atlas->pages + pageIndex;
-						currentPageNum = pageNumA;
-					}
-					FNT_ASSERT(currentPage != NULL);
-
-					uint32_t codePointStart = (uint32_t)currentPage->codePointStart.u16;
-					uint32_t codePointCount = (uint32_t)currentPage->codePointCount.u16;
-					uint32_t codePointEndPastOne = codePointStart + codePointCount;
-
-					FNT_ASSERT(codePoint >= codePointStart && codePoint < codePointEndPastOne);
-					uint32_t glyphIndex = codePoint - codePointStart;
-					const fntFontGlyph *glyph = currentPage->glyphs + glyphIndex;
-
-					FNT_ASSERT(currentPage->fontIndex >= 0 && currentPage->fontIndex < atlas->fontCount);
-					const fntFont *pageFont = atlas->fonts + currentPage->fontIndex;
-
-					float pageAscent = pageFont->metrics.ascent;
-					float pageDescent = pageFont->metrics.descent;
-					float pageScale = pageFont->size.inverse * charScale;
-
-					FNT_ASSERT(glyph->codePoint.u16 == codePoint);
-
-					// Bitmap change
-					uint32_t bitmapIndex = glyph->bitmapIndex;
-					if (currentBitmapIndex != bitmapIndex) {
-						FNT_ASSERT(bitmapIndex < atlas->bitmapCount);
-						currentBitmapIndex = bitmapIndex;
-						currentBitmap = atlas->bitmaps + bitmapIndex;
-					}
-					FNT_ASSERT(currentBitmap != NULL);
-
-					const uint16_t bitmapWidth = currentBitmap->width;
-					const uint16_t bitmapHeight = currentBitmap->height;
-					const float texelU = 1.0f / (float)bitmapWidth;
-					const float texelV = 1.0f / (float)bitmapHeight;
-					fntVec2 texel = fnt__MakeVec2(texelU, texelV);
-
-					float advance = glyph->horizontalAdvance * pageScale;
-
-					fntFontQuad fontQuad;
-					fnt__ComputeQuad(glyph, texel, bitmapIndex, pageScale, &fontQuad);
-
-					// Advance by the glyph width only
-					if (advanceByWidthOnly) {
-						advance = glyph->size.w * pageScale;
-						fontQuad.coords[0].x = 0 * pageScale;
-						fontQuad.coords[1].x = glyph->size.w * pageScale;
-					}
-
-					if (flags & fntComputeQuadsFlags_Cartesian) {
-						fontQuad.coords[0].y *= -1.0f;
-						fontQuad.coords[1].y *= -1.0f;
-					}
-
-					// Move quad into absolute coordinates
-					fontQuad.coords[0].x += xPos;
-					fontQuad.coords[1].x += xPos;
-					fontQuad.coords[0].y += yPos;
-					fontQuad.coords[1].y += yPos;
-
-					if (codePointIndex == 0) {
-						exactBounds.left = fontQuad.coords[0].x;
-						exactBounds.right = fontQuad.coords[1].x;
-						if (flags & fntComputeQuadsFlags_Cartesian) {
-							exactBounds.top = fontQuad.coords[1].y;
-							exactBounds.bottom = fontQuad.coords[0].y;
-						} else {
-							exactBounds.top = fontQuad.coords[0].y;
-							exactBounds.bottom = fontQuad.coords[1].y;
-						}
-					} else {
-						exactBounds.left = FNT__MIN(exactBounds.left, fontQuad.coords[0].x);
-						exactBounds.right = FNT__MAX(exactBounds.right, fontQuad.coords[1].x);
-						if (flags & fntComputeQuadsFlags_Cartesian) {
-							exactBounds.top = FNT__MIN(exactBounds.top, fontQuad.coords[1].y);
-							exactBounds.bottom = FNT__MAX(exactBounds.bottom, fontQuad.coords[0].y);
-						} else {
-							exactBounds.top = FNT__MIN(exactBounds.top, fontQuad.coords[0].y);
-							exactBounds.bottom = FNT__MAX(exactBounds.bottom, fontQuad.coords[1].y);
-						}
-					}
-
-					if (outQuads != NULL) {
-						fntFontQuad *quad = &outQuads[codePointIndex];
-						*quad = fontQuad;
-					}
-
-					// We only support kerning inside the same page
-					if (!advanceByWidthOnly && !(flags & fntComputeQuadsFlags_WithoutKerning) && (currentPage->kerningValues != NULL && (hasNextCodePoint && (nextCodePoint >= codePointStart && nextCodePoint < codePointEndPastOne)))) {
-						uint32_t codePointIndexA = codePoint - codePointStart;
-						uint32_t codePointIndexB = nextCodePoint - codePointStart;
-						FNT_ASSERT(codePointIndexA < codePointCount);
-						FNT_ASSERT(codePointIndexB < codePointCount);
-						uint32_t kerningIndex = codePointIndexA * codePointCount + codePointIndexB;
-						float kerning = currentPage->kerningValues[kerningIndex] * pageScale;
-						advance += kerning;
-					}
-
-					xPos += advance;
+					*cursor = current;
 				}
-				++codePointIndex;
+				return(FNT_REPLACEMENT_CODEPOINT);
+			}
+			++current;
+		}
+		// Truncated sequence at the end
+		*cursor = end;
+		return(FNT_REPLACEMENT_CODEPOINT);
+	}
+
+	fnt_api size_t fntDecodeUTF8(const char *utf8, const size_t utf8Length, fntCodePoint *outCodePoints, const size_t maxCodePointCount) {
+		if (utf8 == NULL || utf8Length == 0) {
+			return(0);
+		}
+		const uint8_t *cursor = (const uint8_t *)utf8;
+		const uint8_t *end = cursor + utf8Length;
+		size_t count = 0;
+		while (cursor < end) {
+			fntCodePoint codePoint = fnt__NextCodePointFromUTF8(&cursor, end);
+			if (outCodePoints != NULL) {
+				if (count == maxCodePointCount) {
+					break;
+				}
+				outCodePoints[count] = codePoint;
+			}
+			++count;
+		}
+		return(count);
+	}
+
+	fnt_api size_t fntGetQuadCountFromUTF8(const char *utf8, const size_t utf8Length) {
+		size_t result = fntDecodeUTF8(utf8, utf8Length, NULL, 0);
+		return(result);
+	}
+
+	//
+	// Lookup
+	//
+
+	static inline uint32_t fnt__FindGlyphNumber(const fntFontAtlas *atlas, const fntCodePoint codePoint) {
+		if (codePoint > FNT_MAX_CODEPOINT) {
+			return(0);
+		}
+		uint32_t blockIndex = codePoint >> FNT__CODEPOINT_BLOCK_SHIFT;
+		uint32_t blockNumber = atlas->blockNumbers[blockIndex];
+		if (blockNumber == 0) {
+			return(0);
+		}
+		const fntCodePointBlock *block = atlas->blocks + (blockNumber - 1);
+		uint32_t result = block->glyphNumbers[codePoint & FNT__CODEPOINT_BLOCK_MASK];
+		return(result);
+	}
+
+	fnt_api const fntFontGlyph *fntFindGlyph(const fntFontAtlas *atlas, const fntCodePoint codePoint) {
+		if (!fnt__IsValidFontAtlas(atlas)) {
+			return(NULL);
+		}
+		uint32_t glyphNumber = fnt__FindGlyphNumber(atlas, codePoint);
+		if (glyphNumber == 0) {
+			return(NULL);
+		}
+		const fntFontGlyph *result = atlas->glyphs + (glyphNumber - 1);
+		return(result);
+	}
+
+	// Without branches on the kerning indices: row and column 0 of the table are zero, whether a glyph kerns is too random to predict
+	static inline float fnt__GetKerningValue(const fntFontAtlas *atlas, const fntFontGlyph *leftGlyph, const fntFontGlyph *rightGlyph) {
+		if (leftGlyph->fontIndex != rightGlyph->fontIndex) {
+			return(0.0f);
+		}
+		const fntFont *font = atlas->fonts + rightGlyph->fontIndex;
+		uint32_t stride = font->kerningGlyphCount + 1;
+		uint32_t valueIndex = (uint32_t)leftGlyph->kerningIndex * stride + (uint32_t)rightGlyph->kerningIndex;
+		float result = font->kerningValues[valueIndex];
+		return(result);
+	}
+
+	fnt_api float fntGetKerning(const fntFontAtlas *atlas, const fntFontGlyph *leftGlyph, const fntFontGlyph *rightGlyph) {
+		if (!fnt__IsValidFontAtlas(atlas) || leftGlyph == NULL || rightGlyph == NULL) {
+			return(0.0f);
+		}
+		float result = fnt__GetKerningValue(atlas, leftGlyph, rightGlyph);
+		return(result);
+	}
+
+	// Maps a code point to a one-based glyph number, allocates the block of the code point when needed
+	static bool fnt__MapCodePoint(fntFontAtlas *atlas, const fntCodePoint codePoint, const uint32_t glyphNumber) {
+		FNT_ASSERT(codePoint <= FNT_MAX_CODEPOINT);
+		uint32_t blockIndex = codePoint >> FNT__CODEPOINT_BLOCK_SHIFT;
+		uint32_t blockNumber = atlas->blockNumbers[blockIndex];
+		if (blockNumber == 0) {
+			uint32_t newBlockCount = atlas->blockCount + 1;
+			void *grownBlocks = fnt__GrowArray(atlas->blocks, &atlas->blockCapacity, newBlockCount, sizeof(fntCodePointBlock));
+			if (grownBlocks == NULL) {
+				return(false);
+			}
+			atlas->blocks = (fntCodePointBlock *)grownBlocks;
+			fntCodePointBlock *newBlock = atlas->blocks + atlas->blockCount;
+			FNT_MEMSET(newBlock, 0, sizeof(*newBlock));
+			atlas->blockCount = newBlockCount;
+			blockNumber = newBlockCount;
+			atlas->blockNumbers[blockIndex] = (uint16_t)blockNumber;
+		}
+		fntCodePointBlock *block = atlas->blocks + (blockNumber - 1);
+		block->glyphNumbers[codePoint & FNT__CODEPOINT_BLOCK_MASK] = glyphNumber;
+		return(true);
+	}
+
+	//
+	// Atlas
+	//
+
+	static void fnt__FreeFont(fntFont *font) {
+		if (font == NULL) {
+			return;
+		}
+		fnt__FreeNotNull(font->kerningValues);
+		fnt__FreeNotNull(font->kerningPairs);
+		fnt__FreeNotNull(font->kerningCandidates);
+		FNT_MEMSET(font, 0, sizeof(*font));
+	}
+
+	fnt_api void fntFreeFontAtlas(fntFontAtlas *atlas) {
+		if (atlas == NULL) {
+			return;
+		}
+		for (uint32_t fontIndex = 0; fontIndex < atlas->fontCount; ++fontIndex) {
+			fnt__FreeFont(atlas->fonts + fontIndex);
+		}
+		for (uint32_t bitmapIndex = 0; bitmapIndex < atlas->bitmapCount; ++bitmapIndex) {
+			fnt__FreeNotNull((void *)atlas->bitmaps[bitmapIndex].pixels);
+		}
+		fnt__FreeNotNull(atlas->blockNumbers);
+		fnt__FreeNotNull(atlas->blocks);
+		fnt__FreeNotNull(atlas->glyphs);
+		fnt__FreeNotNull(atlas->pages);
+		fnt__FreeNotNull(atlas->bitmaps);
+		fnt__FreeNotNull(atlas->fonts);
+		FNT_MEMSET(atlas, 0, sizeof(*atlas));
+	}
+
+	fnt_api bool fntInitFontAtlas(fntFontAtlas *atlas) {
+		if (atlas == NULL) {
+			return(false);
+		}
+		FNT_MEMSET(atlas, 0, sizeof(*atlas));
+		size_t blockNumbersSize = sizeof(uint16_t) * FNT__CODEPOINT_BLOCK_COUNT;
+		uint16_t *blockNumbers = (uint16_t *)FNT_MALLOC(blockNumbersSize);
+		if (blockNumbers == NULL) {
+			return(false);
+		}
+		FNT_MEMSET(blockNumbers, 0, blockNumbersSize);
+		atlas->blockNumbers = blockNumbers;
+		return(true);
+	}
+
+	static bool fnt__InitFontInfo(const fntFont *font, stbtt_fontinfo *outInfo) {
+		int fontOffset = stbtt_GetFontOffsetForIndex(font->data.data, (int)font->data.index);
+		if (fontOffset < 0) {
+			return(false);
+		}
+		if (!stbtt_InitFont(outInfo, font->data.data, fontOffset)) {
+			return(false);
+		}
+		return(true);
+	}
+
+	fnt_api uint32_t fntAddFont(fntFontAtlas *atlas, const fntFontData *data, const fntFontSize size) {
+		if (!fnt__IsValidFontAtlas(atlas) || !fnt__IsValidFontData(data) || !fnt__IsValidFontSize(size)) {
+			return FNT__INVALID_INDEX;
+		}
+
+		for (uint32_t fontIndex = 0; fontIndex < atlas->fontCount; ++fontIndex) {
+			const fntFont *testFont = atlas->fonts + fontIndex;
+			if (fnt__IsEqualFont(data->name, testFont->name, size, testFont->size)) {
+				return fontIndex; // Font already exists
 			}
 		}
 
-		// Align the quads and the bounds to the left (left = 0)
-		{
-			float deltaX = exactBounds.left;
-			exactBounds.left -= deltaX;
-			exactBounds.right -= deltaX;
-			if (outQuads != NULL) {
-				for (uint32_t i = 0; i < codePointIndex; ++i) {
-					outQuads[i].coords[0].x -= deltaX;
-					outQuads[i].coords[1].x -= deltaX;
-				}
+		fntFont newFont;
+		FNT_MEMSET(&newFont, 0, sizeof(newFont));
+		newFont.data = *data;
+		newFont.size = size;
+		fnt__CopyString(newFont.name, FNT_ARRAYCOUNT(newFont.name), data->name);
+
+		stbtt_fontinfo fontInfo;
+		if (!fnt__InitFontInfo(&newFont, &fontInfo)) {
+			return FNT__INVALID_INDEX; // No font for index found or invalid data
+		}
+
+		const float rawToPixels = stbtt_ScaleForPixelHeight(&fontInfo, size.value);
+
+		int ascentRaw, descentRaw, lineGapRaw;
+		stbtt_GetFontVMetrics(&fontInfo, &ascentRaw, &descentRaw, &lineGapRaw);
+
+		int spaceAdvanceRaw, spaceLeftSideBearingRaw;
+		stbtt_GetCodepointHMetrics(&fontInfo, (int)FNT__SPACE_CODEPOINT, &spaceAdvanceRaw, &spaceLeftSideBearingRaw);
+
+		newFont.metrics.ascent = (float)ascentRaw * rawToPixels;
+		newFont.metrics.descent = (float)descentRaw * rawToPixels;
+		newFont.metrics.lineGap = (float)lineGapRaw * rawToPixels;
+		newFont.metrics.spaceAdvance = (float)spaceAdvanceRaw * rawToPixels;
+
+		// No kerning yet: the single entry for row and column 0
+		float *kerningValues = (float *)FNT_MALLOC(sizeof(float));
+		if (kerningValues == NULL) {
+			return FNT__INVALID_INDEX;
+		}
+		kerningValues[0] = 0.0f;
+		newFont.kerningValues = kerningValues;
+
+		uint32_t newCount = atlas->fontCount + 1;
+		void *grownFonts = fnt__GrowArray(atlas->fonts, &atlas->fontCapacity, newCount, sizeof(fntFont));
+		if (grownFonts == NULL) {
+			FNT_FREE(kerningValues);
+			return FNT__INVALID_INDEX;
+		}
+		atlas->fonts = (fntFont *)grownFonts;
+
+		uint32_t index = atlas->fontCount;
+		atlas->fonts[index] = newFont;
+		atlas->fontCount = newCount;
+		return index;
+	}
+
+	fnt_api uint32_t fntFontCount(const fntFontAtlas *atlas) {
+		if (atlas == NULL) {
+			return 0;
+		}
+		return atlas->fontCount;
+	}
+
+	fnt_api const fntFont *fntGetFont(const fntFontAtlas *atlas, const uint32_t index) {
+		if (!fnt__IsValidFontIndex(atlas, index)) {
+			return NULL;
+		}
+		const fntFont *result = atlas->fonts + index;
+		return result;
+	}
+
+	fnt_api uint32_t fntGetFontIndex(const fntFontAtlas *atlas, const char *name, const fntFontSize size) {
+		if (atlas == NULL || atlas->fontCount == 0 || atlas->fonts == NULL) {
+			return FNT__INVALID_INDEX;
+		}
+		for (uint32_t fontIndex = 0; fontIndex < atlas->fontCount; ++fontIndex) {
+			const fntFont *testFont = atlas->fonts + fontIndex;
+			if (fnt__IsEqualFont(testFont->name, name, testFont->size, size)) {
+				return fontIndex;
+			}
+		}
+		return FNT__INVALID_INDEX;
+	}
+
+	fnt_api bool fntHasFont(const fntFontAtlas *atlas, const char *name, const fntFontSize size) {
+		uint32_t fontIndex = fntGetFontIndex(atlas, name, size);
+		bool result = fontIndex != FNT__INVALID_INDEX;
+		return result;
+	}
+
+	//
+	// Packing
+	//
+
+	struct fntFontContext {
+		//! The pack context of the open bitmap
+		stbtt_pack_context packContext;
+		//! The atlas the open bitmap belongs to
+		const fntFontAtlas *atlas;
+		//! The width and height of every bitmap
+		uint32_t bitmapSize;
+		//! The index of the open bitmap or FNT__INVALID_INDEX
+		uint32_t bitmapIndex;
+		//! The horizontal oversampling
+		uint32_t oversampleX;
+		//! The vertical oversampling
+		uint32_t oversampleY;
+		//! The open bitmap holds at least one glyph
+		bool bitmapHasGlyphs;
+	};
+
+	fnt_api fntFontContext *fntCreateFontContext(const uint32_t bitmapSize) {
+		if (bitmapSize < FNT__MIN_BITMAP_SIZE || bitmapSize > FNT__MAX_BITMAP_SIZE) {
+			return(NULL);
+		}
+		fntFontContext *result = (fntFontContext *)FNT_MALLOC(sizeof(fntFontContext));
+		if (result == NULL) {
+			return(NULL);
+		}
+		FNT_MEMSET(result, 0, sizeof(*result));
+		result->bitmapSize = bitmapSize;
+		result->bitmapIndex = FNT__INVALID_INDEX;
+		result->oversampleX = 1;
+		result->oversampleY = 1;
+		return(result);
+	}
+
+	static void fnt__EndBitmap(fntFontContext *context) {
+		if (context->bitmapIndex != FNT__INVALID_INDEX) {
+			stbtt_PackEnd(&context->packContext);
+			context->bitmapIndex = FNT__INVALID_INDEX;
+			context->bitmapHasGlyphs = false;
+			context->atlas = NULL;
+		}
+	}
+
+	fnt_api void fntSetFontContextOversampling(fntFontContext *context, const uint32_t horizontal, const uint32_t vertical) {
+		if (context == NULL) {
+			return;
+		}
+		uint32_t oversampleX = FNT__MAX(1, FNT__MIN(horizontal, FNT__MAX_OVERSAMPLING));
+		uint32_t oversampleY = FNT__MAX(1, FNT__MIN(vertical, FNT__MAX_OVERSAMPLING));
+		context->oversampleX = oversampleX;
+		context->oversampleY = oversampleY;
+		if (context->bitmapIndex != FNT__INVALID_INDEX) {
+			stbtt_PackSetOversampling(&context->packContext, oversampleX, oversampleY);
+		}
+	}
+
+	fnt_api void fntReleaseFontContext(fntFontContext *context) {
+		if (context != NULL) {
+			fnt__EndBitmap(context);
+			FNT_FREE(context);
+		}
+	}
+
+	static bool fnt__BeginBitmap(fntFontContext *context, fntFontAtlas *atlas) {
+		FNT_ASSERT(context->bitmapIndex == FNT__INVALID_INDEX);
+
+		uint32_t size = context->bitmapSize;
+		size_t pixelCount = (size_t)size * (size_t)size;
+		uint8_t *pixels = (uint8_t *)FNT_MALLOC(pixelCount);
+		if (pixels == NULL) {
+			return(false);
+		}
+
+		uint32_t newCount = atlas->bitmapCount + 1;
+		void *grownBitmaps = fnt__GrowArray(atlas->bitmaps, &atlas->bitmapCapacity, newCount, sizeof(fntBitmap));
+		if (grownBitmaps == NULL) {
+			FNT_FREE(pixels);
+			return(false);
+		}
+		atlas->bitmaps = (fntBitmap *)grownBitmaps;
+
+		// Clears the pixels as well
+		const int strideInBytes = 0;
+		if (!stbtt_PackBegin(&context->packContext, pixels, (int)size, (int)size, strideInBytes, FNT__BITMAP_PADDING, NULL)) {
+			FNT_FREE(pixels);
+			return(false);
+		}
+		stbtt_PackSetOversampling(&context->packContext, context->oversampleX, context->oversampleY);
+
+		uint32_t index = atlas->bitmapCount;
+		fntBitmap *newBitmap = atlas->bitmaps + index;
+		FNT_MEMSET(newBitmap, 0, sizeof(*newBitmap));
+		newBitmap->width = (uint16_t)size;
+		newBitmap->height = (uint16_t)size;
+		newBitmap->format = fntFontBitmapFormat_Alpha8;
+		newBitmap->pixels = pixels;
+		atlas->bitmapCount = newCount;
+
+		context->bitmapIndex = index;
+		context->bitmapHasGlyphs = false;
+		context->atlas = atlas;
+		return(true);
+	}
+
+	typedef struct fnt__PackItem {
+		stbrp_rect rect;
+		int codePoint;
+		uint32_t glyphIndex;
+	} fnt__PackItem;
+
+	// Sorts the items by height, highest first, which the row packer of stb_truetype likes best
+	static bool fnt__SortPackItemsByHeight(fnt__PackItem *items, fnt__PackItem *scratch, const uint32_t count, const uint32_t maxHeight) {
+		size_t countsSize = sizeof(uint32_t) * (maxHeight + 1);
+		uint32_t *heightCounts = (uint32_t *)FNT_MALLOC(countsSize);
+		if (heightCounts == NULL) {
+			return(false);
+		}
+		FNT_MEMSET(heightCounts, 0, countsSize);
+		for (uint32_t index = 0; index < count; ++index) {
+			uint32_t height = (uint32_t)items[index].rect.h;
+			FNT_ASSERT(height <= maxHeight);
+			heightCounts[height]++;
+		}
+		// Turn counts into start positions, highest first
+		uint32_t position = 0;
+		for (uint32_t height = maxHeight + 1; height-- > 0;) {
+			uint32_t heightCount = heightCounts[height];
+			heightCounts[height] = position;
+			position += heightCount;
+		}
+		for (uint32_t index = 0; index < count; ++index) {
+			uint32_t height = (uint32_t)items[index].rect.h;
+			uint32_t target = heightCounts[height]++;
+			scratch[target] = items[index];
+		}
+		FNT_MEMCOPY(items, scratch, sizeof(fnt__PackItem) * count);
+		FNT_FREE(heightCounts);
+		return(true);
+	}
+
+	static void fnt__WriteGlyphFromPackedChar(fntFontGlyph *glyph, const stbtt_packedchar *packedChar, const uint32_t bitmapIndex, const float texel, const float pixelsToUnits) {
+		uint16_t x0 = packedChar->x0;
+		uint16_t y0 = packedChar->y0;
+		uint16_t x1 = packedChar->x1;
+		uint16_t y1 = packedChar->y1;
+
+		glyph->bitmapIndex = (uint16_t)bitmapIndex;
+		glyph->bitmapRect.x = x0;
+		glyph->bitmapRect.y = y0;
+		glyph->bitmapRect.width = (uint16_t)(x1 - x0);
+		glyph->bitmapRect.height = (uint16_t)(y1 - y0);
+
+		glyph->uvMin = fnt__MakeVec2((float)x0 * texel, (float)y0 * texel);
+		glyph->uvMax = fnt__MakeVec2((float)x1 * texel, (float)y1 * texel);
+
+		// Screen-pixel size from xoff/xoff2, so oversampled bitmaps do not inflate the quad
+		float width = packedChar->xoff2 - packedChar->xoff;
+		float height = packedChar->yoff2 - packedChar->yoff;
+		glyph->offset = fnt__MakeVec2(packedChar->xoff * pixelsToUnits, packedChar->yoff * pixelsToUnits);
+		glyph->size = fnt__MakeVec2(width * pixelsToUnits, height * pixelsToUnits);
+	}
+
+	typedef struct fnt__PackBuffers {
+		//! The glyphs to pack
+		fnt__PackItem *items;
+		//! Scratch space for sorting and partitioning, as large as items
+		fnt__PackItem *scratch;
+		//! The rects handed to stb_truetype
+		stbrp_rect *rects;
+		//! The packed chars stb_truetype renders into
+		stbtt_packedchar *packedChars;
+		//! The code points handed to stb_truetype
+		int *codePoints;
+		//! The number of items
+		uint32_t itemCount;
+	} fnt__PackBuffers;
+
+	// Packs and renders the items, opens further bitmaps when one is full
+	static bool fnt__PackItems(fntFontContext *context, fntFontAtlas *atlas, const fntFont *font, const stbtt_fontinfo *fontInfo, fnt__PackBuffers *buffers) {
+		fnt__PackItem *items = buffers->items;
+		fnt__PackItem *scratch = buffers->scratch;
+		stbrp_rect *rects = buffers->rects;
+		stbtt_packedchar *packedChars = buffers->packedChars;
+		int *codePoints = buffers->codePoints;
+		const uint32_t itemCount = buffers->itemCount;
+
+		// A different atlas never shares a bitmap
+		if (context->bitmapIndex != FNT__INVALID_INDEX && context->atlas != atlas) {
+			fnt__EndBitmap(context);
+		}
+		if (context->bitmapIndex == FNT__INVALID_INDEX) {
+			if (!fnt__BeginBitmap(context, atlas)) {
+				return(false);
 			}
 		}
 
-		// Align the quads and the bounds to the bottom (bottom = 0)
-		{
-			float deltaY;
-			if (flags & fntComputeQuadsFlags_Cartesian) {
-				deltaY = 0 - exactBounds.top;
-			} else {
-				deltaY = -exactBounds.bottom + (exactBounds.bottom - exactBounds.top);
+		const float texel = 1.0f / (float)context->bitmapSize;
+		const float pixelsToUnits = font->size.inverse;
+		const uint32_t maxRectSize = context->bitmapSize - FNT__BITMAP_PADDING;
+
+		stbtt_pack_range range;
+		FNT_MEMSET(&range, 0, sizeof(range));
+		range.font_size = font->size.value;
+		range.array_of_unicode_codepoints = codePoints;
+		range.num_chars = (int)itemCount;
+		range.chardata_for_range = packedChars;
+
+		// The rect sizes depend on oversampling and padding only, which every bitmap of the context shares
+		stbtt_PackFontRangesGatherRects(&context->packContext, fontInfo, &range, 1, rects);
+		for (uint32_t index = 0; index < itemCount; ++index) {
+			stbrp_rect *rect = rects + index;
+			if ((uint32_t)rect->w > maxRectSize || (uint32_t)rect->h > maxRectSize) {
+				return(false); // Glyph does not fit into an empty bitmap
 			}
-			exactBounds.top += deltaY;
-			exactBounds.bottom += deltaY;
-			if (outQuads != NULL) {
-				for (uint32_t i = 0; i < codePointIndex; ++i) {
-					outQuads[i].coords[0].y += deltaY;
-					outQuads[i].coords[1].y += deltaY;
-				}
-			}
+			items[index].rect = *rect;
 		}
 
-		// Final adjustment to move the entire quads to the correct positions
-		if (!(flags & fntComputeQuadsFlags_Cartesian)) {
-			float deltaY = defaultAscent - defaultDescent;
-			if (outQuads != NULL) {
-				for (uint32_t i = 0; i < codePointIndex; ++i) {
-					//outQuads[i].coords[0].y += deltaY;
-					//outQuads[i].coords[1].y += deltaY;
-				}
-			}
-			//exactBounds.top += deltaY;
-			//exactBounds.bottom += deltaY;
+		if (!fnt__SortPackItemsByHeight(items, scratch, itemCount, maxRectSize)) {
+			return(false);
 		}
 
-		if (outBounds != NULL) {
-			outBounds->left = exactBounds.left;
-			outBounds->right = exactBounds.right;
-			outBounds->top = exactBounds.top;
-			outBounds->bottom = exactBounds.bottom;
+		uint32_t remainingStart = 0;
+		while (remainingStart < itemCount) {
+			if (context->bitmapIndex == FNT__INVALID_INDEX) {
+				if (!fnt__BeginBitmap(context, atlas)) {
+					return(false);
+				}
+			}
+
+			uint32_t remainingCount = itemCount - remainingStart;
+			for (uint32_t index = 0; index < remainingCount; ++index) {
+				fnt__PackItem *item = items + remainingStart + index;
+				rects[index] = item->rect;
+				rects[index].id = (int)index;
+				rects[index].was_packed = 0;
+			}
+			stbtt_PackFontRangesPackRects(&context->packContext, rects, (int)remainingCount);
+
+			// Packed items move to the front in their order, the rest goes behind them
+			uint32_t packedCount = 0;
+			uint32_t unpackedCount = 0;
+			for (uint32_t index = 0; index < remainingCount; ++index) {
+				const stbrp_rect *rect = rects + index;
+				fnt__PackItem item = items[remainingStart + rect->id];
+				if (rect->was_packed) {
+					item.rect = *rect;
+					scratch[packedCount++] = item;
+				} else {
+					scratch[remainingCount - 1 - unpackedCount] = item;
+					++unpackedCount;
+				}
+			}
+			// Unpacked items were written from the back, restore their order
+			for (uint32_t index = 0; index < unpackedCount / 2; ++index) {
+				uint32_t a = packedCount + index;
+				uint32_t b = remainingCount - 1 - index;
+				fnt__PackItem temp = scratch[a];
+				scratch[a] = scratch[b];
+				scratch[b] = temp;
+			}
+			FNT_MEMCOPY(items + remainingStart, scratch, sizeof(fnt__PackItem) * remainingCount);
+
+			if (packedCount > 0) {
+				for (uint32_t index = 0; index < packedCount; ++index) {
+					const fnt__PackItem *item = items + remainingStart + index;
+					rects[index] = item->rect;
+					codePoints[index] = item->codePoint;
+				}
+				stbtt_pack_range packedRange = range;
+				packedRange.array_of_unicode_codepoints = codePoints;
+				packedRange.num_chars = (int)packedCount;
+				packedRange.chardata_for_range = packedChars;
+				stbtt_PackFontRangesRenderIntoRects(&context->packContext, fontInfo, &packedRange, 1, rects);
+
+				for (uint32_t index = 0; index < packedCount; ++index) {
+					const fnt__PackItem *item = items + remainingStart + index;
+					fntFontGlyph *glyph = atlas->glyphs + item->glyphIndex;
+					fnt__WriteGlyphFromPackedChar(glyph, packedChars + index, context->bitmapIndex, texel, pixelsToUnits);
+				}
+				context->bitmapHasGlyphs = true;
+				remainingStart += packedCount;
+			}
+
+			if (unpackedCount > 0) {
+				if (packedCount == 0 && !context->bitmapHasGlyphs) {
+					return(false); // Not even an empty bitmap takes it
+				}
+				// Bitmap is full, the next iteration opens another one
+				fnt__EndBitmap(context);
+			}
 		}
 
 		return(true);
 	}
 
-	fnt_api fntTextSize fntComputeTextSizeFromUTF8(const fntFontAtlas *atlas, const char *utf8, const float charScale, const fntComputeQuadsFlags flags) {
-		fntTextSize result = FNT__ZERO_INIT;
-		size_t quadCount = fnt__CountUTF8String(utf8);
-		fntBounds bounds = FNT__ZERO_INIT;
-		uint32_t lineCount = 0;
-		float baselineOffset = 0;
-		if (fntComputeQuadsFromUTF8(atlas, utf8, charScale, flags, quadCount, NULL, &bounds, &lineCount, &baselineOffset)) {
-			result.totalWidth = FNT__MAX(bounds.right, bounds.left) - FNT__MIN(bounds.right, bounds.left);
-			result.totalHeight = FNT__MAX(bounds.bottom, bounds.top) - FNT__MIN(bounds.bottom, bounds.top);
-			result.lineCount = lineCount;
-			result.baselineOffset = baselineOffset;
+	// Packs and renders all non-empty glyphs in [firstGlyphIndex, firstGlyphIndex + glyphCount)
+	static bool fnt__PackGlyphs(fntFontContext *context, fntFontAtlas *atlas, const fntFont *font, const stbtt_fontinfo *fontInfo, const uint32_t firstGlyphIndex, const uint32_t glyphCount) {
+		uint32_t itemCount = 0;
+		for (uint32_t index = 0; index < glyphCount; ++index) {
+			const fntFontGlyph *glyph = atlas->glyphs + firstGlyphIndex + index;
+			if (!(glyph->flags & fntGlyphFlags_Empty)) {
+				++itemCount;
+			}
 		}
+		if (itemCount == 0) {
+			return(true);
+		}
+
+		// One allocation for the items, the scratch, the rects, the packed chars and the code points
+		size_t itemsSize = sizeof(fnt__PackItem) * itemCount;
+		size_t rectsSize = sizeof(stbrp_rect) * itemCount;
+		size_t packedCharsSize = sizeof(stbtt_packedchar) * itemCount;
+		size_t codePointsSize = sizeof(int) * itemCount;
+		size_t totalSize = itemsSize * 2 + rectsSize + packedCharsSize + codePointsSize;
+		uint8_t *memory = (uint8_t *)FNT_MALLOC(totalSize);
+		if (memory == NULL) {
+			return(false);
+		}
+
+		fnt__PackBuffers buffers;
+		buffers.items = (fnt__PackItem *)memory;
+		buffers.scratch = (fnt__PackItem *)(memory + itemsSize);
+		buffers.rects = (stbrp_rect *)(memory + itemsSize * 2);
+		buffers.packedChars = (stbtt_packedchar *)(memory + itemsSize * 2 + rectsSize);
+		buffers.codePoints = (int *)(memory + itemsSize * 2 + rectsSize + packedCharsSize);
+		buffers.itemCount = itemCount;
+
+		uint32_t itemIndex = 0;
+		for (uint32_t index = 0; index < glyphCount; ++index) {
+			uint32_t glyphIndex = firstGlyphIndex + index;
+			const fntFontGlyph *glyph = atlas->glyphs + glyphIndex;
+			if (!(glyph->flags & fntGlyphFlags_Empty)) {
+				fnt__PackItem *item = buffers.items + itemIndex;
+				FNT_MEMSET(item, 0, sizeof(*item));
+				item->codePoint = (int)glyph->codePoint;
+				item->glyphIndex = glyphIndex;
+				buffers.codePoints[itemIndex] = (int)glyph->codePoint;
+				++itemIndex;
+			}
+		}
+
+		bool result = fnt__PackItems(context, atlas, font, fontInfo, &buffers);
+		FNT_FREE(memory);
 		return(result);
 	}
+
+	//
+	// Kerning
+	//
+
+	// Rebuilds the dense kerning table of a font from its pairs
+	static bool fnt__BuildKerningTable(fntFontAtlas *atlas, fntFont *font) {
+		for (uint32_t index = 0; index < font->kerningCandidateCount; ++index) {
+			uint32_t glyphIndex = font->kerningCandidates[index];
+			atlas->glyphs[glyphIndex].kerningIndex = 0;
+		}
+
+		uint32_t kerningGlyphCount = 0;
+		for (uint32_t pairIndex = 0; pairIndex < font->kerningPairCount; ++pairIndex) {
+			const fntKerningPair *pair = font->kerningPairs + pairIndex;
+			fntFontGlyph *leftGlyph = atlas->glyphs + pair->leftGlyphIndex;
+			fntFontGlyph *rightGlyph = atlas->glyphs + pair->rightGlyphIndex;
+			if (leftGlyph->kerningIndex == 0 && kerningGlyphCount < FNT_MAX_KERNING_GLYPH_COUNT) {
+				leftGlyph->kerningIndex = (uint16_t)(++kerningGlyphCount);
+			}
+			if (rightGlyph->kerningIndex == 0 && kerningGlyphCount < FNT_MAX_KERNING_GLYPH_COUNT) {
+				rightGlyph->kerningIndex = (uint16_t)(++kerningGlyphCount);
+			}
+		}
+
+		// Row and column 0 belong to all glyphs without kerning and stay zero
+		uint32_t stride = kerningGlyphCount + 1;
+		size_t valuesSize = sizeof(float) * stride * stride;
+		float *values = (float *)FNT_MALLOC(valuesSize);
+		if (values == NULL) {
+			// The old table does not know the new indices, without indices every lookup hits row and column 0
+			for (uint32_t index = 0; index < font->kerningCandidateCount; ++index) {
+				uint32_t glyphIndex = font->kerningCandidates[index];
+				atlas->glyphs[glyphIndex].kerningIndex = 0;
+			}
+			return(false);
+		}
+		FNT_MEMSET(values, 0, valuesSize);
+
+		// Pairs of glyphs beyond FNT_MAX_KERNING_GLYPH_COUNT have no kerning index and are left out
+		for (uint32_t pairIndex = 0; pairIndex < font->kerningPairCount; ++pairIndex) {
+			const fntKerningPair *pair = font->kerningPairs + pairIndex;
+			uint32_t leftKerningIndex = atlas->glyphs[pair->leftGlyphIndex].kerningIndex;
+			uint32_t rightKerningIndex = atlas->glyphs[pair->rightGlyphIndex].kerningIndex;
+			if (leftKerningIndex > 0 && rightKerningIndex > 0) {
+				uint32_t valueIndex = leftKerningIndex * stride + rightKerningIndex;
+				values[valueIndex] = pair->value;
+			}
+		}
+
+		fnt__FreeNotNull(font->kerningValues);
+		font->kerningValues = values;
+		font->kerningGlyphCount = kerningGlyphCount;
+		return(true);
+	}
+
+	static bool fnt__AddKerningPair(fntFont *font, const uint32_t leftGlyphIndex, const uint32_t rightGlyphIndex, const float value) {
+		uint32_t newCount = font->kerningPairCount + 1;
+		void *grownPairs = fnt__GrowArray(font->kerningPairs, &font->kerningPairCapacity, newCount, sizeof(fntKerningPair));
+		if (grownPairs == NULL) {
+			return(false);
+		}
+		font->kerningPairs = (fntKerningPair *)grownPairs;
+		fntKerningPair *pair = font->kerningPairs + font->kerningPairCount;
+		pair->leftGlyphIndex = leftGlyphIndex;
+		pair->rightGlyphIndex = rightGlyphIndex;
+		pair->value = value;
+		font->kerningPairCount = newCount;
+		return(true);
+	}
+
+	static bool fnt__ReadKerningPair(fntFontAtlas *atlas, fntFont *font, const stbtt_fontinfo *fontInfo, const uint32_t leftGlyphIndex, const uint32_t rightGlyphIndex, const float rawToUnits) {
+		int leftFontGlyph = atlas->glyphs[leftGlyphIndex].fontGlyphIndex;
+		int rightFontGlyph = atlas->glyphs[rightGlyphIndex].fontGlyphIndex;
+		int kerningRaw = stbtt_GetGlyphKernAdvance(fontInfo, leftFontGlyph, rightFontGlyph);
+		if (kerningRaw == 0) {
+			return(true);
+		}
+		float value = (float)kerningRaw * rawToUnits;
+		bool result = fnt__AddKerningPair(font, leftGlyphIndex, rightGlyphIndex, value);
+		return(result);
+	}
+
+	// Reads the pairs of the new glyphs against all kerning glyphs of the font (both orders) and rebuilds the table
+	static bool fnt__AddKerning(fntFontAtlas *atlas, const uint32_t fontIndex, const stbtt_fontinfo *fontInfo, const uint32_t firstGlyphIndex, const uint32_t glyphCount, const float rawToUnits) {
+		fntFont *font = atlas->fonts + fontIndex;
+
+		uint32_t oldCandidateCount = font->kerningCandidateCount;
+		uint32_t newCandidateCount = oldCandidateCount + glyphCount;
+		void *grownCandidates = fnt__GrowArray(font->kerningCandidates, &font->kerningCandidateCapacity, newCandidateCount, sizeof(uint32_t));
+		if (grownCandidates == NULL) {
+			return(false);
+		}
+		font->kerningCandidates = (uint32_t *)grownCandidates;
+		for (uint32_t index = 0; index < glyphCount; ++index) {
+			font->kerningCandidates[oldCandidateCount + index] = firstGlyphIndex + index;
+		}
+		font->kerningCandidateCount = newCandidateCount;
+
+		uint32_t oldPairCount = font->kerningPairCount;
+
+		// New glyph on the left, any glyph on the right
+		for (uint32_t leftIndex = oldCandidateCount; leftIndex < newCandidateCount; ++leftIndex) {
+			uint32_t leftGlyphIndex = font->kerningCandidates[leftIndex];
+			for (uint32_t rightIndex = 0; rightIndex < newCandidateCount; ++rightIndex) {
+				uint32_t rightGlyphIndex = font->kerningCandidates[rightIndex];
+				if (!fnt__ReadKerningPair(atlas, font, fontInfo, leftGlyphIndex, rightGlyphIndex, rawToUnits)) {
+					return(false);
+				}
+			}
+		}
+
+		// Old glyph on the left, new glyph on the right
+		for (uint32_t leftIndex = 0; leftIndex < oldCandidateCount; ++leftIndex) {
+			uint32_t leftGlyphIndex = font->kerningCandidates[leftIndex];
+			for (uint32_t rightIndex = oldCandidateCount; rightIndex < newCandidateCount; ++rightIndex) {
+				uint32_t rightGlyphIndex = font->kerningCandidates[rightIndex];
+				if (!fnt__ReadKerningPair(atlas, font, fontInfo, leftGlyphIndex, rightGlyphIndex, rawToUnits)) {
+					return(false);
+				}
+			}
+		}
+
+		if (font->kerningPairCount == oldPairCount) {
+			return(true);
+		}
+		bool result = fnt__BuildKerningTable(atlas, font);
+		return(result);
+	}
+
+	//
+	// Code points
+	//
+
+	static bool fnt__AppendPage(fntFontAtlas *atlas, const fntFontPage *page) {
+		uint32_t newCount = atlas->pageCount + 1;
+		void *grownPages = fnt__GrowArray(atlas->pages, &atlas->pageCapacity, newCount, sizeof(fntFontPage));
+		if (grownPages == NULL) {
+			return(false);
+		}
+		atlas->pages = (fntFontPage *)grownPages;
+		atlas->pages[atlas->pageCount] = *page;
+		atlas->pageCount = newCount;
+		return(true);
+	}
+
+	static bool fnt__AppendGlyph(fntFontAtlas *atlas, const fntFontGlyph *glyph) {
+		uint32_t newCount = atlas->glyphCount + 1;
+		void *grownGlyphs = fnt__GrowArray(atlas->glyphs, &atlas->glyphCapacity, newCount, sizeof(fntFontGlyph));
+		if (grownGlyphs == NULL) {
+			return(false);
+		}
+		atlas->glyphs = (fntFontGlyph *)grownGlyphs;
+		// The glyph number is the index plus one
+		if (!fnt__MapCodePoint(atlas, glyph->codePoint, newCount)) {
+			return(false);
+		}
+		atlas->glyphs[atlas->glyphCount] = *glyph;
+		atlas->glyphCount = newCount;
+		return(true);
+	}
+
+	fnt_api bool fntAddCodePoints(fntFontContext *context, fntFontAtlas *atlas, const uint32_t fontIndex, const fntCodePoint firstCodePoint, const fntCodePoint lastCodePoint, const fntCodePointFlags flags) {
+		if (context == NULL || !fnt__IsValidFontAtlas(atlas) || !fnt__IsValidFontIndex(atlas, fontIndex)) {
+			return(false);
+		}
+		if (firstCodePoint > lastCodePoint || lastCodePoint > FNT_MAX_CODEPOINT) {
+			return(false);
+		}
+
+		const fntFont *font = atlas->fonts + fontIndex;
+
+		stbtt_fontinfo fontInfo;
+		if (!fnt__InitFontInfo(font, &fontInfo)) {
+			return(false);
+		}
+
+		const float rawToPixels = stbtt_ScaleForPixelHeight(&fontInfo, font->size.value);
+		const float rawToUnits = rawToPixels * font->size.inverse;
+
+		// Glyphs for all code points the font has and the atlas has not
+		const uint32_t firstGlyphIndex = atlas->glyphCount;
+		for (fntCodePoint codePoint = firstCodePoint; codePoint <= lastCodePoint; ++codePoint) {
+			if (fnt__IsSurrogateCodePoint(codePoint)) {
+				continue;
+			}
+			uint32_t existingGlyphNumber = fnt__FindGlyphNumber(atlas, codePoint);
+			if (existingGlyphNumber != 0) {
+				continue;
+			}
+			int fontGlyphIndex = stbtt_FindGlyphIndex(&fontInfo, (int)codePoint);
+			if (fontGlyphIndex == 0) {
+				continue;
+			}
+
+			int advanceRaw, leftSideBearingRaw;
+			stbtt_GetGlyphHMetrics(&fontInfo, fontGlyphIndex, &advanceRaw, &leftSideBearingRaw);
+
+			fntFontGlyph glyph;
+			FNT_MEMSET(&glyph, 0, sizeof(glyph));
+			glyph.codePoint = codePoint;
+			glyph.fontGlyphIndex = fontGlyphIndex;
+			glyph.fontIndex = (uint16_t)fontIndex;
+			glyph.advance = (float)advanceRaw * rawToUnits;
+			if (stbtt_IsGlyphEmpty(&fontInfo, fontGlyphIndex)) {
+				glyph.flags |= fntGlyphFlags_Empty;
+			}
+			if (fnt__IsWhiteSpaceCodePoint(codePoint)) {
+				glyph.flags |= fntGlyphFlags_WhiteSpace;
+			}
+			if (!fnt__AppendGlyph(atlas, &glyph)) {
+				return(false);
+			}
+		}
+		const uint32_t glyphCount = atlas->glyphCount - firstGlyphIndex;
+
+		fntFontPage page;
+		FNT_MEMSET(&page, 0, sizeof(page));
+		page.firstCodePoint = firstCodePoint;
+		page.lastCodePoint = lastCodePoint;
+		page.firstGlyphIndex = firstGlyphIndex;
+		page.glyphCount = glyphCount;
+		page.fontIndex = fontIndex;
+		page.flags = (uint32_t)flags;
+		if (!fnt__AppendPage(atlas, &page)) {
+			return(false);
+		}
+
+		if (glyphCount == 0) {
+			return(true);
+		}
+
+		if (!fnt__PackGlyphs(context, atlas, font, &fontInfo, firstGlyphIndex, glyphCount)) {
+			return(false);
+		}
+
+		if (flags & fntCodePointFlags_Kerning) {
+			if (!fnt__AddKerning(atlas, fontIndex, &fontInfo, firstGlyphIndex, glyphCount, rawToUnits)) {
+				return(false);
+			}
+		}
+
+		return(true);
+	}
+
+	//
+	// Layout
+	//
+
+	typedef struct fnt__LayoutSetup {
+		//! The atlas, for the glyphs looked up on demand
+		const fntFontAtlas *atlas;
+		//! The glyph that stands in for missing code points, valid after hasReplacementGlyph
+		const fntFontGlyph *replacementGlyph;
+		//! The line advance, scaled
+		float lineAdvance;
+		//! The ascent of the first font, scaled
+		float ascent;
+		//! The descent of the first font, scaled
+		float descent;
+		//! The advance of a space, normalized, valid after hasSpaceAdvance
+		float spaceAdvance;
+		//! The Y of the first baseline in Y-down coordinates, scaled
+		float firstBaseline;
+		//! The replacement glyph was looked up
+		bool hasReplacementGlyph;
+		//! The space advance was looked up
+		bool hasSpaceAdvance;
+		//! Apply kerning
+		bool useKerning;
+		//! Advance by glyph width
+		bool advanceByWidth;
+	} fnt__LayoutSetup;
+
+	// The metrics of a layout come from the first font of the atlas.
+	// Space and replacement glyph are looked up when the text needs them, short texts mostly do not.
+	static void fnt__InitLayoutSetup(const fntFontAtlas *atlas, const float charScale, const fntComputeQuadsFlags flags, fnt__LayoutSetup *outSetup) {
+		const fntFont *primaryFont = atlas->fonts;
+		const float scale = primaryFont->size.inverse * charScale;
+
+		FNT_MEMSET(outSetup, 0, sizeof(*outSetup));
+		outSetup->atlas = atlas;
+		outSetup->ascent = primaryFont->metrics.ascent * scale;
+		outSetup->descent = primaryFont->metrics.descent * scale;
+		outSetup->lineAdvance = (primaryFont->metrics.ascent - primaryFont->metrics.descent + primaryFont->metrics.lineGap) * scale;
+		outSetup->firstBaseline = (flags & fntComputeQuadsFlags_OriginBaseline) ? 0.0f : outSetup->ascent;
+		outSetup->advanceByWidth = (flags & fntComputeQuadsFlags_GlyphAdvancement) != 0;
+		outSetup->useKerning = !(flags & fntComputeQuadsFlags_WithoutKerning) && !outSetup->advanceByWidth;
+	}
+
+	static float fnt__GetSpaceAdvance(fnt__LayoutSetup *setup) {
+		if (!setup->hasSpaceAdvance) {
+			const fntFontGlyph *spaceGlyph = fntFindGlyph(setup->atlas, FNT__SPACE_CODEPOINT);
+			if (spaceGlyph != NULL) {
+				setup->spaceAdvance = spaceGlyph->advance;
+			} else {
+				const fntFont *primaryFont = setup->atlas->fonts;
+				setup->spaceAdvance = primaryFont->metrics.spaceAdvance * primaryFont->size.inverse;
+			}
+			setup->hasSpaceAdvance = true;
+		}
+		return(setup->spaceAdvance);
+	}
+
+	static const fntFontGlyph *fnt__GetReplacementGlyph(fnt__LayoutSetup *setup) {
+		if (!setup->hasReplacementGlyph) {
+			const fntFontGlyph *replacementGlyph = fntFindGlyph(setup->atlas, FNT_REPLACEMENT_CODEPOINT);
+			if (replacementGlyph == NULL) {
+				replacementGlyph = fntFindGlyph(setup->atlas, FNT__QUESTION_MARK_CODEPOINT);
+			}
+			setup->replacementGlyph = replacementGlyph;
+			setup->hasReplacementGlyph = true;
+		}
+		return(setup->replacementGlyph);
+	}
+
+	typedef enum fnt__SpecialAction {
+		//! Code point is a glyph
+		fnt__SpecialAction_Glyph = 0,
+		//! Code point moves the pen
+		fnt__SpecialAction_Advance,
+		//! Code point starts a new line
+		fnt__SpecialAction_NewLine,
+		//! Code point is skipped
+		fnt__SpecialAction_Skip,
+	} fnt__SpecialAction;
+
+	// Everything that is no glyph in the atlas: control characters, line breaks and missing glyphs. The advance is normalized.
+	static fnt__SpecialAction fnt__ResolveSpecialCodePoint(fnt__LayoutSetup *setup, const fntCodePoint codePoint, bool *lastWasCarriageReturn, float *outAdvance, const fntFontGlyph **outGlyph) {
+		bool wasCarriageReturn = *lastWasCarriageReturn;
+		*lastWasCarriageReturn = codePoint == FNT__CARRIAGE_RETURN_CODEPOINT;
+		*outAdvance = 0.0f;
+		*outGlyph = NULL;
+		if (codePoint == FNT__LINE_FEED_CODEPOINT && wasCarriageReturn) {
+			return(fnt__SpecialAction_Skip); // CR LF is one line break
+		}
+		if (fnt__IsLineBreakCodePoint(codePoint)) {
+			return(fnt__SpecialAction_NewLine);
+		}
+		if (codePoint == FNT__TAB_CODEPOINT) {
+			float spaceAdvance = fnt__GetSpaceAdvance(setup);
+			*outAdvance = spaceAdvance * FNT_TAB_SPACE_COUNT;
+			return(fnt__SpecialAction_Advance);
+		}
+		if (fnt__IsControlCodePoint(codePoint) || fnt__IsZeroWidthCodePoint(codePoint)) {
+			return(fnt__SpecialAction_Skip);
+		}
+		const fntFontGlyph *replacementGlyph = fnt__GetReplacementGlyph(setup);
+		if (fnt__IsWhiteSpaceCodePoint(codePoint) || replacementGlyph == NULL) {
+			*outAdvance = fnt__GetSpaceAdvance(setup);
+			return(fnt__SpecialAction_Advance);
+		}
+		*outGlyph = replacementGlyph;
+		return(fnt__SpecialAction_Glyph);
+	}
+
+	// One unsigned compare for FNT__FIRST_PRINTABLE_CODEPOINT <= codePoint <= FNT_MAX_CODEPOINT
+	static inline bool fnt__IsLookupCodePoint(const fntCodePoint codePoint) {
+		const uint32_t lookupRange = FNT_MAX_CODEPOINT - FNT__FIRST_PRINTABLE_CODEPOINT;
+		bool result = (uint32_t)(codePoint - FNT__FIRST_PRINTABLE_CODEPOINT) <= lookupRange;
+		return(result);
+	}
+
+	// The shared loop of UTF-8 and UTF-32 text: exactly one of utf8 or codePoints is set.
+	// The pen moves in normalized units, so a glyph costs one addition on the pen and the scale is applied per quad only.
+	static bool fnt__ComputeQuads(const fntFontAtlas *atlas, const uint8_t *utf8, const uint8_t *utf8End, const fntCodePoint *codePoints, const fntCodePoint *codePointsEnd, const float charScale, const fntComputeQuadsFlags flags, const size_t maxQuadCount, fntFontQuad *outQuads, fntTextLayout *outLayout) {
+		fnt__LayoutSetup setup;
+		fnt__InitLayoutSetup(atlas, charScale, flags, &setup);
+
+		const bool isCartesian = (flags & fntComputeQuadsFlags_Cartesian) != 0;
+		const float ySign = isCartesian ? -1.0f : 1.0f;
+		const bool useKerning = setup.useKerning;
+		const bool advanceByWidth = setup.advanceByWidth;
+		const fntFontGlyph *glyphs = atlas->glyphs;
+		const uint16_t *blockNumbers = atlas->blockNumbers;
+		const fntCodePointBlock *blocks = atlas->blocks;
+
+		float penX = 0.0f;
+		float penY = setup.firstBaseline;
+		float maxLineWidth = 0.0f;
+		uint32_t lineCount = 0;
+		uint32_t quadCount = 0;
+		uint32_t codePointCount = 0;
+		bool lastWasCarriageReturn = false;
+
+		// Ink bounds in Y-down coordinates
+		float minX = 0.0f, minY = 0.0f, maxX = 0.0f, maxY = 0.0f;
+
+		const fntFontGlyph *previousGlyph = NULL;
+		uint32_t cachedBlockIndex = FNT__INVALID_INDEX;
+		const uint32_t *cachedGlyphNumbers = NULL;
+
+		for (;;) {
+			fntCodePoint codePoint;
+			if (utf8 != NULL) {
+				if (utf8 >= utf8End) {
+					break;
+				}
+				codePoint = fnt__NextCodePointFromUTF8(&utf8, utf8End);
+			} else {
+				if (codePoints >= codePointsEnd) {
+					break;
+				}
+				codePoint = *codePoints++;
+			}
+			++codePointCount;
+
+			// Lookup through the cached block, code points of one text mostly share a few blocks
+			uint32_t glyphNumber = 0;
+			if (fnt__IsLookupCodePoint(codePoint)) {
+				uint32_t blockIndex = codePoint >> FNT__CODEPOINT_BLOCK_SHIFT;
+				if (blockIndex != cachedBlockIndex) {
+					cachedBlockIndex = blockIndex;
+					uint32_t blockNumber = blockNumbers[blockIndex];
+					cachedGlyphNumbers = (blockNumber > 0) ? blocks[blockNumber - 1].glyphNumbers : NULL;
+				}
+				if (cachedGlyphNumbers != NULL) {
+					glyphNumber = cachedGlyphNumbers[codePoint & FNT__CODEPOINT_BLOCK_MASK];
+				}
+			}
+
+			const fntFontGlyph *glyph;
+			if (glyphNumber > 0) {
+				glyph = glyphs + (glyphNumber - 1);
+				lastWasCarriageReturn = false;
+			} else {
+				float specialAdvance;
+				fnt__SpecialAction action = fnt__ResolveSpecialCodePoint(&setup, codePoint, &lastWasCarriageReturn, &specialAdvance, &glyph);
+				if (action != fnt__SpecialAction_Glyph) {
+					if (action == fnt__SpecialAction_NewLine) {
+						maxLineWidth = FNT__MAX(maxLineWidth, penX);
+						penX = 0.0f;
+						penY += setup.lineAdvance;
+						++lineCount;
+					} else {
+						penX += specialAdvance;
+					}
+					previousGlyph = NULL;
+					continue;
+				}
+			}
+
+			float kerning = 0.0f;
+			if (useKerning && previousGlyph != NULL) {
+				kerning = fnt__GetKerningValue(atlas, previousGlyph, glyph);
+			}
+
+			float glyphAdvance = glyph->advance;
+			if (!(glyph->flags & fntGlyphFlags_Empty)) {
+				float offsetX = glyph->offset.x;
+				if (advanceByWidth) {
+					offsetX = 0.0f;
+					glyphAdvance = glyph->size.w;
+				}
+				float x0 = (penX + kerning + offsetX) * charScale;
+				float y0 = penY + glyph->offset.y * charScale;
+				float x1 = x0 + glyph->size.w * charScale;
+				float y1 = y0 + glyph->size.h * charScale;
+
+				if (quadCount == 0) {
+					minX = x0;
+					minY = y0;
+					maxX = x1;
+					maxY = y1;
+				} else {
+					minX = FNT__MIN(minX, x0);
+					minY = FNT__MIN(minY, y0);
+					maxX = FNT__MAX(maxX, x1);
+					maxY = FNT__MAX(maxY, y1);
+				}
+
+				if (outQuads != NULL && quadCount < maxQuadCount) {
+					fntFontQuad *quad = outQuads + quadCount;
+					quad->uv[0] = glyph->uvMin;
+					quad->uv[1] = glyph->uvMax;
+					quad->coords[0].x = x0;
+					quad->coords[0].y = y0 * ySign;
+					quad->coords[1].x = x1;
+					quad->coords[1].y = y1 * ySign;
+					quad->bitmapIndex = glyph->bitmapIndex;
+					quad->codePoint = glyph->codePoint;
+				}
+				++quadCount;
+			}
+
+			penX += kerning + glyphAdvance;
+			previousGlyph = glyph;
+		}
+
+		maxLineWidth = FNT__MAX(maxLineWidth, penX);
+		if (codePointCount > 0) {
+			++lineCount;
+		}
+
+		if (outLayout != NULL) {
+			FNT_MEMSET(outLayout, 0, sizeof(*outLayout));
+			outLayout->bounds.left = minX;
+			outLayout->bounds.right = maxX;
+			outLayout->bounds.top = minY * ySign;
+			outLayout->bounds.bottom = maxY * ySign;
+			outLayout->width = maxLineWidth * charScale;
+			if (lineCount > 0) {
+				outLayout->height = (float)(lineCount - 1) * setup.lineAdvance + (setup.ascent - setup.descent);
+			}
+			outLayout->baselineOffset = setup.firstBaseline * ySign;
+			outLayout->lineCount = lineCount;
+			outLayout->quadCount = quadCount;
+			outLayout->codePointCount = codePointCount;
+		}
+
+		bool result = (outQuads == NULL) || (quadCount <= maxQuadCount);
+		return(result);
+	}
+
+	static bool fnt__IsValidLayoutAtlas(const fntFontAtlas *atlas, const float charScale) {
+		if (!fnt__IsValidFontAtlas(atlas) || atlas->fontCount == 0 || charScale <= 0.0f) {
+			return(false);
+		}
+		return(true);
+	}
+
+	fnt_api bool fntComputeQuadsFromUTF8(const fntFontAtlas *atlas, const char *utf8, const size_t utf8Length, const float charScale, const fntComputeQuadsFlags flags, const size_t maxQuadCount, fntFontQuad *outQuads, fntTextLayout *outLayout) {
+		if (!fnt__IsValidLayoutAtlas(atlas, charScale) || (utf8 == NULL && utf8Length > 0)) {
+			return(false);
+		}
+		// An empty string still needs a non-null cursor to take the UTF-8 path
+		const char *text = (utf8 != NULL) ? utf8 : "";
+		const uint8_t *start = (const uint8_t *)text;
+		const uint8_t *end = start + utf8Length;
+		bool result = fnt__ComputeQuads(atlas, start, end, NULL, NULL, charScale, flags, maxQuadCount, outQuads, outLayout);
+		return(result);
+	}
+
+	fnt_api bool fntComputeQuadsFromCodePoints(const fntFontAtlas *atlas, const fntCodePoint *codePoints, const size_t codePointCount, const float charScale, const fntComputeQuadsFlags flags, const size_t maxQuadCount, fntFontQuad *outQuads, fntTextLayout *outLayout) {
+		if (!fnt__IsValidLayoutAtlas(atlas, charScale) || (codePoints == NULL && codePointCount > 0)) {
+			return(false);
+		}
+		static const fntCodePoint emptyText[1] = FNT__ZERO_INIT;
+		const fntCodePoint *start = (codePoints != NULL) ? codePoints : emptyText;
+		const fntCodePoint *end = start + codePointCount;
+		bool result = fnt__ComputeQuads(atlas, NULL, NULL, start, end, charScale, flags, maxQuadCount, outQuads, outLayout);
+		return(result);
+	}
+
+	// Same walk as fnt__ComputeQuads without quads and bounds
+	fnt_api fntTextSize fntComputeTextSizeFromUTF8(const fntFontAtlas *atlas, const char *utf8, const size_t utf8Length, const float charScale, const fntComputeQuadsFlags flags) {
+		fntTextSize result = FNT__ZERO_INIT;
+		if (!fnt__IsValidLayoutAtlas(atlas, charScale) || utf8 == NULL || utf8Length == 0) {
+			return(result);
+		}
+
+		fnt__LayoutSetup setup;
+		fnt__InitLayoutSetup(atlas, charScale, flags, &setup);
+
+		const bool useKerning = setup.useKerning;
+		const bool advanceByWidth = setup.advanceByWidth;
+		const fntFontGlyph *glyphs = atlas->glyphs;
+		const uint16_t *blockNumbers = atlas->blockNumbers;
+		const fntCodePointBlock *blocks = atlas->blocks;
+		const uint8_t *cursor = (const uint8_t *)utf8;
+		const uint8_t *end = cursor + utf8Length;
+
+		float penX = 0.0f;
+		float maxLineWidth = 0.0f;
+		uint32_t lineCount = 1;
+		bool lastWasCarriageReturn = false;
+		const fntFontGlyph *previousGlyph = NULL;
+		uint32_t cachedBlockIndex = FNT__INVALID_INDEX;
+		const uint32_t *cachedGlyphNumbers = NULL;
+
+		while (cursor < end) {
+			fntCodePoint codePoint = fnt__NextCodePointFromUTF8(&cursor, end);
+
+			uint32_t glyphNumber = 0;
+			if (fnt__IsLookupCodePoint(codePoint)) {
+				uint32_t blockIndex = codePoint >> FNT__CODEPOINT_BLOCK_SHIFT;
+				if (blockIndex != cachedBlockIndex) {
+					cachedBlockIndex = blockIndex;
+					uint32_t blockNumber = blockNumbers[blockIndex];
+					cachedGlyphNumbers = (blockNumber > 0) ? blocks[blockNumber - 1].glyphNumbers : NULL;
+				}
+				if (cachedGlyphNumbers != NULL) {
+					glyphNumber = cachedGlyphNumbers[codePoint & FNT__CODEPOINT_BLOCK_MASK];
+				}
+			}
+
+			const fntFontGlyph *glyph;
+			if (glyphNumber > 0) {
+				glyph = glyphs + (glyphNumber - 1);
+				lastWasCarriageReturn = false;
+			} else {
+				float specialAdvance;
+				fnt__SpecialAction action = fnt__ResolveSpecialCodePoint(&setup, codePoint, &lastWasCarriageReturn, &specialAdvance, &glyph);
+				if (action != fnt__SpecialAction_Glyph) {
+					if (action == fnt__SpecialAction_NewLine) {
+						maxLineWidth = FNT__MAX(maxLineWidth, penX);
+						penX = 0.0f;
+						++lineCount;
+					} else {
+						penX += specialAdvance;
+					}
+					previousGlyph = NULL;
+					continue;
+				}
+			}
+
+			float kerning = 0.0f;
+			if (useKerning && previousGlyph != NULL) {
+				kerning = fnt__GetKerningValue(atlas, previousGlyph, glyph);
+			}
+
+			float glyphAdvance = glyph->advance;
+			if (advanceByWidth && !(glyph->flags & fntGlyphFlags_Empty)) {
+				glyphAdvance = glyph->size.w;
+			}
+			penX += kerning + glyphAdvance;
+			previousGlyph = glyph;
+		}
+
+		maxLineWidth = FNT__MAX(maxLineWidth, penX);
+
+		const bool isCartesian = (flags & fntComputeQuadsFlags_Cartesian) != 0;
+		const float ySign = isCartesian ? -1.0f : 1.0f;
+		result.totalWidth = maxLineWidth * charScale;
+		result.totalHeight = (float)(lineCount - 1) * setup.lineAdvance + (setup.ascent - setup.descent);
+		result.baselineOffset = setup.firstBaseline * ySign;
+		result.lineCount = lineCount;
+		return(result);
+	}
+
+	//
+	// Misc
+	//
 
 	typedef struct {
 		FNT_FILE_HANDLE handle;
@@ -1497,13 +2200,18 @@ extern "C" {
 	}
 
 	fnt_api bool fntSaveBitmapToFile(const fntBitmap *bitmap, const char *filePath) {
+		if (bitmap == NULL || bitmap->pixels == NULL || filePath == NULL) {
+			return(false);
+		}
 		fnt__SaveBitmapFileContext context = FNT__ZERO_INIT;
 		context.handle = FNT_CREATE_BINARY_FILE(filePath, &context.handle);
 		if (!context.handle) {
 			return(false);
 		}
 
-		int components = bitmap->format == fntFontBitmapFormat_Alpha8 ? 1 : 3;
+		const int alphaComponentCount = 1;
+		const int rgbComponentCount = 3;
+		int components = bitmap->format == fntFontBitmapFormat_Alpha8 ? alphaComponentCount : rgbComponentCount;
 		stbi_write_bmp_to_func(fnt__SaveBitmapDataFunc, &context, bitmap->width, bitmap->height, components, bitmap->pixels);
 
 		FNT_CLOSE_FILE(context.handle);
@@ -1518,24 +2226,19 @@ extern "C" {
 	}
 
 	fnt_api bool fntGetFontMetrics(const fntFontAtlas *atlas, const uint32_t fontIndex, const float charScale, fntFontMetrics *outMetrics) {
-		if (!fnt__IsValidFontAtlas(atlas)) {
+		if (!fnt__IsValidFontAtlas(atlas) || !fnt__IsValidFontIndex(atlas, fontIndex) || outMetrics == NULL) {
 			return(false);
 		}
-
-		if (atlas->fontCount == 0 || fontIndex >= atlas->fontCount) {
-			return(false);
-		}
-
-		FNT_ASSERT(atlas->fonts != NULL);
 
 		const fntFont *font = atlas->fonts + fontIndex;
 
 		const float scale = font->size.inverse * charScale;
 
-		fntFontMetrics newMetrics = FNT__ZERO_INIT;
+		fntFontMetrics newMetrics;
 		newMetrics.ascent = font->metrics.ascent * scale;
 		newMetrics.descent = font->metrics.descent * scale;
 		newMetrics.lineGap = font->metrics.lineGap * scale;
+		newMetrics.spaceAdvance = font->metrics.spaceAdvance * scale;
 
 		*outMetrics = newMetrics;
 		return(true);
