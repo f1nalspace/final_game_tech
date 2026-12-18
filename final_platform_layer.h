@@ -186,6 +186,7 @@ SOFTWARE.
 	- Physical key codes (scan codes), the horizontal mouse wheel, the side mouse buttons on X11 and mouse enter/leave events
 	- Exact refresh rates and the current mode of a display, under XWayland from DRM/KMS
 	- Windows XP support
+	- The number of threads is no longer limited by a fixed array
 	- Several bugfixes
 
 	### Breaking Changes
@@ -195,18 +196,22 @@ SOFTWARE.
 	- Changed: [X11] Builds with FPL_NO_RUNTIME_LINKING need libdrm now (-ldrm) for the display modes under XWayland, define FPL_NO_X11_DRM to build without it
 	- Changed: [Vulkan] fplVideoSurfaceVulkan.surfaceKHR is a uint64_t instead of a pointer, because VkSurfaceKHR is 64-bit on every platform
 	- Changed: [Win32] The implementation includes winsock2.h, a windows.h without WIN32_LEAN_AND_MEAN in front of it needs FPL_NO_NETWORK
+	- Changed: [Win32] Builds with FPL_NO_RUNTIME_LINKING need ws2_32 and iphlpapi now (-lws2_32 -liphlpapi) for the network, define FPL_NO_NETWORK to build without it
+	- Removed: [Win32] Field ticks of fplTimestamp.win32, timestamps always use the performance counter
 
 	### Details
 
 	#### Core
-	- New: Added define FPL_MULTI_TRANSLATION_UNIT to switches fpl_extern_inline from "extern inline" to "static inline"
+	- New: Added function fplGetVersion() and the defines FPL_VERSION_MAJOR, FPL_VERSION_MINOR, FPL_VERSION_PATCH and FPL_VERSION_STRING
+	- New: Added define FPL_MULTI_TRANSLATION_UNIT that switches fpl_extern_inline from "extern inline" to "static inline"
 	- Fixed: fplAlwaysAssert(), FPL_NOT_IMPLEMENTED and the assertions without the C assert were removed by Clang, they trap now
 	- Fixed: FPL_CRASH_ON_ERROR crashed on warnings and infos, but never on critical errors
 	- Fixed: [POSIX] Every log line was written twice, because the default log writers use the debug output in addition to the console and fplDebugOut() writes into the console on every platform but Windows - the default writers only use the debug output on Windows now
 	- Fixed: FPL_LOG_MULTIPLE_WRITERS did not compile anymore, the default settings still wrote the field logToError that was removed from fplLogWriterConsole (the error console is selected by fplLogWriterFlags_ErrorConsole)
 	- Fixed: FPL_LOG_MULTIPLE_WRITERS read past the writers for trace messages, added field traceWriter to fplLogSettings
-	- New[#192]: Added struct fplLocaleSettings that controls how strings are formatted based on user locales
-	- Fixed[#192]: fplStringFormat* is not invariant, resulting in 1,54 vs 1.54
+	- New[#192]: Added struct fplLocaleSettings and the field locale to fplSettings, which control how strings are formatted based on user locales
+	- Fixed[#192]: fplStringFormat* was not invariant, resulting in 1,54 vs 1.54
+	- Improved: [POSIX] fplWideStringToUTF8String / fplUTF8StringToWideString are now locale independent (manual UTF-8 encode/decode) instead of using the locale dependent mbrtowc / wcrtomb which failed under the "C" locale
 	- Fixed: fplIsStringMatchWildcard() did not backtrack ("a.b.txt" missed "*.txt") and matched prefixes ("abc" matched "a")
 	- Fixed: Memory macros tripped a false -Wstringop-overflow by computing the byte tail from a mask instead of a running counter
 	- Fixed: FPL__MEM_MASK_16 was 0x0000000 (zero) instead of 0x1
@@ -266,8 +271,17 @@ SOFTWARE.
 	- New: Added functions fplNetworkMakeAddressIPv6(), fplNetworkMakeAddressIPv6Any/Loopback/MappedIPv4(), fplNetworkTryGetMappedIPv4(), fplNetworkParseAddressIPv6() and fplNetworkFormatAddressIPv6()
 	- New: Added functions fplNetworkMakeEndpointIPv4/IPv6/Local(), fplNetworkParseEndpoint(), fplNetworkFormatEndpoint() and fplNetworkIsEndpointEqual()
 	- New: Added sockets, polling, name resolution and ping: fplNetworkSocket*(), fplNetworkPoll(), fplNetworkResolve() and fplNetworkPing()
+	- New: Added struct fplNetworkSocket, fplNetworkEndpoint, fplNetworkResolveHints, fplNetworkPollEntry and fplNetworkPingResult
+	- New: Added union fplNetworkAddressIPv4 and fplNetworkAddressIPv6
+	- New: Added enum fplNetworkResult, fplNetworkAddressFamily, fplNetworkSocketType, fplNetworkSocketFlags, fplNetworkSocketOption, fplNetworkShutdownMode, fplNetworkReceiveFlags, fplNetworkPollFlags and fplNetworkResolveFlags
 
 	#### Threading
+	- New: Added function fplGetTotalThreadCount() that returns the number of thread slots currently managed by the bucket system
+	- Changed: Internal thread storage is no longer a fixed array of FPL_MAX_THREAD_COUNT, threads are stored in a growable bucket list so the number of live threads is bounded only by OS/process limits (FPL_MAX_THREAD_COUNT is now the per-bucket capacity)
+	- New: Added macro FPL_MAX_THREAD_WAIT_COUNT for the per-call limit of fplThreadWaitForAll/Any (the thread wait helpers no longer reuse FPL_MAX_THREAD_COUNT which is now only the storage bucket size)
+	- Changed: Renamed macro FPL_MAX_SIGNAL_COUNT to FPL_MAX_SIGNAL_WAIT_COUNT, since signals are caller-owned and never stored by the library the value only ever bounded a single fplSignalWaitForAll/Any call (FPL_MAX_SIGNAL_COUNT is kept as a deprecated alias)
+	- Fixed: Two concurrent fplThreadCreate calls could be handed the same thread slot, the free slot is now found and reserved atomically under a lock
+	- Fixed: [Win32] A failed CreateThread leaked its reserved thread slot (it was never reset to Stopped)
 	- Fixed: fplThreadWaitForOne waited on the native thread handle, which a thread closes/frees itself when it ends - the wait now runs on the thread state, like fplThreadWaitForAll/Any always did
 	- Fixed: A thread wait could return as soon as the slot was reused by another thread; the slot identifier is cleared on reservation and checked by every wait
 	- Fixed: [POSIX] Two threads could join the very same pthread and hang forever, because a thread slot was marked free before its pthread was joined and the waiter read the handle out of the slot after that
@@ -320,8 +334,9 @@ SOFTWARE.
 	- Fixed: [Win32] fplConsoleOut/fplConsoleError silently wrote nothing for a text of 2048 characters or more, the text is now converted and written in parts without ever splitting a UTF-8 sequence
 
 	#### Input
-	- Fixed[#191]: X11 keyboard mapping table initialization was not respecting XDisplayKeycodes()
-	- Fixed[#193]: Linux joystick polling hicks up blocks IO every second by default #193
+	- Fixed[#191]: [X11] Keyboard mapping table initialization was not respecting XDisplayKeycodes()
+	- Fixed[#193]: [Linux] Joystick polling blocked the IO every second by default
+	- Fixed[#194]: [X11] Text input produced wrong/garbage UTF-8 — now uses Xutf8LookupString via XIM/XIC (with XLookupString fallback) and supports dead-key/compose input
 	- New: [Win32] Keys sent without a scan code get one on Windows XP too
 	- Fixed: [X11] Media and volume keys were reported as fplKey_None
 	- New: [X11] Media and volume keys reach the focused window even while the desktop uses them as global shortcuts, read from XInput2 raw key events
@@ -358,7 +373,6 @@ SOFTWARE.
 	- New: Added fplMouseEventType_Enter and fplMouseEventType_Leave, the cursor entered or left the client area
 	- New: [X11] The mouse buttons 8 and 9 are reported as fplMouseButtonType_X1 and fplMouseButtonType_X2, like the side buttons on Win32 - an array indexed by fplMouseEvent.mouseButton needs fplMouseButtonType_MaxCount entries
 	- Fixed: [Win32] Mouse wheel events carried the cursor position in screen coordinates instead of window coordinates
-	- Fixed: [X11] A dead key and the key that ends its composition (like ^ and then 1 on a German keyboard) gave no button press event, because the input method took the key - the press is reported now, the text still comes from the input method
 	- Fixed: [Win32] The pressed state of the keys was kept per virtual key, so the left and right Shift, Ctrl and Alt, Enter and the keypad Enter, and the navigation keys and the keypad without NumLock shared one - holding both came as a press and a repeat, and one of the two releases was dropped. The state is kept per physical key (scan code) now
 	- Fixed: [Win32] While both Shift keys are down, Windows sends no release for the one that is let go first - FPL releases it by itself now, like SDL
 	- Fixed: [Win32] When the system takes a shortcut like Win+Space or Win+G, Windows sends no release for the Win key, so it stayed down - FPL releases it by itself now, like SDL
@@ -398,7 +412,6 @@ SOFTWARE.
 	- Fixed: [Win32] fplPollEvent() and fplPollEvents() did not update the input devices without fplInitFlags_Window
 	- Changed: [Win32] fplClipboardGetText() and fplClipboardSetText() fail without fplInitFlags_Window like on X11
 	- Fixed: [Win32] fplClipboardSetText() returned true and leaked the text when the system refused it
-	- Fixed: The fplWindowEventType_Shown and fplWindowEventType_Hidden of fplSetWindowVisibility() after the poll loop were cleared by the next fplWindowUpdate()
 	- New: Added field refreshRateMillihertz to fplDisplayMode
 	- New: Added function fplGetCurrentDisplayMode()
 	- New: [Win32] Exact refresh rate of the current display mode from QueryDisplayConfig()
@@ -406,7 +419,7 @@ SOFTWARE.
 
 	#### Video
 	- New: Added field contextFlags to fplOpenGLSettings for debug and no error contexts (fplOpenGLContextFlags)
-	- New: Added fields fallbackVersions and fallbackVersionCount to fplOpenGLSettings, tried in order before the legacy fallback
+	- New: Added struct fplOpenGLVersion and the fields fallbackVersions and fallbackVersionCount to fplOpenGLSettings, tried in order before the legacy fallback
 	- New: Added field isLegacyFallbackDisabled to fplOpenGLSettings
 	- New: Added fields versionIndex and contextFlags to fplVideoSurfaceOpenGL
 	- New: Added fplVideoMakeCurrentMulti(), fplVideoFlipMulti() and fplVideoGetSurfaceMulti(), OpenGL draws into additional windows
@@ -416,14 +429,12 @@ SOFTWARE.
 	- Fixed: [GLX] An uninitialized context was destroyed when neither a visual nor a frame buffer config was found
 	- Fixed: [WGL] The legacy context leaked when no modern context could be requested
 	- Fixed: [Vulkan] 32-bit builds used pointers for the 64-bit surface and debug messenger handles
-	- Fixed: [GLX] With Mesa a window lost its drawn image when another window became current before the swap, every window draws into a GLXWindow now
 
 	#### X11
 	- Changed: Refactored internal X11 states into separate structs
 	- Changed: Refactored internal X11 functions init/release into separate functions
 	- New: The clipboard releases the text it owns when another application takes the selection away
 	- New: XInput2 (libXi) is loaded at runtime when it is available, it gives the raw movement of the relative mouse mode - without it the mode warps the cursor back to the window center
-	- Fixed: XDisplayKeycodes was declared with the wrong return type
 	- Fixed: fplPollEvent(), fplPollEvents(), fplQueryCursorPosition() and the display functions crashed without fplInitFlags_Window
 	- Fixed: fplClipboardGetText() failed or reserved too much memory when the owner announced a huge INCR size
 	- Fixed: A drag source that was gone or made up ended the process
@@ -438,7 +449,6 @@ SOFTWARE.
 	- Fixed: fplSetWindowDecorated(false) also took moving, resizing and closing through the window manager away
 	- Fixed: The keypad keys follow NumLock like on Win32, KP-Enter, Menu, NumLock and ScrollLock are mapped, Print is fplKey_Snapshot like on Win32
 	- Fixed: The key modifiers have left and right apart, the lock states and the state after the key like on Win32
-	- Fixed: Text input delivered only the first character of a committed text and nothing of a text over 31 bytes
 	- Fixed: The repeats of a held key bypassed the input method and the event callback, XKB detectable auto repeat is used when the server has it
 	- Fixed: The key map was not rebuilt when the keyboard layout changed
 	- Fixed: Key events differed from Win32: the text of a repeat came first, Delete had a character and a key released twice pushed two releases
@@ -446,7 +456,6 @@ SOFTWARE.
 	- Fixed: Without a primary RandR output fplGetPrimaryDisplay() returned the whole screen without display modes, the output at the origin is the primary display now
 	- Fixed: The default title and class name of a window was "Unnamed FPL X11 fpl__X11_Window"
 	- Fixed: The clipboard served UTF-8 for the Latin-1 target STRING and could not read from an owner that only has STRING
-	- Fixed: FPL_NO_INPUT with a window did not compile
 	- Fixed: [GLX] isVSync sets the swap interval (GLX_EXT_swap_control, GLX_MESA_swap_control or GLX_SGI_swap_control)
 	- New: Display modes under XWayland come from DRM/KMS (libdrm, loaded at runtime)
 	- Fixed: Wrong refresh rate of interlaced and double scan display modes
@@ -517,7 +526,7 @@ SOFTWARE.
 	- Improved: Better and consistent documentation of the entire public API
 	- Improved: Added fplStaticAssert checks in the non-opaque branch verifying that the real Win32/POSIX/X11 handle types fit into the opaque-branch buffers (catches portability breakage at compile time instead of corrupting memory at runtime)
 	- Improved: fplDateTime documentation now states explicitly that pre-1970 dates are intentionally not supported
-	- Improved: [POSIX] fplWideStringToUTF8String / fplUTF8StringToWideString are now locale independent (manual UTF-8 encode/decode) instead of using the locale dependent mbrtowc / wcrtomb which failed under the "C" locale
+	- Improved: fplWideStringToUTF8String / fplUTF8StringToWideString now use wchar.h with mbrtowc / wcrtomb directly instead of doing redundant work
 	- Improved: Simplified fplPathCombine by removing all internal memory allocation
 	- Improved: [POSIX] Improved fplOSGetVersionInfos() by adding support for retrieving detailed version information on BSD/macOS/other Unix systems
 	- Improved: [POSIX] fplCPUGetCoreCount was not working/compiling in FreeBSD
@@ -551,15 +560,9 @@ SOFTWARE.
 	- Removed: Removed ANDROID platform detection, because it was never supported in the first place
 
 	#### Threading
-	- New: Added function fplGetTotalThreadCount() that returns the number of thread slots currently managed by the bucket system
 	- New: [Unix] Added struct fplUnixSignalEvent
 	- New: [Unix] Implemented fplSignal* for Unix/BSD
-	- Changed: Internal thread storage is no longer a fixed array of FPL_MAX_THREAD_COUNT, threads are stored in a growable bucket list so the number of live threads is bounded only by OS/process limits (FPL_MAX_THREAD_COUNT is now the per-bucket capacity)
-	- Changed: Added macro FPL_MAX_THREAD_WAIT_COUNT for the per-call limit of fplThreadWaitForAll/Any (the thread wait helpers no longer reuse FPL_MAX_THREAD_COUNT which is now only the storage bucket size)
-	- Changed: Renamed macro FPL_MAX_SIGNAL_COUNT to FPL_MAX_SIGNAL_WAIT_COUNT, since signals are caller-owned and never stored by the library the value only ever bounded a single fplSignalWaitForAll/Any call (FPL_MAX_SIGNAL_COUNT is kept as a deprecated alias)
 	- Changed: [POSIX] `sched_getscheduler` POSIX standard coverage check
-	- Fixed: Two concurrent fplThreadCreate calls could be handed the same thread slot, the free slot is now found and reserved atomically under a lock
-	- Fixed: [Win32] A failed CreateThread leaked its reserved thread slot (it was never reset to Stopped)
 	- Removed: [POSIX] Removed unused pthread_setschedprio loader/typedef/API-table entry (not exported by FreeBSD libthr, never called by FPL)
 	- Fixed: [POSIX] Fixed pthread fpl__POSIXSemaphoreHandle was not used
 	- Fixed: [POSIX] fpl__PThreadLoadApi fails on missing pthread library in FreeBSD
@@ -613,8 +616,6 @@ SOFTWARE.
 	- Fixed: [X11] _NET_WM_ICON pixel packing promoted uint8_t operands to int before shifting — alpha/red values >= 128 overflowed the signed int (UB) and could corrupt the icon; bytes are now cast to unsigned long first
 	- Fixed[#58]: [X11] Window had no WM_CLASS set — GNOME/mutter treated it as an orphan and showed a generic icon and "Unknown" as name; WM_CLASS is now set from the window title via XSetClassHint
 	- Fixed[#181]: [X11] fpl__X11ParseUriPaths does not do any URI decoding, resulting in most-likely unuseable file paths
-	- Fixed[#194]: [X11] Text input produced wrong/garbage UTF-8 — now uses Xutf8LookupString via XIM/XIC (with XLookupString fallback) and supports dead-key/compose input
-	- Fixed: [X11] Non-ASCII text input (e.g. umlauts) produced no character event under the "C" locale, because the UTF-8 from Xutf8LookupString was decoded via the locale dependent fplUTF8StringToWideString — now decoded directly
 	- Changed: [X11] Window size and position are no longer overwritten on creation
 	- Changed: [X11] Default window size changed to 720p (1280x720)
 	- New: [X11] Full support for FPL_NO_PLATFORM_INCLUDES and FPL_OPAQUE_HANDLES - no X11 headers are required anymore
