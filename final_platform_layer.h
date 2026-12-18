@@ -349,6 +349,7 @@ SOFTWARE.
 	- New: [X11] Media and volume keys reach the focused window even while the desktop uses them as global shortcuts, read from XInput2 raw key events
 	- Fixed: [X11/Win32] Undefined behavior (1 << 31) in the key press handling
 	- Fixed: [Win32] The virtual keys 0x01 and 0x03 (Ctrl+Break) were reported as Escape
+	- Fixed: [Win32] NumLock and ScrollLock were reported as fplKey_None
 
 	#### Window
 	- New: Added field initialState to fplWindowSettings, the fplWindowState the window starts in (fplWindowState_Fullscreen is the same as isFullscreen)
@@ -24616,6 +24617,10 @@ fpl_internal fplKey fpl__Win32TranslateVirtualKey(const fpl__Win32Api *wapi, con
 			return fplKey_Decimal;
 		case VK_DIVIDE:
 			return fplKey_Divide;
+		case VK_NUMLOCK:
+			return fplKey_NumLock;
+		case VK_SCROLL:
+			return fplKey_Scroll;
 		case VK_F1:
 			return fplKey_F1;
 		case VK_F2:
