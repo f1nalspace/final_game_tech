@@ -336,6 +336,7 @@ SOFTWARE.
 	- Fixed: [PipeWire, PulseAudio] fplPlayAudio() returned DeviceBusy after fplStopAudio()
 	- Fixed: fplStopAudio() could return before the audio thread had stopped
 	- Fixed: [PulseAudio] fplGetAudioDeviceInfo() hung forever on an unknown device
+	- Fixed: fplGetAudioDeviceInfo() returned true for an unknown device
 	- Fixed: [ALSA] An unrecovered error counted as a full period on 32-bit platforms
 
 	#### Console
@@ -55080,7 +55081,8 @@ fpl_common_api bool fplGetAudioDeviceInfo(const fplAudioDeviceID *deviceId, fplA
 		return 0;
 	}
 	fplAssert(audioState->common.funcTable.getAudioDeviceInfo != fpl_null);
-	bool result = audioState->common.funcTable.getAudioDeviceInfo(context, backend, deviceId, outDeviceInfo);
+	fplAudioResultType infoResult = audioState->common.funcTable.getAudioDeviceInfo(context, backend, deviceId, outDeviceInfo);
+	bool result = (infoResult == fplAudioResultType_Success);
 	return(result);
 }
 #endif // FPL__ENABLE_AUDIO
