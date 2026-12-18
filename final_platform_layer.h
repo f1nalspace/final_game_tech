@@ -334,6 +334,7 @@ SOFTWARE.
 	- Fixed: [ALSA] snd_pcm_uframes_t and snd_pcm_sframes_t were 8 bytes instead of 4 on 32-bit platforms
 	- Fixed: [ALSA, OSS] fplPlayAudio() failed after fplStopAudio()
 	- Fixed: [PipeWire, PulseAudio] fplPlayAudio() returned DeviceBusy after fplStopAudio()
+	- Fixed: fplStopAudio() could return before the audio thread had stopped
 	- Fixed: [ALSA] An unrecovered error counted as a full period on 32-bit platforms
 
 	#### Console
@@ -53481,6 +53482,12 @@ fpl_internal void fpl__SetAudioEvent(fpl__AudioEvent *ev) {
 	fplMutexUnlock(&ev->mutex);
 }
 
+fpl_internal void fpl__ResetAudioEvent(fpl__AudioEvent *ev) {
+	fplMutexLock(&ev->mutex);
+	ev->signaled = 0;
+	fplMutexUnlock(&ev->mutex);
+}
+
 typedef struct fpl__AudioState {
 	fpl__CommonAudioState common;
 
@@ -53626,14 +53633,12 @@ fpl_internal void fpl__AudioWorkerThread(const fplThreadHandle *thread, void *da
 	wapi->ole.CoInitializeEx(fpl_null, 0);
 #endif
 
+	// The device starts in the stopped state, let the other threads know.
+	fpl__StopAudioDevice(audioState);
+	fpl__AudioSetDeviceState(context, fpl__AudioDeviceState_Stopped);
+	fpl__SetAudioEvent(&audioState->stopEvent);
+
 	for (;;) {
-		// Stop the device at the start of the iteration always
-		fpl__StopAudioDevice(audioState);
-
-		// Let the other threads know that the device has been stopped.
-		fpl__AudioSetDeviceState(context, fpl__AudioDeviceState_Stopped);
-		fpl__SetAudioEvent(&audioState->stopEvent);
-
 		// We wait until the audio device gets wake up
 		fpl__WaitForAudioEvent(&audioState->wakeupEvent);
 
@@ -53651,6 +53656,9 @@ fpl_internal void fpl__AudioWorkerThread(const fplThreadHandle *thread, void *da
 		// Start audio device
 		audioState->workResult = fpl__StartAudioDevice(audioState);
 		if (audioState->workResult != fplAudioResultType_Success) {
+			// The device is stopped before the waiting client returns, so it can start again right away
+			fpl__StopAudioDevice(audioState);
+			fpl__AudioSetDeviceState(context, fpl__AudioDeviceState_Stopped);
 			fpl__SetAudioEvent(&audioState->startEvent);
 			continue;
 		}
@@ -53661,6 +53669,11 @@ fpl_internal void fpl__AudioWorkerThread(const fplThreadHandle *thread, void *da
 
 		// Enter audio device main loop
 		fpl__RunAudioDeviceMainLoop(audioState);
+
+		// The main loop has ended, by fplStopAudio() or by itself (e.g. a lost device), so stop the device and let the other threads know.
+		fpl__StopAudioDevice(audioState);
+		fpl__AudioSetDeviceState(context, fpl__AudioDeviceState_Stopped);
+		fpl__SetAudioEvent(&audioState->stopEvent);
 	}
 
 	// Signal to stop any audio threads, in case there are some waiting
@@ -54789,7 +54802,14 @@ fpl_common_api fplAudioResultType fplStopAudio(void) {
 			return fplAudioResultType_DeviceBusy;
 		}
 
-		fpl__AudioSetDeviceState(context, fpl__AudioDeviceState_Stopping);
+		// The worker signals the stop event every time its main loop ends, also when it ends on its own (e.g. a lost device) and nobody waits, so a stale signal is dropped first
+		fpl__ResetAudioEvent(&audioState->stopEvent);
+
+		// The worker may stop the device on its own in the meantime, then there is nothing left to stop
+		if (!fplAtomicIsCompareAndSwapU32((volatile uint32_t *)&context->state, (uint32_t)fpl__AudioDeviceState_Started, (uint32_t)fpl__AudioDeviceState_Stopping)) {
+			fplMutexUnlock(&audioState->lock);
+			return fplAudioResultType_DeviceAlreadyStopped;
+		}
 
 		if (audioState->isAsyncBackend) {
 			// Asynchronous backends (Has their own thread)
