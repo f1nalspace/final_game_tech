@@ -13601,6 +13601,7 @@ fpl_common_api const char *fplGetVersion(void) {
 #define FPL__MODULE_XRANDR "XrandR"
 #define FPL__MODULE_XINERAMA "Xinerama"
 #define FPL__MODULE_XINPUT2 "XInput2"
+#define FPL__MODULE_XSYNC "XSync"
 #define FPL__MODULE_DRM "DRM"
 #define FPL__MODULE_GLX "GLX"
 
@@ -14399,6 +14400,8 @@ typedef FPL__FUNC_WIN32_CreateIconIndirect(fpl__win32_func_CreateIconIndirect);
 typedef FPL__FUNC_WIN32_GetKeyboardLayout(fpl__win32_func_GetKeyboardLayout);
 #define FPL__FUNC_WIN32_SetCapture(name) HWND WINAPI name(HWND hWnd)
 typedef FPL__FUNC_WIN32_SetCapture(fpl__win32_func_SetCapture);
+#define FPL__FUNC_WIN32_PostMessageW(name) BOOL WINAPI name(HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lParam)
+typedef FPL__FUNC_WIN32_PostMessageW(fpl__win32_func_PostMessageW);
 #define FPL__FUNC_WIN32_ReleaseCapture(name) BOOL WINAPI name(VOID)
 typedef FPL__FUNC_WIN32_ReleaseCapture(fpl__win32_func_ReleaseCapture);
 #define FPL__FUNC_WIN32_ScreenToClient(name) BOOL WINAPI name(HWND hWnd, LPPOINT lpPoint)
@@ -14591,6 +14594,7 @@ typedef struct fpl__Win32UserApi {
 	fpl__win32_func_GetKeyboardLayout *GetKeyboardLayout;
 	fpl__win32_func_GetKeyState *GetKeyState;
 	fpl__win32_func_SetCapture *SetCapture;
+	fpl__win32_func_PostMessageW *PostMessageW;
 	fpl__win32_func_ReleaseCapture *ReleaseCapture;
 	fpl__win32_func_ScreenToClient *ScreenToClient;
 	fpl__win32_func_BeginPaint *BeginPaint;
@@ -14739,6 +14743,7 @@ fpl_internal bool fpl__Win32LoadApi(fpl__Win32Api *wapi) {
 		FPL__WIN32_GET_FUNCTION_ADDRESS(FPL__MODULE_WIN32, userLibrary, userLibraryName, &wapi->user, fpl__win32_func_GetKeyboardLayout, GetKeyboardLayout);
 		FPL__WIN32_GET_FUNCTION_ADDRESS(FPL__MODULE_WIN32, userLibrary, userLibraryName, &wapi->user, fpl__win32_func_GetKeyState, GetKeyState);
 		FPL__WIN32_GET_FUNCTION_ADDRESS(FPL__MODULE_WIN32, userLibrary, userLibraryName, &wapi->user, fpl__win32_func_SetCapture, SetCapture);
+		FPL__WIN32_GET_FUNCTION_ADDRESS(FPL__MODULE_WIN32, userLibrary, userLibraryName, &wapi->user, fpl__win32_func_PostMessageW, PostMessageW);
 		FPL__WIN32_GET_FUNCTION_ADDRESS(FPL__MODULE_WIN32, userLibrary, userLibraryName, &wapi->user, fpl__win32_func_ReleaseCapture, ReleaseCapture);
 		FPL__WIN32_GET_FUNCTION_ADDRESS(FPL__MODULE_WIN32, userLibrary, userLibraryName, &wapi->user, fpl__win32_func_ScreenToClient, ScreenToClient);
 		FPL__WIN32_GET_FUNCTION_ADDRESS(FPL__MODULE_WIN32, userLibrary, userLibraryName, &wapi->user, fpl__win32_func_BeginPaint, BeginPaint);
@@ -15044,8 +15049,19 @@ typedef struct fpl__Win32LastWindowInfo {
 	fpl_b32 wasResolutionChanged;
 } fpl__Win32LastWindowInfo;
 
+// The resize of fplWindowBeginResizeDragMulti(): a window without decoration has no sizing frame for the size loop of Windows, so FPL moves the edge with the cursor itself while the left button is held
+typedef struct fpl__Win32ResizeDragState {
+	RECT startWindowRect;
+	POINT startCursor;
+	int32_t startClientWidth;
+	int32_t startClientHeight;
+	fplWindowEdge edge;
+	fpl_b32 isActive;
+} fpl__Win32ResizeDragState;
+
 typedef struct fpl__Win32WindowState {
 	wchar_t windowClass[256];
+	fpl__Win32ResizeDragState resizeDrag;
 	fpl__Win32LastWindowInfo lastFullscreenInfo;
 	void *mainFiber;
 	void *messageFiber;
@@ -16436,6 +16452,94 @@ fpl_internal bool fpl__LoadXInput2Api(fpl__XInput2Api *xinput2Api) {
 }
 #endif // !FPL_NO_X11_XINPUT2
 
+//
+// XSync Api (optional, libXext), the counter of the _NET_WM_SYNC_REQUEST protocol: the window manager shows a new size of the window together with the first frame drawn in it. FPL_NO_X11_XSYNC leaves it out.
+//
+#if !defined(FPL_NO_X11_XSYNC)
+typedef fpl__X11_XID fpl__X11_XSyncCounter;
+
+// The 64 bit value of a counter as two 32 bit halves, like XSyncValue
+typedef struct fpl__X11_XSyncValue {
+	int hi;
+	unsigned int lo;
+} fpl__X11_XSyncValue;
+
+#define FPL__FUNC_XSYNC_XSyncQueryExtension(name) fpl__X11_Status name(fpl__X11_Display *dpy, int *event_base_return, int *error_base_return)
+typedef FPL__FUNC_XSYNC_XSyncQueryExtension(fpl__func_xsync_XSyncQueryExtension);
+#define FPL__FUNC_XSYNC_XSyncInitialize(name) fpl__X11_Status name(fpl__X11_Display *dpy, int *major_version_return, int *minor_version_return)
+typedef FPL__FUNC_XSYNC_XSyncInitialize(fpl__func_xsync_XSyncInitialize);
+#define FPL__FUNC_XSYNC_XSyncCreateCounter(name) fpl__X11_XSyncCounter name(fpl__X11_Display *dpy, fpl__X11_XSyncValue initial_value)
+typedef FPL__FUNC_XSYNC_XSyncCreateCounter(fpl__func_xsync_XSyncCreateCounter);
+#define FPL__FUNC_XSYNC_XSyncSetCounter(name) fpl__X11_Status name(fpl__X11_Display *dpy, fpl__X11_XSyncCounter counter, fpl__X11_XSyncValue value)
+typedef FPL__FUNC_XSYNC_XSyncSetCounter(fpl__func_xsync_XSyncSetCounter);
+#define FPL__FUNC_XSYNC_XSyncDestroyCounter(name) fpl__X11_Status name(fpl__X11_Display *dpy, fpl__X11_XSyncCounter counter)
+typedef FPL__FUNC_XSYNC_XSyncDestroyCounter(fpl__func_xsync_XSyncDestroyCounter);
+
+// Direct extern declarations for non-runtime-linking builds, FPL never includes the XSync header. The library exports C symbols.
+#if defined(FPL_NO_RUNTIME_LINKING)
+#if defined(__cplusplus)
+extern "C" {
+#endif
+extern FPL__FUNC_XSYNC_XSyncQueryExtension(XSyncQueryExtension);
+extern FPL__FUNC_XSYNC_XSyncInitialize(XSyncInitialize);
+extern FPL__FUNC_XSYNC_XSyncCreateCounter(XSyncCreateCounter);
+extern FPL__FUNC_XSYNC_XSyncSetCounter(XSyncSetCounter);
+extern FPL__FUNC_XSYNC_XSyncDestroyCounter(XSyncDestroyCounter);
+#if defined(__cplusplus)
+}
+#endif
+#endif
+
+typedef struct fpl__XSyncApi {
+	void *libHandle;
+	fpl__func_xsync_XSyncQueryExtension *XSyncQueryExtension;
+	fpl__func_xsync_XSyncInitialize *XSyncInitialize;
+	fpl__func_xsync_XSyncCreateCounter *XSyncCreateCounter;
+	fpl__func_xsync_XSyncSetCounter *XSyncSetCounter;
+	fpl__func_xsync_XSyncDestroyCounter *XSyncDestroyCounter;
+	// Set in both linking modes, libHandle stays null without runtime linking
+	fpl_b32 isLoaded;
+} fpl__XSyncApi;
+
+fpl_internal void fpl__UnloadXSyncApi(fpl__XSyncApi *xsyncApi) {
+	fplAssert(xsyncApi != fpl_null);
+	if (xsyncApi->libHandle != fpl_null) {
+		dlclose(xsyncApi->libHandle);
+	}
+	fplClearStruct(xsyncApi);
+}
+
+fpl_internal bool fpl__LoadXSyncApi(fpl__XSyncApi *xsyncApi) {
+	fplAssert(xsyncApi != fpl_null);
+	const char *libFileNames[] = {
+		"libXext.so.6",
+		"libXext.so",
+	};
+	bool result = false;
+	for (uint32_t index = 0; index < fplArrayCount(libFileNames); ++index) {
+		const char *libName = libFileNames[index];
+		fplClearStruct(xsyncApi);
+		do {
+			void *libHandle = fpl_null;
+			FPL__POSIX_LOAD_LIBRARY(FPL__MODULE_XSYNC, libHandle, libName);
+			FPL__POSIX_GET_FUNCTION_ADDRESS(FPL__MODULE_XSYNC, libHandle, libName, xsyncApi, fpl__func_xsync_XSyncQueryExtension, XSyncQueryExtension);
+			FPL__POSIX_GET_FUNCTION_ADDRESS(FPL__MODULE_XSYNC, libHandle, libName, xsyncApi, fpl__func_xsync_XSyncInitialize, XSyncInitialize);
+			FPL__POSIX_GET_FUNCTION_ADDRESS(FPL__MODULE_XSYNC, libHandle, libName, xsyncApi, fpl__func_xsync_XSyncCreateCounter, XSyncCreateCounter);
+			FPL__POSIX_GET_FUNCTION_ADDRESS(FPL__MODULE_XSYNC, libHandle, libName, xsyncApi, fpl__func_xsync_XSyncSetCounter, XSyncSetCounter);
+			FPL__POSIX_GET_FUNCTION_ADDRESS(FPL__MODULE_XSYNC, libHandle, libName, xsyncApi, fpl__func_xsync_XSyncDestroyCounter, XSyncDestroyCounter);
+			xsyncApi->libHandle = libHandle;
+			xsyncApi->isLoaded = true;
+			result = true;
+		} while (0);
+		if (result) {
+			break;
+		}
+		fpl__UnloadXSyncApi(xsyncApi);
+	}
+	return(result);
+}
+#endif // !FPL_NO_X11_XSYNC
+
 // DRM/KMS Api (optional, libdrm), the display modes and refresh rates of the kernel. Only used under XWayland, its RandR modes are made up from the current Wayland mode. FPL_NO_X11_DRM leaves it out.
 #if !defined(FPL_NO_X11_DRM)
 
@@ -16610,6 +16714,11 @@ typedef struct fpl__X11SubplatformState {
 #if !defined(FPL_NO_X11_DRM)
 	fpl__DrmApi drm;
 #endif
+#if !defined(FPL_NO_X11_XSYNC)
+	fpl__XSyncApi xsync;
+	// The display of the main window has the SYNC extension, every window gets a counter for _NET_WM_SYNC_REQUEST then
+	bool isXSyncAvailable;
+#endif
 	// Opened by the first display or cursor query of an application without fplInitFlags_Window, closed with the subplatform
 	fpl__X11DisplayConnection windowlessConnection;
 	// The key codes of the keypad keys that have a number with NumLock, their key follows NumLock at every key event
@@ -16666,6 +16775,9 @@ typedef struct fpl__X11NetWMAtoms {
 	fpl__X11_Atom netFrameExtents;
 	fpl__X11_Atom netWMWindowType;
 	fpl__X11_Atom netWMWindowTypeUtility;
+	fpl__X11_Atom netWMSyncRequest;
+	fpl__X11_Atom netWMSyncRequestCounter;
+	fpl__X11_Atom netWMMoveResize;
 } fpl__X11NetWMAtoms;
 
 // Drag and drop runtime state + atoms
@@ -16784,6 +16896,31 @@ typedef struct fpl__X11RelativeMouseState {
 	bool isActive;
 } fpl__X11RelativeMouseState;
 
+#if !defined(FPL_NO_X11_XSYNC)
+// Where a window is in the _NET_WM_SYNC_REQUEST protocol
+typedef enum fpl__X11SyncRequestPhase {
+	// No request is open
+	fpl__X11SyncRequestPhase_None = 0,
+	// The window manager asked, its ConfigureNotify has not come yet
+	fpl__X11SyncRequestPhase_WaitForConfigure,
+	// The ConfigureNotify went to the application, the counter is set after the next frame
+	fpl__X11SyncRequestPhase_WaitForFrame,
+} fpl__X11SyncRequestPhase;
+
+// The counter of the _NET_WM_SYNC_REQUEST protocol: the window manager waits until it reaches the requested value before it shows the window in the new size
+typedef struct fpl__X11SyncRequestState {
+	fpl__X11_XSyncValue requestedValue;
+	// When the phase began, the counter is set after a timeout when no frame comes
+	fplMilliseconds phaseStartTime;
+	fpl__X11_XSyncCounter counter;
+	fpl__X11SyncRequestPhase phase;
+	// Poll rounds that ended in this phase
+	uint32_t pollRoundCount;
+	// Frames presented while the ConfigureNotify did not come
+	uint32_t frameCountWithoutConfigure;
+} fpl__X11SyncRequestState;
+#endif
+
 // What is left to do for the focus once FPL has mapped the window, at the start (fplWindowSettings.isFocusedOnStart) or in fplSetWindowVisibility()
 typedef enum fpl__X11StartFocusState {
 	// Nothing left to do
@@ -16815,6 +16952,11 @@ typedef struct fpl__X11WindowState {
 	// Media keys come from XInput2 raw key events while the window has the focus, desktops grab them as global shortcuts and the window never sees them otherwise
 	bool isRawMediaKeysSelected;
 #endif
+#if !defined(FPL_NO_X11_XSYNC)
+	fpl__X11SyncRequestState syncRequest;
+#endif
+	// The window manager moves or resizes the window for the held left button, its release was reported already. XWayland still sends it to the window afterwards.
+	bool isDragReleasePending;
 } fpl__X11WindowState;
 
 #define FPL__XDND_VERSION 5
@@ -16950,6 +17092,9 @@ typedef struct {
 	uint64_t keyPressTimes[256];
 	fplButtonState mouseStates[5];
 	fpl__InputGrabState inputGrab;
+	// The limits of fplWindowSetSizeLimitsMulti() for the inner size, a zero is no limit
+	fplWindowSize minimumSize;
+	fplWindowSize maximumSize;
 	fpl_b32 isRunning;
 	// Whether the cursor is over the client area, the enter and leave events are only sent when this changes
 	fpl_b32 isMouseInside;
@@ -17711,6 +17856,21 @@ fpl_internal void fpl__HandleMouseButtonEvent(fpl__PlatformWindowState *windowSt
 	fpl__PushMouseButtonEvent(windowState->handle, reportedX, reportedY, mouseButton, buttonState);
 }
 
+// Releases every mouse button the window still holds as pressed, at the position of the last move. Their releases go somewhere else: to another window or to the window manager.
+fpl_internal void fpl__ReleasePressedMouseButtons(fpl__PlatformWindowState *windowState) {
+	const fpl__InputGrabState *inputGrab = &windowState->inputGrab;
+	int32_t reportedX;
+	int32_t reportedY;
+	fpl__GetReportedMousePosition(windowState, inputGrab->lastMoveX, inputGrab->lastMoveY, &reportedX, &reportedY);
+	for (uint32_t buttonIndex = 0; buttonIndex < fplArrayCount(windowState->mouseStates); ++buttonIndex) {
+		if (windowState->mouseStates[buttonIndex] != fplButtonState_Release) {
+			windowState->mouseStates[buttonIndex] = fplButtonState_Release;
+			fplMouseButtonType mouseButton = (fplMouseButtonType)buttonIndex;
+			fpl__PushMouseButtonEvent(windowState->handle, reportedX, reportedY, mouseButton, fplButtonState_Release);
+		}
+	}
+}
+
 fpl_internal void fpl__HandleMouseMoveEvent(fpl__PlatformWindowState *windowState, const int32_t x, const int32_t y) {
 	fpl__InputGrabState *inputGrab = &windowState->inputGrab;
 	// The relative mode reports the raw device movement instead, the cursor movement is accelerated and ends at the edges
@@ -17801,6 +17961,11 @@ fpl_internal bool fpl__PlatformWindow(SetCursorEnabled)(fplWindowHandle *window,
 fpl_internal bool fpl__PlatformWindow(GetSize)(fplWindowHandle *window, fplWindowSize *outSize);
 fpl_internal bool fpl__PlatformWindow(SetSize)(fplWindowHandle *window, const uint32_t width, const uint32_t height);
 fpl_internal bool fpl__PlatformWindow(SetResizable)(fplWindowHandle *window, const bool value);
+// Hands the limits of the platform window state to the window manager, the common code checks and stores them before
+fpl_internal bool fpl__PlatformWindow(ApplySizeLimits)(fplWindowHandle *window);
+// Hands a move or a resize from the given edge to the window manager, the common code checks the window and releases the pressed mouse buttons afterwards
+fpl_internal bool fpl__PlatformWindow(BeginResizeDrag)(fplWindowHandle *window, const fplWindowEdge edge);
+fpl_internal bool fpl__PlatformWindow(BeginMoveDrag)(fplWindowHandle *window);
 fpl_internal bool fpl__PlatformWindow(SetDecorated)(fplWindowHandle *window, const bool value);
 fpl_internal bool fpl__PlatformWindow(IsFloating)(fplWindowHandle *window);
 fpl_internal bool fpl__PlatformWindow(SetFloating)(fplWindowHandle *window, const bool value);
@@ -19954,9 +20119,24 @@ fpl_common_api bool fplGetWindowSize(fplWindowSize *outSize) {
 	return(result);
 }
 
+// A size kept inside the limits of fplWindowSetSizeLimitsMulti(), a limit of zero is no limit
+fpl_internal uint32_t fpl__LimitWindowSize(const uint32_t size, const uint32_t minimumSize, const uint32_t maximumSize) {
+	uint32_t result = size;
+	if (minimumSize > 0 && result < minimumSize) {
+		result = minimumSize;
+	}
+	if (maximumSize > 0 && result > maximumSize) {
+		result = maximumSize;
+	}
+	return(result);
+}
+
 fpl_common_api bool fplWindowSetSizeMulti(fplWindowHandle *window, const uint32_t width, const uint32_t height) {
 	FPL__CheckWindowHandle(window, false);
-	bool result = fpl__PlatformWindow(SetSize)(window, width, height);
+	const fpl__PlatformWindowState *windowState = window->state;
+	uint32_t limitedWidth = fpl__LimitWindowSize(width, windowState->minimumSize.width, windowState->maximumSize.width);
+	uint32_t limitedHeight = fpl__LimitWindowSize(height, windowState->minimumSize.height, windowState->maximumSize.height);
+	bool result = fpl__PlatformWindow(SetSize)(window, limitedWidth, limitedHeight);
 	return(result);
 }
 
@@ -19989,6 +20169,106 @@ fpl_common_api void fplSetWindowResizeable(const bool value) {
 	FPL__CheckPlatformNoRet();
 	fplWindowHandle *mainWindow = fplWindowGetMain();
 	fplWindowSetResizableMulti(mainWindow, value);
+}
+
+fpl_common_api bool fplWindowSetSizeLimitsMulti(fplWindowHandle *window, const uint32_t minWidth, const uint32_t minHeight, const uint32_t maxWidth, const uint32_t maxHeight) {
+	FPL__CheckWindowHandle(window, false);
+	bool isWidthInverted = maxWidth > 0 && minWidth > maxWidth;
+	bool isHeightInverted = maxHeight > 0 && minHeight > maxHeight;
+	if (isWidthInverted || isHeightInverted) {
+		FPL__ERROR(FPL__MODULE_WINDOW, "The smallest size '%u x %u' is above the largest size '%u x %u'", minWidth, minHeight, maxWidth, maxHeight);
+		return(false);
+	}
+	fpl__PlatformWindowState *windowState = window->state;
+	windowState->minimumSize = fplStructInit(fplWindowSize, minWidth, minHeight);
+	windowState->maximumSize = fplStructInit(fplWindowSize, maxWidth, maxHeight);
+	if (!fpl__PlatformWindow(ApplySizeLimits)(window)) {
+		return(false);
+	}
+	// A window outside the new limits goes into them, a minimized or maximized window and one in fullscreen keep the size the screen gives them
+	fplWindowState windowStateType = fpl__PlatformWindow(GetState)(window);
+	bool isSizeFree = !window->settings->isFullscreen && windowStateType != fplWindowState_Maximize && windowStateType != fplWindowState_Fullscreen && windowStateType != fplWindowState_Iconify;
+	fplWindowSize currentSize = fplZeroInit;
+	if (isSizeFree && fpl__PlatformWindow(GetSize)(window, &currentSize)) {
+		uint32_t limitedWidth = fpl__LimitWindowSize(currentSize.width, minWidth, maxWidth);
+		uint32_t limitedHeight = fpl__LimitWindowSize(currentSize.height, minHeight, maxHeight);
+		if (limitedWidth != currentSize.width || limitedHeight != currentSize.height) {
+			fpl__PlatformWindow(SetSize)(window, limitedWidth, limitedHeight);
+		}
+	}
+	return(true);
+}
+
+fpl_common_api void fplSetWindowSizeLimits(const uint32_t minWidth, const uint32_t minHeight, const uint32_t maxWidth, const uint32_t maxHeight) {
+	FPL__CheckPlatformNoRet();
+	fplWindowHandle *mainWindow = fplWindowGetMain();
+	fplWindowSetSizeLimitsMulti(mainWindow, minWidth, minHeight, maxWidth, maxHeight);
+}
+
+// A move or a resize can only go to the window manager for a window that is shown and does not cover the screen, and while FPL does not hold the mouse itself
+fpl_internal bool fpl__CanBeginWindowDrag(fplWindowHandle *window, const bool isResize) {
+	const fpl__PlatformWindowState *windowState = window->state;
+	const fplWindowSettings *windowSettings = window->settings;
+	if (!windowState->isRunning || windowState->isHidden || windowState->isMinimized || windowSettings->isFullscreen) {
+		return(false);
+	}
+	if (windowState->inputGrab.appliedMouseLock != fpl__MouseLockState_Free) {
+		return(false);
+	}
+	if (isResize) {
+		if (!windowSettings->isResizable) {
+			return(false);
+		}
+		fplWindowState windowStateType = fpl__PlatformWindow(GetState)(window);
+		if (windowStateType == fplWindowState_Maximize) {
+			return(false);
+		}
+	}
+	return(true);
+}
+
+fpl_common_api bool fplWindowBeginResizeDragMulti(fplWindowHandle *window, const fplWindowEdge edge) {
+	FPL__CheckWindowHandle(window, false);
+	if (edge < fplWindowEdge_Left || edge > fplWindowEdge_BottomRight) {
+		FPL__ERROR(FPL__MODULE_WINDOW, "The window edge '%d' is not valid", (int)edge);
+		return(false);
+	}
+	if (!fpl__CanBeginWindowDrag(window, true)) {
+		return(false);
+	}
+	bool result = fpl__PlatformWindow(BeginResizeDrag)(window, edge);
+	if (result) {
+		// The window manager holds the mouse now, the release of the button goes to it
+		fpl__ReleasePressedMouseButtons(window->state);
+	}
+	return(result);
+}
+
+fpl_common_api bool fplWindowBeginResizeDrag(const fplWindowEdge edge) {
+	FPL__CheckPlatform(false);
+	fplWindowHandle *mainWindow = fplWindowGetMain();
+	bool result = fplWindowBeginResizeDragMulti(mainWindow, edge);
+	return(result);
+}
+
+fpl_common_api bool fplWindowBeginMoveDragMulti(fplWindowHandle *window) {
+	FPL__CheckWindowHandle(window, false);
+	if (!fpl__CanBeginWindowDrag(window, false)) {
+		return(false);
+	}
+	bool result = fpl__PlatformWindow(BeginMoveDrag)(window);
+	if (result) {
+		// The window manager holds the mouse now, the release of the button goes to it
+		fpl__ReleasePressedMouseButtons(window->state);
+	}
+	return(result);
+}
+
+fpl_common_api bool fplWindowBeginMoveDrag(void) {
+	FPL__CheckPlatform(false);
+	fplWindowHandle *mainWindow = fplWindowGetMain();
+	bool result = fplWindowBeginMoveDragMulti(mainWindow);
+	return(result);
 }
 
 fpl_common_api bool fplWindowIsDecoratedMulti(fplWindowHandle *window) {
@@ -20408,17 +20688,7 @@ fpl_internal void fpl__ReleaseAllPressedButtons(fpl__PlatformWindowState *window
 			fpl__PushKeyboardButtonEvent(windowState->handle, keyCode, scanCode, mappedKey, fplKeyboardModifierFlags_None, fplButtonState_Release);
 		}
 	}
-	const fpl__InputGrabState *inputGrab = &windowState->inputGrab;
-	int32_t reportedX;
-	int32_t reportedY;
-	fpl__GetReportedMousePosition(windowState, inputGrab->lastMoveX, inputGrab->lastMoveY, &reportedX, &reportedY);
-	for (uint32_t buttonIndex = 0; buttonIndex < fplArrayCount(windowState->mouseStates); ++buttonIndex) {
-		if (windowState->mouseStates[buttonIndex] != fplButtonState_Release) {
-			windowState->mouseStates[buttonIndex] = fplButtonState_Release;
-			fplMouseButtonType mouseButton = (fplMouseButtonType)buttonIndex;
-			fpl__PushMouseButtonEvent(windowState->handle, reportedX, reportedY, mouseButton, fplButtonState_Release);
-		}
-	}
+	fpl__ReleasePressedMouseButtons(windowState);
 }
 
 // The mouse state that follows from the requests, the relative mode wins over the mouse grab
@@ -24165,6 +24435,137 @@ fpl_internal bool fpl__Win32WindowLostFocus(const fpl__Win32Api *wapi, fplWindow
 	return true;
 }
 
+// Whether the left mouse button is down by the messages read so far, the logical button: with swapped buttons it is the right one
+fpl_internal bool fpl__Win32IsLeftButtonDown(const fpl__Win32Api *wapi) {
+	// The high bit of the key state is set while the key is down
+	const int keyDownBit = 0x8000;
+	SHORT keyState = wapi->user.GetKeyState(VK_LBUTTON);
+	bool result = (keyState & keyDownBit) != 0;
+	return(result);
+}
+
+// Moves the edge of the resize with the cursor, inside the size limits of the window
+fpl_internal void fpl__Win32UpdateResizeDrag(const fpl__Win32Api *wapi, fplWindowHandle *window) {
+	const fpl__PlatformWindowState *platformWindow = window->state;
+	const fpl__Win32WindowState *windowState = &platformWindow->win32;
+	const fpl__Win32ResizeDragState *resizeDrag = &windowState->resizeDrag;
+	POINT cursor;
+	if (!wapi->user.GetCursorPos(&cursor)) {
+		return;
+	}
+	const fplWindowEdge edge = resizeDrag->edge;
+	bool isLeft = edge == fplWindowEdge_Left || edge == fplWindowEdge_TopLeft || edge == fplWindowEdge_BottomLeft;
+	bool isRight = edge == fplWindowEdge_Right || edge == fplWindowEdge_TopRight || edge == fplWindowEdge_BottomRight;
+	bool isTop = edge == fplWindowEdge_Top || edge == fplWindowEdge_TopLeft || edge == fplWindowEdge_TopRight;
+	bool isBottom = edge == fplWindowEdge_Bottom || edge == fplWindowEdge_BottomLeft || edge == fplWindowEdge_BottomRight;
+	int32_t deltaX = cursor.x - resizeDrag->startCursor.x;
+	int32_t deltaY = cursor.y - resizeDrag->startCursor.y;
+	int32_t clientWidth = resizeDrag->startClientWidth;
+	int32_t clientHeight = resizeDrag->startClientHeight;
+	if (isRight) {
+		clientWidth += deltaX;
+	} else if (isLeft) {
+		clientWidth -= deltaX;
+	}
+	if (isBottom) {
+		clientHeight += deltaY;
+	} else if (isTop) {
+		clientHeight -= deltaY;
+	}
+	// The client area keeps at least one pixel, like the size loop of Windows does
+	const int32_t smallestClientSize = 1;
+	clientWidth = fplMax(clientWidth, smallestClientSize);
+	clientHeight = fplMax(clientHeight, smallestClientSize);
+	uint32_t limitedWidth = fpl__LimitWindowSize((uint32_t)clientWidth, platformWindow->minimumSize.width, platformWindow->maximumSize.width);
+	uint32_t limitedHeight = fpl__LimitWindowSize((uint32_t)clientHeight, platformWindow->minimumSize.height, platformWindow->maximumSize.height);
+	const RECT *startRect = &resizeDrag->startWindowRect;
+	int32_t borderWidth = (startRect->right - startRect->left) - resizeDrag->startClientWidth;
+	int32_t borderHeight = (startRect->bottom - startRect->top) - resizeDrag->startClientHeight;
+	int32_t windowWidth = (int32_t)limitedWidth + borderWidth;
+	int32_t windowHeight = (int32_t)limitedHeight + borderHeight;
+	// The opposite edge stays where it was
+	int32_t windowLeft = isLeft ? (startRect->right - windowWidth) : startRect->left;
+	int32_t windowTop = isTop ? (startRect->bottom - windowHeight) : startRect->top;
+	wapi->user.SetWindowPos(windowState->windowHandle, fpl_null, windowLeft, windowTop, windowWidth, windowHeight, SWP_NOZORDER | SWP_NOACTIVATE);
+}
+
+// Ends the resize, a cancel puts the window back to where it was at the start. The capture is given back, unless another window has taken it already.
+fpl_internal void fpl__Win32EndResizeDrag(const fpl__Win32Api *wapi, fplWindowHandle *window, const bool isCanceled, const bool isCaptureLost) {
+	fpl__Win32WindowState *windowState = &window->state->win32;
+	fpl__Win32ResizeDragState *resizeDrag = &windowState->resizeDrag;
+	if (!resizeDrag->isActive) {
+		return;
+	}
+	// Cleared first, giving the capture back sends WM_CAPTURECHANGED
+	resizeDrag->isActive = false;
+	if (isCanceled) {
+		const RECT *startRect = &resizeDrag->startWindowRect;
+		int32_t windowWidth = startRect->right - startRect->left;
+		int32_t windowHeight = startRect->bottom - startRect->top;
+		wapi->user.SetWindowPos(windowState->windowHandle, fpl_null, startRect->left, startRect->top, windowWidth, windowHeight, SWP_NOZORDER | SWP_NOACTIVATE);
+	}
+	if (!isCaptureLost) {
+		wapi->user.ReleaseCapture();
+	}
+	fpl__Win32RefreshCursor(wapi, windowState);
+}
+
+// The mouse belongs to the resize while it runs, like the window manager holds it on X11: the window gets no mouse events then, the release of the left button ends it and Escape cancels it
+fpl_internal bool fpl__Win32HandleResizeDragMessage(const fpl__Win32Api *wapi, fplWindowHandle *window, const UINT msg, const WPARAM wParam, const LPARAM lParam) {
+	switch (msg) {
+		case WM_MOUSEMOVE:
+		{
+			fpl__Win32UpdateResizeDrag(wapi, window);
+			return(true);
+		}
+
+		case WM_LBUTTONUP:
+		{
+			fpl__Win32UpdateResizeDrag(wapi, window);
+			fpl__Win32EndResizeDrag(wapi, window, false, false);
+			return(true);
+		}
+
+		case WM_LBUTTONDOWN:
+		case WM_RBUTTONDOWN:
+		case WM_RBUTTONUP:
+		case WM_MBUTTONDOWN:
+		case WM_MBUTTONUP:
+		case WM_XBUTTONDOWN:
+		case WM_XBUTTONUP:
+		case WM_MOUSEWHEEL:
+		case FPL__WIN32_WM_MOUSEHWHEEL:
+			return(true);
+
+		case WM_KEYDOWN:
+		{
+			if (wParam == VK_ESCAPE) {
+				fpl__Win32EndResizeDrag(wapi, window, true, false);
+				return(true);
+			}
+		} break;
+
+		// Another window took the mouse. Setting the capture again for the window that holds it sends the message too (Wine), lParam names the window that gets the capture.
+		case WM_CAPTURECHANGED:
+		{
+			HWND newCaptureWindow = (HWND)lParam;
+			if (newCaptureWindow != window->state->win32.windowHandle) {
+				fpl__Win32EndResizeDrag(wapi, window, false, true);
+			}
+		} break;
+
+		// Windows cancels the modes, a dialog box opens for example
+		case WM_CANCELMODE:
+		{
+			fpl__Win32EndResizeDrag(wapi, window, false, false);
+		} break;
+
+		default:
+			break;
+	}
+	return(false);
+}
+
 LRESULT CALLBACK fpl__Win32MessageProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
 	fpl__PlatformAppState *appState = fpl__global__AppState;
 	fplAssert(appState != fpl_null);
@@ -24181,8 +24582,44 @@ LRESULT CALLBACK fpl__Win32MessageProc(HWND hwnd, UINT msg, WPARAM wParam, LPARA
 	fpl__Win32WindowState *win32Window = &platformWindow->win32;
 	const fplWindowSettings *windowSettings = window->settings;
 
+	if (win32Window->resizeDrag.isActive) {
+		bool isDragMessage = fpl__Win32HandleResizeDragMessage(wapi, window, msg, wParam, lParam);
+		if (isDragMessage) {
+			return 0;
+		}
+	}
+
 	LRESULT result = 0;
 	switch (msg) {
+		case WM_GETMINMAXINFO:
+		{
+			// The size limits of fplWindowSetSizeLimitsMulti() are for the client area, Windows wants them with the frame
+			const fplWindowSize *minimumSize = &platformWindow->minimumSize;
+			const fplWindowSize *maximumSize = &platformWindow->maximumSize;
+			bool hasMinimum = minimumSize->width > 0 || minimumSize->height > 0;
+			bool hasMaximum = maximumSize->width > 0 || maximumSize->height > 0;
+			RECT clientRect;
+			RECT windowRect;
+			if ((hasMinimum || hasMaximum) && wapi->user.GetClientRect(hwnd, &clientRect) && wapi->user.GetWindowRect(hwnd, &windowRect)) {
+				LONG borderWidth = (windowRect.right - windowRect.left) - (clientRect.right - clientRect.left);
+				LONG borderHeight = (windowRect.bottom - windowRect.top) - (clientRect.bottom - clientRect.top);
+				MINMAXINFO *minMaxInfo = (MINMAXINFO *)lParam;
+				if (minimumSize->width > 0) {
+					minMaxInfo->ptMinTrackSize.x = (LONG)minimumSize->width + borderWidth;
+				}
+				if (minimumSize->height > 0) {
+					minMaxInfo->ptMinTrackSize.y = (LONG)minimumSize->height + borderHeight;
+				}
+				if (maximumSize->width > 0) {
+					minMaxInfo->ptMaxTrackSize.x = (LONG)maximumSize->width + borderWidth;
+				}
+				if (maximumSize->height > 0) {
+					minMaxInfo->ptMaxTrackSize.y = (LONG)maximumSize->height + borderHeight;
+				}
+				return 0;
+			}
+		} break;
+
 		case WM_TIMER:
 		{
 			if (win32Window->mainFiber != fpl_null) {
@@ -28516,6 +28953,78 @@ fpl_internal bool fpl__Win32Window_SetResizable(fplWindowHandle *window, const b
 		windowSettings->isResizable = value;
 		result = true;
 	}
+	return(result);
+}
+
+// WM_GETMINMAXINFO reads the size limits from the window state, the next sizing keeps to them
+fpl_internal bool fpl__Win32Window_ApplySizeLimits(fplWindowHandle *window) {
+	FPL__UNUSED(window);
+	return(true);
+}
+
+// The cursor of the size loop of Windows for an edge
+fpl_internal HCURSOR fpl__Win32LoadResizeCursor(const fplWindowEdge edge) {
+	switch (edge) {
+		case fplWindowEdge_Left:
+		case fplWindowEdge_Right:
+			return(fpl__win32_LoadCursor(fpl_null, IDC_SIZEWE));
+		case fplWindowEdge_Top:
+		case fplWindowEdge_Bottom:
+			return(fpl__win32_LoadCursor(fpl_null, IDC_SIZENS));
+		case fplWindowEdge_TopRight:
+		case fplWindowEdge_BottomLeft:
+			return(fpl__win32_LoadCursor(fpl_null, IDC_SIZENESW));
+		case fplWindowEdge_TopLeft:
+		case fplWindowEdge_BottomRight:
+		default:
+			return(fpl__win32_LoadCursor(fpl_null, IDC_SIZENWSE));
+	}
+}
+
+// FPL resizes the window itself until the left button is released, see fpl__Win32HandleResizeDragMessage(). The window holds the capture since the press and keeps it.
+fpl_internal bool fpl__Win32Window_BeginResizeDrag(fplWindowHandle *window, const fplWindowEdge edge) {
+	fpl__PlatformAppState *appState = fpl__global__AppState;
+	const fpl__Win32Api *wapi = &appState->win32.winApi;
+	fpl__Win32WindowState *windowState = &window->state->win32;
+	fpl__Win32ResizeDragState *resizeDrag = &windowState->resizeDrag;
+	if (!fpl__Win32IsLeftButtonDown(wapi)) {
+		return(false);
+	}
+	RECT windowRect;
+	RECT clientRect;
+	POINT cursor;
+	if (!wapi->user.GetWindowRect(windowState->windowHandle, &windowRect) || !wapi->user.GetClientRect(windowState->windowHandle, &clientRect) || !wapi->user.GetCursorPos(&cursor)) {
+		return(false);
+	}
+	resizeDrag->startWindowRect = windowRect;
+	resizeDrag->startCursor = cursor;
+	resizeDrag->startClientWidth = clientRect.right - clientRect.left;
+	resizeDrag->startClientHeight = clientRect.bottom - clientRect.top;
+	resizeDrag->edge = edge;
+	resizeDrag->isActive = true;
+	wapi->user.SetCapture(windowState->windowHandle);
+	// Without WM_SETCURSOR while the window holds the capture the cursor stays like this
+	HCURSOR resizeCursor = fpl__Win32LoadResizeCursor(edge);
+	wapi->user.SetCursor(resizeCursor);
+	return(true);
+}
+
+// Windows moves the window in its move loop for the title bar, it starts when the posted message is dispatched with the next poll of the events
+fpl_internal bool fpl__Win32Window_BeginMoveDrag(fplWindowHandle *window) {
+	fpl__PlatformAppState *appState = fpl__global__AppState;
+	const fpl__Win32Api *wapi = &appState->win32.winApi;
+	const fpl__Win32WindowState *windowState = &window->state->win32;
+	if (!fpl__Win32IsLeftButtonDown(wapi)) {
+		return(false);
+	}
+	POINT cursor;
+	if (!wapi->user.GetCursorPos(&cursor)) {
+		return(false);
+	}
+	// The window holds the capture since the press, the move loop takes it
+	wapi->user.ReleaseCapture();
+	LPARAM cursorPosition = MAKELPARAM(cursor.x, cursor.y);
+	bool result = wapi->user.PostMessageW(windowState->windowHandle, WM_NCLBUTTONDOWN, HTCAPTION, cursorPosition) != 0;
 	return(result);
 }
 
@@ -37202,6 +37711,10 @@ fpl_internal void fpl__X11ReleaseSubplatform(fpl__X11SubplatformState *subplatfo
 		subplatform->api.XCloseDisplay(subplatform->windowlessConnection.display);
 		fplClearStruct(&subplatform->windowlessConnection);
 	}
+#if !defined(FPL_NO_X11_XSYNC)
+	fpl__UnloadXSyncApi(&subplatform->xsync);
+	subplatform->isXSyncAvailable = false;
+#endif
 #if !defined(FPL_NO_X11_DRM)
 	fpl__UnloadDrmApi(&subplatform->drm);
 #endif
@@ -37236,6 +37749,12 @@ fpl_internal bool fpl__X11InitSubplatform(fpl__X11SubplatformState *subplatform)
 	// Only the display modes under XWayland need it, without it they are the made-up RandR modes
 	if (!fpl__LoadDrmApi(&subplatform->drm)) {
 		FPL_LOG_INFO(FPL__MODULE_DRM, "libdrm not available, the display modes under XWayland come from RandR");
+	}
+#endif
+#if !defined(FPL_NO_X11_XSYNC)
+	// Only the _NET_WM_SYNC_REQUEST protocol needs it, without it the window manager shows a new size before the window has drawn it
+	if (!fpl__LoadXSyncApi(&subplatform->xsync)) {
+		FPL_LOG_INFO(FPL__MODULE_XSYNC, "libXext not available, windows take no part in _NET_WM_SYNC_REQUEST");
 	}
 #endif
 	return true;
@@ -37316,12 +37835,25 @@ fpl_internal void fpl__X11CloseDisplay(const fpl__X11Api *x11Api, fpl__X11Window
 	}
 }
 
+#if !defined(FPL_NO_X11_XSYNC)
+fpl_internal void fpl__X11DestroySyncCounter(const fpl__X11SubplatformState *subplatform, fpl__X11WindowState *windowState) {
+	fpl__X11SyncRequestState *syncRequest = &windowState->syncRequest;
+	if (syncRequest->counter != FPL__X11_None) {
+		subplatform->xsync.XSyncDestroyCounter(windowState->display, syncRequest->counter);
+	}
+	fplClearStruct(syncRequest);
+}
+#endif
+
 fpl_internal void fpl__X11ReleaseWindow(const fpl__X11SubplatformState *subplatform, fpl__X11WindowState *windowState) {
 	fplAssert((subplatform != fpl_null) && (windowState != fpl_null));
 	const fpl__X11Api *x11Api = &subplatform->api;
 	fpl__X11ReleaseClipboard(&windowState->clipboard);
 	fpl__X11ReleaseInputMethod(x11Api, windowState);
 	fpl__X11ReleaseCursor(x11Api, windowState);
+#if !defined(FPL_NO_X11_XSYNC)
+	fpl__X11DestroySyncCounter(subplatform, windowState);
+#endif
 	fpl__X11DestroyWindow(x11Api, windowState);
 	fpl__X11ReleaseColormap(x11Api, windowState);
 	fpl__X11CloseDisplay(x11Api, windowState);
@@ -37335,6 +37867,9 @@ fpl_internal void fpl__X11ReleaseAdditionalWindow(const fpl__X11SubplatformState
 	fplAssert(windowState->im.xim == 0);
 	fpl__X11ReleaseInputMethod(x11Api, windowState);
 	fpl__X11ReleaseCursor(x11Api, windowState);
+#if !defined(FPL_NO_X11_XSYNC)
+	fpl__X11DestroySyncCounter(subplatform, windowState);
+#endif
 	fpl__X11DestroyWindow(x11Api, windowState);
 	fpl__X11ReleaseColormap(x11Api, windowState);
 	fplClearStruct(windowState);
@@ -37831,6 +38366,9 @@ fpl_internal void fpl__X11InternNetWMAtoms(const fpl__X11Api *x11Api, fpl__X11Wi
 	windowState->netWM.netFrameExtents = x11Api->XInternAtom(windowState->display, "_NET_FRAME_EXTENTS", FPL__X11_False);
 	windowState->netWM.netWMWindowType = x11Api->XInternAtom(windowState->display, "_NET_WM_WINDOW_TYPE", FPL__X11_False);
 	windowState->netWM.netWMWindowTypeUtility = x11Api->XInternAtom(windowState->display, "_NET_WM_WINDOW_TYPE_UTILITY", FPL__X11_False);
+	windowState->netWM.netWMSyncRequest = x11Api->XInternAtom(windowState->display, "_NET_WM_SYNC_REQUEST", FPL__X11_False);
+	windowState->netWM.netWMSyncRequestCounter = x11Api->XInternAtom(windowState->display, "_NET_WM_SYNC_REQUEST_COUNTER", FPL__X11_False);
+	windowState->netWM.netWMMoveResize = x11Api->XInternAtom(windowState->display, "_NET_WM_MOVERESIZE", FPL__X11_False);
 }
 
 fpl_internal void fpl__X11InternXdndAtoms(const fpl__X11Api *x11Api, fpl__X11WindowState *windowState) {
@@ -37978,14 +38516,60 @@ fpl_internal void fpl__X11GetWindowName(const fplWindowSettings *windowSettings,
 	}
 }
 
+#if !defined(FPL_NO_X11_XSYNC)
+// Whether the display has the SYNC extension, Xlib wants it initialized once before the first counter
+fpl_internal bool fpl__X11InitXSync(const fpl__XSyncApi *xsyncApi, fpl__X11_Display *display) {
+	if (!xsyncApi->isLoaded) {
+		return(false);
+	}
+	int eventBase = 0;
+	int errorBase = 0;
+	if (!xsyncApi->XSyncQueryExtension(display, &eventBase, &errorBase)) {
+		FPL_LOG_INFO(FPL__MODULE_XSYNC, "The display '%p' has no SYNC extension, windows take no part in _NET_WM_SYNC_REQUEST", (void *)display);
+		return(false);
+	}
+	int majorVersion = 0;
+	int minorVersion = 0;
+	if (!xsyncApi->XSyncInitialize(display, &majorVersion, &minorVersion)) {
+		FPL_LOG_INFO(FPL__MODULE_XSYNC, "Failed initializing the SYNC extension of display '%p', windows take no part in _NET_WM_SYNC_REQUEST", (void *)display);
+		return(false);
+	}
+	FPL_LOG_DEBUG(FPL__MODULE_XSYNC, "Using SYNC extension %d.%d of display '%p'", majorVersion, minorVersion, (void *)display);
+	return(true);
+}
+
+// The counter starts at zero, the window manager reads it from _NET_WM_SYNC_REQUEST_COUNTER when it maps the window
+fpl_internal void fpl__X11CreateSyncCounter(const fpl__XSyncApi *xsyncApi, fpl__X11WindowState *windowState) {
+	fpl__X11_XSyncValue startValue = fplZeroInit;
+	windowState->syncRequest.counter = xsyncApi->XSyncCreateCounter(windowState->display, startValue);
+	windowState->syncRequest.phase = fpl__X11SyncRequestPhase_None;
+	if (windowState->syncRequest.counter == FPL__X11_None) {
+		FPL_LOG_WARN(FPL__MODULE_XSYNC, "Failed creating the sync counter for window '%d'", (int)windowState->core.window);
+	}
+}
+#endif // !FPL_NO_X11_XSYNC
+
+// WM_DELETE_WINDOW, _NET_WM_PING and _NET_WM_SYNC_REQUEST
+#define FPL__X11_MAX_WM_PROTOCOL_COUNT 3
+
 fpl_internal void fpl__X11SetupWindowManagerHints(fplWindowHandle *window, const fpl__X11Api *x11Api, const fplSettings *initSettings, fplWindowSettings *currentWindowSettings, fpl__X11WindowState *windowState) {
 	// Register window manager protocols
 	{
-		fpl__X11_Atom protocols[] = {
-				windowState->wm.wmDeleteWindow,
-				windowState->netWM.netWMPing
-		};
-		x11Api->XSetWMProtocols(windowState->display, windowState->core.window, protocols, fplArrayCount(protocols));
+		fpl__X11_Atom protocols[FPL__X11_MAX_WM_PROTOCOL_COUNT];
+		int protocolCount = 0;
+		protocols[protocolCount++] = windowState->wm.wmDeleteWindow;
+		protocols[protocolCount++] = windowState->netWM.netWMPing;
+#if !defined(FPL_NO_X11_XSYNC)
+		// A window with the counter asks the window manager to wait for its frames when it resizes the window
+		const fpl__X11_XSyncCounter syncCounter = windowState->syncRequest.counter;
+		if (syncCounter != FPL__X11_None) {
+			protocols[protocolCount++] = windowState->netWM.netWMSyncRequest;
+			const int counterCount = 1;
+			x11Api->XChangeProperty(windowState->display, windowState->core.window, windowState->netWM.netWMSyncRequestCounter, FPL__X11_XA_CARDINAL, FPL__X11_PROPERTY_FORMAT_32, FPL__X11_PropModeReplace, (const unsigned char *)&syncCounter, counterCount);
+		}
+#endif
+		fplAssert(protocolCount <= FPL__X11_MAX_WM_PROTOCOL_COUNT);
+		x11Api->XSetWMProtocols(windowState->display, windowState->core.window, protocols, protocolCount);
 	}
 
 	// Declare our process id
@@ -38272,6 +38856,16 @@ fpl_internal bool fpl__X11InitWindow(fplWindowHandle *window, const fplSettings 
 	// Cursor defaults
 	windowState->cursor.invisibleCursor = 0;
 	windowState->cursor.cursorEnabled = true;
+
+#if !defined(FPL_NO_X11_XSYNC)
+	// The counter must exist before the window manager maps the window and reads WM_PROTOCOLS
+	if (window->isMain) {
+		subplatform->isXSyncAvailable = fpl__X11InitXSync(&subplatform->xsync, windowState->display);
+	}
+	if (subplatform->isXSyncAvailable) {
+		fpl__X11CreateSyncCounter(&subplatform->xsync, windowState);
+	}
+#endif
 
 	fpl__X11SetupWindowManagerHints(window, x11Api, initSettings, currentWindowSettings, windowState);
 	if (window->isMain) {
@@ -39369,9 +39963,9 @@ fpl_internal fpl__X11_Window fpl__X11GetWindowPropertyWindow(const fpl__X11Api *
 	return(result);
 }
 
-// Whether a window manager runs that takes activation requests: _NET_SUPPORTING_WM_CHECK of the root window names a window whose own _NET_SUPPORTING_WM_CHECK names itself (EWMH),
-// and _NET_SUPPORTED lists _NET_ACTIVE_WINDOW. A window manager that is gone may have left the property behind, so the window it names is read under the error guard.
-fpl_internal bool fpl__X11IsWindowActivationSupported(const fpl__X11Api *x11Api, const fpl__X11WindowState *windowState) {
+// Whether a window manager runs that supports the given EWMH atom: _NET_SUPPORTING_WM_CHECK of the root window names a window whose own _NET_SUPPORTING_WM_CHECK names itself (EWMH),
+// and _NET_SUPPORTED lists the atom. A window manager that is gone may have left the property behind, so the window it names is read under the error guard.
+fpl_internal bool fpl__X11IsNetWMSupported(const fpl__X11Api *x11Api, const fpl__X11WindowState *windowState, const fpl__X11_Atom supportedAtom) {
 	fpl__X11_Display *display = windowState->display;
 	const fpl__X11NetWMAtoms *netWM = &windowState->netWM;
 	fpl__X11_Window checkWindow = fpl__X11GetWindowPropertyWindow(x11Api, display, windowState->core.root, netWM->netSupportingWMCheck);
@@ -39388,7 +39982,7 @@ fpl_internal bool fpl__X11IsWindowActivationSupported(const fpl__X11Api *x11Api,
 	unsigned long supportedCount = fpl__X11GetWindowProperty(x11Api, display, windowState->core.root, netWM->netSupported, FPL__X11_XA_ATOM, (unsigned char **)&supportedAtoms);
 	bool result = false;
 	for (unsigned long atomIndex = 0; atomIndex < supportedCount; ++atomIndex) {
-		if (supportedAtoms[atomIndex] == netWM->netActiveWindow) {
+		if (supportedAtoms[atomIndex] == supportedAtom) {
 			result = true;
 			break;
 		}
@@ -39396,6 +39990,12 @@ fpl_internal bool fpl__X11IsWindowActivationSupported(const fpl__X11Api *x11Api,
 	if (supportedAtoms != fpl_null) {
 		x11Api->XFree(supportedAtoms);
 	}
+	return(result);
+}
+
+// Whether a window manager runs that takes activation requests (_NET_ACTIVE_WINDOW)
+fpl_internal bool fpl__X11IsWindowActivationSupported(const fpl__X11Api *x11Api, const fpl__X11WindowState *windowState) {
+	bool result = fpl__X11IsNetWMSupported(x11Api, windowState, windowState->netWM.netActiveWindow);
 	return(result);
 }
 
@@ -39498,6 +40098,103 @@ fpl_internal bool fpl__X11GetClientRootPosition(const fpl__X11Api *x11Api, const
 	return(true);
 }
 
+#if !defined(FPL_NO_X11_XSYNC)
+// A window FPL draws into gets the counter at the latest after this time without a frame, window managers give up on a window that does not answer within a second (KWin turns the protocol off for it then)
+#define FPL__X11_SYNC_REQUEST_FRAME_TIMEOUT_MS 100
+// Frames presented without a ConfigureNotify after the request, the last one sets the counter anyway: the size did not change
+#define FPL__X11_SYNC_REQUEST_MAX_FRAMES_WITHOUT_CONFIGURE 2
+// Poll rounds that end after the ConfigureNotify until a window FPL does not draw into gets the counter: one round has drawn the new size
+#define FPL__X11_SYNC_REQUEST_MAX_POLL_ROUNDS 2
+
+fpl_internal void fpl__X11StartSyncRequestPhase(fpl__X11SyncRequestState *syncRequest, const fpl__X11SyncRequestPhase phase) {
+	syncRequest->phase = phase;
+	syncRequest->phaseStartTime = fplMillisecondsQuery();
+	syncRequest->pollRoundCount = 0;
+	syncRequest->frameCountWithoutConfigure = 0;
+}
+
+// The window manager asks for the counter: data.l[2] and data.l[3] are the low and the high half of the value it waits for
+fpl_internal void fpl__X11HandleSyncRequest(fpl__X11WindowState *windowState, const fpl__X11_XClientMessageEvent *message) {
+	fpl__X11SyncRequestState *syncRequest = &windowState->syncRequest;
+	if (syncRequest->counter == FPL__X11_None) {
+		return;
+	}
+	syncRequest->requestedValue.lo = (unsigned int)message->data.l[2];
+	syncRequest->requestedValue.hi = (int)message->data.l[3];
+	fpl__X11StartSyncRequestPhase(syncRequest, fpl__X11SyncRequestPhase_WaitForConfigure);
+}
+
+// The ConfigureNotify of the request went to the application as fplWindowEventType_Resized, the next frame has the new size
+fpl_internal void fpl__X11HandleSyncConfigure(fpl__X11WindowState *windowState) {
+	fpl__X11SyncRequestState *syncRequest = &windowState->syncRequest;
+	if (syncRequest->phase == fpl__X11SyncRequestPhase_WaitForConfigure) {
+		fpl__X11StartSyncRequestPhase(syncRequest, fpl__X11SyncRequestPhase_WaitForFrame);
+	}
+}
+
+// Sets the counter to the requested value, the window manager shows the window in the new size now
+fpl_internal void fpl__X11AnswerSyncRequest(const fpl__X11SubplatformState *subplatform, fpl__X11WindowState *windowState) {
+	fpl__X11SyncRequestState *syncRequest = &windowState->syncRequest;
+	subplatform->xsync.XSyncSetCounter(windowState->display, syncRequest->counter, syncRequest->requestedValue);
+	subplatform->api.XFlush(windowState->display);
+	syncRequest->phase = fpl__X11SyncRequestPhase_None;
+}
+
+// Whether FPL presents the frames of the window, fplVideoFlip() sets the counter then. With Vulkan, without video or without video in the window the application draws by itself.
+fpl_internal bool fpl__X11IsWindowPresentedByVideo(const fpl__PlatformAppState *appState, const fplWindowHandle *window) {
+#if defined(FPL__ENABLE_VIDEO)
+	fplVideoBackendType backendType = appState->currentSettings.video.backend;
+	bool isPresentingBackend = backendType == fplVideoBackendType_OpenGL || backendType == fplVideoBackendType_Software;
+	bool result = isPresentingBackend && (window->isMain || window->hasVideo);
+	return(result);
+#else
+	FPL__UNUSED(appState);
+	FPL__UNUSED(window);
+	return(false);
+#endif
+}
+
+// Called after FPL presented a frame of the window
+fpl_internal void fpl__X11HandlePresentedFrame(fplWindowHandle *window) {
+	const fpl__PlatformAppState *appState = fpl__global__AppState;
+	const fpl__X11SubplatformState *subplatform = &appState->x11;
+	fpl__X11WindowState *windowState = &window->state->x11;
+	fpl__X11SyncRequestState *syncRequest = &windowState->syncRequest;
+	if (syncRequest->phase == fpl__X11SyncRequestPhase_WaitForFrame) {
+		fpl__X11AnswerSyncRequest(subplatform, windowState);
+	} else if (syncRequest->phase == fpl__X11SyncRequestPhase_WaitForConfigure) {
+		++syncRequest->frameCountWithoutConfigure;
+		if (syncRequest->frameCountWithoutConfigure >= FPL__X11_SYNC_REQUEST_MAX_FRAMES_WITHOUT_CONFIGURE) {
+			fpl__X11AnswerSyncRequest(subplatform, windowState);
+		}
+	}
+}
+
+// Called when a poll has emptied the event queue: a window without a frame from FPL gets the counter after one whole round of the application, one that FPL draws into after a timeout
+fpl_internal void fpl__X11HandlePollRoundEnd(fpl__PlatformAppState *appState) {
+	const fpl__X11SubplatformState *subplatform = &appState->x11;
+	for (fplWindowHandle *window = appState->firstWindow; window != fpl_null; window = window->nextWindow) {
+		fpl__X11WindowState *windowState = &window->state->x11;
+		fpl__X11SyncRequestState *syncRequest = &windowState->syncRequest;
+		if (syncRequest->phase == fpl__X11SyncRequestPhase_None) {
+			continue;
+		}
+		++syncRequest->pollRoundCount;
+		bool isPresentedByVideo = fpl__X11IsWindowPresentedByVideo(appState, window);
+		bool isAnswerDue;
+		if (isPresentedByVideo) {
+			fplMilliseconds elapsedTime = fplMillisecondsQuery() - syncRequest->phaseStartTime;
+			isAnswerDue = elapsedTime >= FPL__X11_SYNC_REQUEST_FRAME_TIMEOUT_MS;
+		} else {
+			isAnswerDue = syncRequest->pollRoundCount >= FPL__X11_SYNC_REQUEST_MAX_POLL_ROUNDS;
+		}
+		if (isAnswerDue) {
+			fpl__X11AnswerSyncRequest(subplatform, windowState);
+		}
+	}
+}
+#endif // !FPL_NO_X11_XSYNC
+
 fpl_internal void fpl__X11HandleEvent(const fpl__X11SubplatformState *subplatform, fpl__PlatformAppState *appState, fplWindowHandle *window, fpl__X11_XEvent *ev) {
 	fplAssert((subplatform != fpl_null) && (appState != fpl_null) && (window != fpl_null) && (ev != fpl_null));
 	fpl__PlatformWindowState *winState = window->state;
@@ -39571,6 +40268,10 @@ fpl_internal void fpl__X11HandleEvent(const fpl__X11SubplatformState *subplatfor
 				lastX11WinInfo->position.left = windowLeft;
 				lastX11WinInfo->position.top = windowTop;
 			}
+
+#if !defined(FPL_NO_X11_XSYNC)
+			fpl__X11HandleSyncConfigure(x11WinState);
+#endif
 		} break;
 
 		case FPL__X11_ClientMessage:
@@ -39591,6 +40292,11 @@ fpl_internal void fpl__X11HandleEvent(const fpl__X11SubplatformState *subplatfor
 						reply.xclient.window = x11WinState->core.root;
 						x11Api->XSendEvent(x11WinState->display, x11WinState->core.root, FPL__X11_False, FPL__X11_SubstructureNotifyMask | FPL__X11_SubstructureRedirectMask, &reply);
 						x11Api->XFlush(x11WinState->display);
+#if !defined(FPL_NO_X11_XSYNC)
+					} else if (protocol == x11WinState->netWM.netWMSyncRequest) {
+						// The window manager resizes the window and waits for the counter, see fpl__X11HandlePresentedFrame()
+						fpl__X11HandleSyncRequest(x11WinState, &ev->xclient);
+#endif
 					}
 				}
 			} else if (ev->xclient.message_type == x11WinState->xdnd.xdndEnter) {
@@ -39851,6 +40557,14 @@ fpl_internal void fpl__X11HandleEvent(const fpl__X11SubplatformState *subplatfor
 		case FPL__X11_EnterNotify:
 		case FPL__X11_LeaveNotify:
 		{
+			// The release of the left button after a move or resize of the window manager was reported when it started, a new press means the window manager kept it
+			bool isLeftButton = (ev->type == FPL__X11_ButtonPress || ev->type == FPL__X11_ButtonRelease) && ev->xbutton.button == FPL__X11_Button1;
+			if (isLeftButton && x11WinState->isDragReleasePending) {
+				x11WinState->isDragReleasePending = false;
+				if (ev->type == FPL__X11_ButtonRelease) {
+					break;
+				}
+			}
 			if (ev->type == FPL__X11_EnterNotify) {
 				// The cursor comes back somewhere else, its first move must not count the way outside as movement
 				winState->inputGrab.hasLastMove = false;
@@ -40116,6 +40830,9 @@ fpl_platform_api bool fplPollEvent(fplEvent *ev) {
 
 	// Both queues are truly empty
 	fpl__RetryInputGrab(appState);
+#if !defined(FPL_NO_X11_XSYNC)
+	fpl__X11HandlePollRoundEnd(appState);
+#endif
 	return(false);
 }
 
@@ -40142,6 +40859,9 @@ fpl_platform_api void fplPollEvents(void) {
 	fpl__ClearInternalEvents();
 	fpl__ForgetPendingWindowEvents(appState);
 	fpl__RetryInputGrab(appState);
+#if !defined(FPL_NO_X11_XSYNC)
+	fpl__X11HandlePollRoundEnd(appState);
+#endif
 }
 
 fpl_platform_api bool fplWindowUpdate(void) {
@@ -40689,35 +41409,160 @@ fpl_internal bool fpl__X11Window_SetSize(fplWindowHandle *window, const uint32_t
 	return(true);
 }
 
+// The largest width and height of a window, the X11 protocol carries them as 16 bit values
+#define FPL__X11_MAX_WINDOW_SIZE 32767
+
+// Writes the smallest and the largest size of the size hints (WM_NORMAL_HINTS) from the resizable state and the size limits, the other hints like the program position stay
+fpl_internal bool fpl__X11UpdateSizeHints(const fpl__X11Api *x11Api, const fplWindowHandle *window) {
+	const fpl__PlatformWindowState *platformWindow = window->state;
+	const fpl__X11WindowState *windowState = &platformWindow->x11;
+	fpl__X11_XSizeHints *hints = x11Api->XAllocSizeHints();
+	if (hints == fpl_null) {
+		return(false);
+	}
+	long suppliedFlags = 0;
+	if (!x11Api->XGetWMNormalHints(windowState->display, windowState->core.window, hints, &suppliedFlags)) {
+		hints->flags = 0;
+	}
+	hints->flags &= ~(FPL__X11_PMinSize | FPL__X11_PMaxSize);
+	if (!window->settings->isResizable) {
+		// A window that is not resizable keeps its current size
+		fpl__X11_XWindowAttributes attribs = fplZeroInit;
+		x11Api->XGetWindowAttributes(windowState->display, windowState->core.window, &attribs);
+		hints->flags |= FPL__X11_PMinSize | FPL__X11_PMaxSize;
+		hints->min_width = attribs.width;
+		hints->min_height = attribs.height;
+		hints->max_width = attribs.width;
+		hints->max_height = attribs.height;
+	} else {
+		const fplWindowSize *minimumSize = &platformWindow->minimumSize;
+		const fplWindowSize *maximumSize = &platformWindow->maximumSize;
+		if (minimumSize->width > 0 || minimumSize->height > 0) {
+			hints->flags |= FPL__X11_PMinSize;
+			hints->min_width = (int)minimumSize->width;
+			hints->min_height = (int)minimumSize->height;
+		}
+		if (maximumSize->width > 0 || maximumSize->height > 0) {
+			hints->flags |= FPL__X11_PMaxSize;
+			hints->max_width = (maximumSize->width > 0) ? (int)maximumSize->width : FPL__X11_MAX_WINDOW_SIZE;
+			hints->max_height = (maximumSize->height > 0) ? (int)maximumSize->height : FPL__X11_MAX_WINDOW_SIZE;
+		}
+	}
+	x11Api->XSetWMNormalHints(windowState->display, windowState->core.window, hints);
+	x11Api->XFree(hints);
+	x11Api->XFlush(windowState->display);
+	return(true);
+}
+
 fpl_internal bool fpl__X11Window_SetResizable(fplWindowHandle *window, const bool value) {
 	fpl__PlatformAppState *appState = fpl__global__AppState;
 	fplWindowSettings *windowSettings = window->settings;
 	const fpl__X11SubplatformState *subplatform = &appState->x11;
 	const fpl__X11Api *x11Api = &subplatform->api;
-	const fpl__X11WindowState *windowState = &window->state->x11;
 	if (windowSettings->isFullscreen) {
 		return(false);
 	}
-	fpl__X11_XSizeHints *hints = x11Api->XAllocSizeHints();
-	if (hints == fpl_null) {
+	fpl_b32 wasResizable = windowSettings->isResizable;
+	windowSettings->isResizable = value;
+	if (!fpl__X11UpdateSizeHints(x11Api, window)) {
+		windowSettings->isResizable = wasResizable;
 		return(false);
 	}
-	if (value) {
-		hints->flags = 0;
-	} else {
-		fpl__X11_XWindowAttributes attribs = fplZeroInit;
-		x11Api->XGetWindowAttributes(windowState->display, windowState->core.window, &attribs);
-		hints->flags = FPL__X11_PMinSize | FPL__X11_PMaxSize;
-		hints->min_width = attribs.width;
-		hints->min_height = attribs.height;
-		hints->max_width = attribs.width;
-		hints->max_height = attribs.height;
-	}
-	x11Api->XSetWMNormalHints(windowState->display, windowState->core.window, hints);
-	x11Api->XFree(hints);
-	x11Api->XFlush(windowState->display);
-	windowSettings->isResizable = value;
 	return(true);
+}
+
+fpl_internal bool fpl__X11Window_ApplySizeLimits(fplWindowHandle *window) {
+	const fpl__PlatformAppState *appState = fpl__global__AppState;
+	const fpl__X11Api *x11Api = &appState->x11.api;
+	bool result = fpl__X11UpdateSizeHints(x11Api, window);
+	return(result);
+}
+
+// The directions of _NET_WM_MOVERESIZE (EWMH)
+#define FPL__NET_WM_MOVERESIZE_SIZE_TOPLEFT 0L
+#define FPL__NET_WM_MOVERESIZE_SIZE_TOP 1L
+#define FPL__NET_WM_MOVERESIZE_SIZE_TOPRIGHT 2L
+#define FPL__NET_WM_MOVERESIZE_SIZE_RIGHT 3L
+#define FPL__NET_WM_MOVERESIZE_SIZE_BOTTOMRIGHT 4L
+#define FPL__NET_WM_MOVERESIZE_SIZE_BOTTOM 5L
+#define FPL__NET_WM_MOVERESIZE_SIZE_BOTTOMLEFT 6L
+#define FPL__NET_WM_MOVERESIZE_SIZE_LEFT 7L
+#define FPL__NET_WM_MOVERESIZE_MOVE 8L
+// EWMH source indication of a _NET_WM_MOVERESIZE request that comes from a normal application
+#define FPL__NET_WM_MOVERESIZE_SOURCE_APPLICATION 1L
+
+fpl_internal long fpl__X11GetMoveResizeDirection(const fplWindowEdge edge) {
+	switch (edge) {
+		case fplWindowEdge_Left:
+			return(FPL__NET_WM_MOVERESIZE_SIZE_LEFT);
+		case fplWindowEdge_Right:
+			return(FPL__NET_WM_MOVERESIZE_SIZE_RIGHT);
+		case fplWindowEdge_Top:
+			return(FPL__NET_WM_MOVERESIZE_SIZE_TOP);
+		case fplWindowEdge_Bottom:
+			return(FPL__NET_WM_MOVERESIZE_SIZE_BOTTOM);
+		case fplWindowEdge_TopLeft:
+			return(FPL__NET_WM_MOVERESIZE_SIZE_TOPLEFT);
+		case fplWindowEdge_TopRight:
+			return(FPL__NET_WM_MOVERESIZE_SIZE_TOPRIGHT);
+		case fplWindowEdge_BottomLeft:
+			return(FPL__NET_WM_MOVERESIZE_SIZE_BOTTOMLEFT);
+		case fplWindowEdge_BottomRight:
+		default:
+			return(FPL__NET_WM_MOVERESIZE_SIZE_BOTTOMRIGHT);
+	}
+}
+
+// Asks the window manager to move or resize the window until the left button is released. It takes the pointer for that, so the implicit grab of the window since the press is given up before.
+fpl_internal bool fpl__X11BeginMoveResize(fplWindowHandle *window, const long direction) {
+	const fpl__PlatformAppState *appState = fpl__global__AppState;
+	const fpl__X11Api *x11Api = &appState->x11.api;
+	fpl__X11WindowState *windowState = &window->state->x11;
+	fpl__X11_Display *display = windowState->display;
+	if (!fpl__X11IsNetWMSupported(x11Api, windowState, windowState->netWM.netWMMoveResize)) {
+		FPL_LOG_VERBOSE(FPL__MODULE_X11, "No window manager runs that supports _NET_WM_MOVERESIZE");
+		return(false);
+	}
+	// The window manager starts at the position of the cursor, a move puts the cursor there
+	fpl__X11_Window rootWindow = FPL__X11_None;
+	fpl__X11_Window childWindow = FPL__X11_None;
+	int rootX = 0;
+	int rootY = 0;
+	int windowX = 0;
+	int windowY = 0;
+	unsigned int buttonMask = 0;
+	if (!x11Api->XQueryPointer(display, windowState->core.window, &rootWindow, &childWindow, &rootX, &rootY, &windowX, &windowY, &buttonMask)) {
+		return(false);
+	}
+	if (!fplIsMaskSet(buttonMask, FPL__X11_Button1Mask)) {
+		return(false);
+	}
+	x11Api->XUngrabPointer(display, FPL__X11_CurrentTime);
+	fpl__X11_XEvent ev = fplZeroInit;
+	ev.type = FPL__X11_ClientMessage;
+	ev.xclient.window = windowState->core.window;
+	ev.xclient.message_type = windowState->netWM.netWMMoveResize;
+	ev.xclient.format = FPL__X11_PROPERTY_FORMAT_32;
+	ev.xclient.data.l[0] = rootX;
+	ev.xclient.data.l[1] = rootY;
+	ev.xclient.data.l[2] = direction;
+	ev.xclient.data.l[3] = FPL__X11_Button1;
+	ev.xclient.data.l[4] = FPL__NET_WM_MOVERESIZE_SOURCE_APPLICATION;
+	x11Api->XSendEvent(display, windowState->core.root, FPL__X11_False, FPL__X11_SubstructureRedirectMask | FPL__X11_SubstructureNotifyMask, &ev);
+	x11Api->XFlush(display);
+	windowState->isDragReleasePending = true;
+	return(true);
+}
+
+fpl_internal bool fpl__X11Window_BeginResizeDrag(fplWindowHandle *window, const fplWindowEdge edge) {
+	long direction = fpl__X11GetMoveResizeDirection(edge);
+	bool result = fpl__X11BeginMoveResize(window, direction);
+	return(result);
+}
+
+fpl_internal bool fpl__X11Window_BeginMoveDrag(fplWindowHandle *window) {
+	bool result = fpl__X11BeginMoveResize(window, FPL__NET_WM_MOVERESIZE_MOVE);
+	return(result);
 }
 
 #define FPL__MWM_HINTS_DECORATIONS (1L << 1)
@@ -43737,6 +44582,10 @@ typedef FPL__FUNC_VIDEO_BACKEND_SETUPADDITIONALWINDOW(fpl__func_VideoBackendSetu
 #define FPL__FUNC_VIDEO_BACKEND_RELEASEADDITIONALWINDOW(name) void name(const fpl__PlatformAppState *appState, const fpl__PlatformWindowState *windowState, struct fpl__VideoBackend *backend)
 typedef FPL__FUNC_VIDEO_BACKEND_RELEASEADDITIONALWINDOW(fpl__func_VideoBackendReleaseAdditionalWindow);
 
+// Turns the vertical synchronization of the main window on or off: the swap interval is set now when the main window is current, otherwise the next make current sets it. False without a swap control that can do it.
+#define FPL__FUNC_VIDEO_BACKEND_SETVSYNC(name) bool name(const fpl__PlatformAppState *appState, const fpl__PlatformWindowState *windowState, const struct fpl__VideoBackend *backend, const bool isVSync, const bool isCurrent)
+typedef FPL__FUNC_VIDEO_BACKEND_SETVSYNC(fpl__func_VideoBackendSetVSync);
+
 typedef struct fpl__VideoContext {
 	fpl__func_VideoBackendLoad *loadFunc;
 	fpl__func_VideoBackendUnload *unloadFunc;
@@ -43754,6 +44603,8 @@ typedef struct fpl__VideoContext {
 	fpl__func_VideoBackendSetupAdditionalWindow *setupAdditionalWindowFunc;
 	// Null when the setup of an additional window creates nothing to release
 	fpl__func_VideoBackendReleaseAdditionalWindow *releaseAdditionalWindowFunc;
+	// Null when the backend has no swap interval to change
+	fpl__func_VideoBackendSetVSync *setVSyncFunc;
 	fpl_b32 recreateOnResize;
 } fpl__VideoContext;
 
@@ -44407,6 +45258,23 @@ fpl_internal FPL__FUNC_VIDEO_BACKEND_MAKECURRENT(fpl__VideoBackend_Win32OpenGL_M
 	return(true);
 }
 
+fpl_internal FPL__FUNC_VIDEO_BACKEND_SETVSYNC(fpl__VideoBackend_Win32OpenGL_SetVSync) {
+	FPL__UNUSED(appState);
+	FPL__UNUSED(windowState);
+	const fpl__VideoBackendWin32OpenGL *nativeBackend = (const fpl__VideoBackendWin32OpenGL *)backend;
+	const fpl__Win32OpenGLApi *glapi = &nativeBackend->api;
+	if (glapi->wglSwapIntervalEXT == fpl_null) {
+		FPL_LOG_WARN(FPL__MODULE_VIDEO_OPENGL, "No swap control (WGL_EXT_swap_control) can turn the vertical synchronization %s", isVSync ? "on" : "off");
+		return(false);
+	}
+	bool result = true;
+	if (isCurrent) {
+		const int swapInterval = isVSync ? 1 : 0;
+		result = glapi->wglSwapIntervalEXT(swapInterval) != FALSE;
+	}
+	return(result);
+}
+
 fpl_internal FPL__FUNC_VIDEO_BACKEND_SETUPADDITIONALWINDOW(fpl__VideoBackend_Win32OpenGL_SetupAdditionalWindow) {
 	const fpl__Win32WindowState *nativeWindowState = &windowState->win32;
 
@@ -44432,6 +45300,7 @@ fpl_internal fpl__VideoContext fpl__VideoBackend_Win32OpenGL_Construct(void) {
 	result.finalizeWindowFunc = fpl__VideoBackend_Win32OpenGL_FinalizeWindow;
 	result.presentFunc = fpl__VideoBackend_Win32OpenGL_Present;
 	result.makeCurrentFunc = fpl__VideoBackend_Win32OpenGL_MakeCurrent;
+	result.setVSyncFunc = fpl__VideoBackend_Win32OpenGL_SetVSync;
 	result.setupAdditionalWindowFunc = fpl__VideoBackend_Win32OpenGL_SetupAdditionalWindow;
 	return(result);
 }
@@ -45192,6 +46061,27 @@ fpl_internal void fpl__X11ReapplyGLXSwapInterval(const fpl__X11VideoOpenGLApi *g
 	}
 }
 
+// The swap control was picked by fpl__X11SetGLXSwapInterval() at the start, GLX_SGI_swap_control cannot turn the vertical synchronization off
+fpl_internal FPL__FUNC_VIDEO_BACKEND_SETVSYNC(fpl__VideoBackend_X11OpenGL_SetVSync) {
+	FPL__UNUSED(appState);
+	const fpl__VideoBackendX11OpenGL *nativeBackend = (const fpl__VideoBackendX11OpenGL *)backend;
+	const fpl__X11VideoOpenGLApi *glApi = &nativeBackend->api;
+	bool canTurnOn = glApi->glXSwapIntervalEXT != fpl_null || glApi->glXSwapIntervalMESA != fpl_null || glApi->glXSwapIntervalSGI != fpl_null;
+	bool canTurnOff = glApi->glXSwapIntervalEXT != fpl_null || glApi->glXSwapIntervalMESA != fpl_null;
+	bool isSupported = isVSync ? canTurnOn : canTurnOff;
+	if (!isSupported) {
+		FPL_LOG_WARN(FPL__MODULE_GLX, "No swap control can turn the vertical synchronization %s", isVSync ? "on" : "off");
+		return(false);
+	}
+	if (isCurrent) {
+		const fpl__X11WindowState *nativeWindowState = &windowState->x11;
+		GLXDrawable drawable = fpl__X11GetGLXDrawable(windowState);
+		const int swapInterval = isVSync ? 1 : 0;
+		fpl__X11ReapplyGLXSwapInterval(glApi, nativeWindowState->display, drawable, swapInterval);
+	}
+	return(true);
+}
+
 fpl_internal FPL__FUNC_VIDEO_BACKEND_MAKECURRENT(fpl__VideoBackend_X11OpenGL_MakeCurrent) {
 	const fpl__X11WindowState *nativeWindowState = &windowState->x11;
 	const fpl__VideoBackendX11OpenGL *nativeBackend = (const fpl__VideoBackendX11OpenGL *)backend;
@@ -45248,6 +46138,7 @@ fpl_internal fpl__VideoContext fpl__VideoBackend_X11OpenGL_Construct(void) {
 	result.shutdownFunc = fpl__VideoBackend_X11OpenGL_Shutdown;
 	result.prepareWindowFunc = fpl__VideoBackend_X11OpenGL_PrepareWindow;
 	result.presentFunc = fpl__VideoBackend_X11OpenGL_Present;
+	result.setVSyncFunc = fpl__VideoBackend_X11OpenGL_SetVSync;
 	result.makeCurrentFunc = fpl__VideoBackend_X11OpenGL_MakeCurrent;
 	result.setupAdditionalWindowFunc = fpl__VideoBackend_X11OpenGL_SetupAdditionalWindow;
 	result.releaseAdditionalWindowFunc = fpl__VideoBackend_X11OpenGL_ReleaseAdditionalWindow;
@@ -55431,6 +56322,12 @@ fpl_common_api bool fplVideoFlipMulti(fplWindowHandle *window) {
 	if (isSwitchNeeded) {
 		ctx->makeCurrentFunc(appState, currentWindow->state, backend);
 	}
+#if defined(FPL_SUBPLATFORM_X11) && defined(FPL__ENABLE_WINDOW) && !defined(FPL_NO_X11_XSYNC)
+	// The window manager may wait for this frame to show the window in a new size
+	if (videoState->backendType == fplVideoBackendType_OpenGL || videoState->backendType == fplVideoBackendType_Software) {
+		fpl__X11HandlePresentedFrame(window);
+	}
+#endif
 	return(true);
 }
 
@@ -55461,6 +56358,39 @@ fpl_common_api bool fplVideoMakeCurrentMulti(fplWindowHandle *window) {
 	if (result) {
 		videoState->currentWindow = window->isMain ? fpl_null : window;
 	}
+	return(result);
+}
+
+fpl_common_api bool fplSetVideoVSync(const bool isVSync) {
+	FPL__CheckPlatform(false);
+	fpl__PlatformAppState *appState = fpl__global__AppState;
+	fpl__VideoState *videoState = fpl__GetVideoState(appState);
+	if (videoState == fpl_null || videoState->backendType == fplVideoBackendType_None) {
+		return(false);
+	}
+	const fpl__VideoContext *ctx = &videoState->context;
+	if (ctx->setVSyncFunc == fpl_null) {
+		return(false);
+	}
+	// Only the main window waits for the vertical blank, like with the setting at the start
+	fplWindowHandle *mainWindow = &appState->mainWindow;
+	fplWindowHandle *currentWindow = fpl__GetCurrentVideoWindow(appState, videoState);
+	bool isMainCurrent = currentWindow == mainWindow;
+	bool result = ctx->setVSyncFunc(appState, mainWindow->state, &videoState->activeBackend.base, isVSync, isMainCurrent);
+	if (result) {
+		appState->currentSettings.video.isVSync = isVSync;
+	}
+	return(result);
+}
+
+fpl_common_api bool fplIsVideoVSync(void) {
+	FPL__CheckPlatform(false);
+	fpl__PlatformAppState *appState = fpl__global__AppState;
+	const fpl__VideoState *videoState = fpl__GetVideoState(appState);
+	if (videoState == fpl_null || videoState->backendType == fplVideoBackendType_None) {
+		return(false);
+	}
+	bool result = appState->currentSettings.video.isVSync != 0;
 	return(result);
 }
 
