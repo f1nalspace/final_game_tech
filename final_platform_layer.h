@@ -185,6 +185,7 @@ SOFTWARE.
 	- Keyboard grab, mouse grab, cursor warp and a relative mouse mode with raw deltas, for games and virtual machine displays
 	- Physical key codes (scan codes), the horizontal mouse wheel, the side mouse buttons on X11 and mouse enter/leave events
 	- Exact refresh rates and the current mode of a display, under XWayland from DRM/KMS
+	- Move and resize by the window manager for windows with an own frame, resizing without black frames on X11 (_NET_WM_SYNC_REQUEST)
 	- Windows XP support
 	- The number of threads is no longer limited by a fixed array
 	- Several bugfixes
@@ -194,6 +195,7 @@ SOFTWARE.
 	- Changed: fplClipboardGetText is now returning the total number of characters required or returns zero on errors and takes a size_t as the destination length
 	- Changed: [X11] Builds with FPL_NO_RUNTIME_LINKING need libXi now (-lXi) for the relative mouse mode and the media keys, define FPL_NO_X11_XINPUT2 to build without it
 	- Changed: [X11] Builds with FPL_NO_RUNTIME_LINKING need libdrm now (-ldrm) for the display modes under XWayland, define FPL_NO_X11_DRM to build without it
+	- Changed: [X11] Builds with FPL_NO_RUNTIME_LINKING need libXext now (-lXext) for _NET_WM_SYNC_REQUEST, define FPL_NO_X11_XSYNC to build without it
 	- Changed: [Vulkan] fplVideoSurfaceVulkan.surfaceKHR is a uint64_t instead of a pointer, because VkSurfaceKHR is 64-bit on every platform
 	- Changed: [Win32] The implementation includes winsock2.h, a windows.h without WIN32_LEAN_AND_MEAN in front of it needs FPL_NO_NETWORK
 	- Changed: [Win32] Builds with FPL_NO_RUNTIME_LINKING need ws2_32 and iphlpapi now (-lws2_32 -liphlpapi) for the network, define FPL_NO_NETWORK to build without it
@@ -437,6 +439,11 @@ SOFTWARE.
 	- Fixed: [Win32] A fullscreen with a resolution change passed a display mode without dmSize
 	- Fixed: [Win32] A fullscreen without a resolution change after one with a change never restored the resolution
 	- Fixed: [Win32] fplSetWindowResizeable() did not update the window frame
+	- New: [X11] Windows take part in _NET_WM_SYNC_REQUEST, the window manager shows a new size together with the first frame drawn in it
+	- New: Added enum fplWindowEdge and functions fplWindowBeginResizeDrag() and fplWindowBeginMoveDrag() that hand a resize or move to the window manager
+	- New: Added function fplSetWindowSizeLimits() for the smallest and largest inner size
+	- Changed: fplSetWindowSize() keeps to the size limits
+	- Changed: [X11] fplSetWindowResizeable() keeps the other size hints
 
 	#### Video
 	- New: Added field contextFlags to fplOpenGLSettings for debug and no error contexts (fplOpenGLContextFlags)
@@ -454,6 +461,7 @@ SOFTWARE.
 	- Fixed: [X11] The software back buffer of the main window lost its content on every move
 	- Changed: The output rectangle of the main window survives a back buffer resize
 	- Fixed: [Vulkan] 32-bit builds used pointers for the 64-bit surface and debug messenger handles
+	- New: Added functions fplSetVideoVSync() and fplIsVideoVSync() to change the vertical synchronization at runtime
 
 	#### X11
 	- Changed: Refactored internal X11 states into separate structs

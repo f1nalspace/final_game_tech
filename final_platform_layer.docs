@@ -1307,6 +1307,47 @@
 
 	@note You can overwrite the default resizable behavior by changing the value in @ref fplWindowSettings.isResizable from the @ref fplSettings.window field at startup.
 
+	@subsection subsection_category_window_style_size_limits Size limits
+
+	By default, a window has no smallest and no largest size.<br>
+	<br>
+	Use @ref fplSetWindowSizeLimits() to set the smallest and the largest inner size the user can resize the window to, zero means no limit.<br>
+	The limits stay when @ref fplSetWindowResizeable() turns resizing off and on again, and @ref fplSetWindowSize() keeps to them.<br>
+
+	<b>Example:</b>
+	@code{.c}
+	// At least 320x240, no largest size
+	fplSetWindowSizeLimits(320, 240, 0, 0);
+	@endcode
+
+	@subsection subsection_category_window_style_own_frame Own frame (move and resize by the window manager)
+
+	A window without decoration (@ref fplWindowSettings.isDecorated set to false) can draw its own title area, frame and grips.<br>
+	Use @ref fplWindowBeginMoveDrag() and @ref fplWindowBeginResizeDrag() on the press of the left mouse button to hand the move or the resize to the window manager, it ends when the button is released.<br>
+	Both return false when the window manager cannot do it, the application moves or resizes the window itself then, as before.<br>
+
+	<b>Example:</b>
+	@code{.c}
+	fplEvent ev;
+	while (fplPollEvent(&ev)) {
+		if (ev.type == fplEventType_Mouse && ev.mouse.type == fplMouseEventType_Button && ev.mouse.mouseButton == fplMouseButtonType_Left && ev.mouse.buttonState == fplButtonState_Press) {
+			if (IsInsideGrip(ev.mouse.mouseX, ev.mouse.mouseY)) {
+				if (!fplWindowBeginResizeDrag(fplWindowEdge_BottomRight)) {
+					// Resize the window with fplSetWindowSize() while the button is held
+				}
+			} else if (IsInsideTitleArea(ev.mouse.mouseX, ev.mouse.mouseY)) {
+				if (!fplWindowBeginMoveDrag()) {
+					// Move the window with fplSetWindowPosition() while the button is held
+				}
+			}
+		}
+	}
+	@endcode
+
+	@note The window manager takes the mouse while it moves or resizes the window, so the mouse buttons the window holds as pressed are reported as released right away.
+	@note [X11] The window manager resizes the window with the _NET_WM_SYNC_REQUEST protocol: it waits until the window has presented a frame in the new size with @ref fplVideoFlip() before it shows the new size, so no black frames appear.
+	@note [Win32] FPL resizes the window itself while the events are polled, a window without decoration has no sizing frame for Windows to resize it by. The move runs in the move loop of Windows like at the title bar.
+
 	@section section_category_window_style_size Getting/Changing the size/position
 
 	@subsection subsection_category_window_style_size_pos Window position
@@ -2272,6 +2313,8 @@
 	@section category_video_general_vsync Enable/Disable Vertical Synchronization
 
 	If you want to enable/disable vertical synchronization you simply set the fplVideoSettings.isVSync field respectively.
+	<br>
+	Use @ref fplSetVideoVSync() to turn it on or off while the application runs, and @ref fplIsVideoVSync() to get the current state.
 	<br>
 	@note There is no guarantee that vertical synchronization is supported by your video device or selected backend.
 	@note Software video output does not support vertical synchronization!
@@ -6023,6 +6066,15 @@
 			<td>
 				[X11] Define this to leave out DRM/KMS (libdrm), which the display modes under XWayland come from.<br>
 				The display functions then return the modes XWayland makes up. Builds with FPL_NO_RUNTIME_LINKING need no -ldrm then.
+			</td>
+			<td>Not set by default</td>
+		</tr>
+		<tr>
+			<td>Window</td>
+			<td>FPL_NO_X11_XSYNC</td>
+			<td>
+				[X11] Define this to leave out the SYNC extension (libXext), whose counter the windows use for the _NET_WM_SYNC_REQUEST protocol.<br>
+				The window manager then shows a new size of the window before the window has drawn it. Builds with FPL_NO_RUNTIME_LINKING need no -lXext then.
 			</td>
 			<td>Not set by default</td>
 		</tr>

@@ -41,6 +41,7 @@ Core library is the Final Platform Layer (FPL) library that contains various dem
 │   ├── Final_AudioTest/            # Audio format conversion testing
 │   ├── Final_FontTest/             # Playground for final_font.h with font fallback and kanji textures
 │   ├── FPL_AudioPlayer/            # Full-featured audio playback demo
+│   ├── FPL_BorderlessWindow/       # Window without decoration, moved and resized by the window manager
 │   ├── FPL_Chat/                   # Chat with a window, host or client, binary protocol
 │   ├── FPL_Console/                # Hello-World console application
 │   ├── FPL_ConsoleInput/           # Keyboard, mouse and gamepad polling without a window
@@ -334,6 +335,12 @@ Demo for additional windows next to the main window:
 - Creates and destroys windows at runtime, every event tells the window it belongs to
 - Every window draws a rotating quad with OpenGL, all windows share one rendering context
 - With --software every window draws the quad into its own back buffer
+
+#### FPL_BorderlessWindow
+Window without decoration that draws its own title area, frame and grip:
+- The window manager moves and resizes it (fplWindowBeginMoveDrag, fplWindowBeginResizeDrag), the demo does it itself when it cannot
+- Smallest size from fplSetWindowSizeLimits, V toggles the vertical synchronization (fplSetVideoVSync)
+- Every edge is marked, a frame in an older size or a black frame during a resize is easy to see
 
 #### FPL_Process
 Console demo that starts and controls child processes:
