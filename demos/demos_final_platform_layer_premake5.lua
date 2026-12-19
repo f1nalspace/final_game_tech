@@ -347,6 +347,7 @@ group "Input"
 group "Window"
 	include "FPL_Window/premake5";
 	include "FPL_MultiWindow/premake5";
+	include "FPL_BorderlessWindow/premake5";
 	
 group "Network"
 	include "FPL_NetworkHost/premake5";
