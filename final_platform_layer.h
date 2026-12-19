@@ -16926,6 +16926,15 @@ typedef struct fpl__X11SyncRequestState {
 	uint32_t pollRoundCount;
 	// Frames presented while the ConfigureNotify did not come
 	uint32_t frameCountWithoutConfigure;
+	// The window manager resizes the window while its requests come, see fpl__X11PrepareSyncPresent()
+	fplMilliseconds lastRequestTime;
+	// The last present that waited for the vertical blank and the last one that did not
+	fplMilliseconds lastVSyncPresentTime;
+	fplMilliseconds lastImmediatePresentTime;
+	// The next present of the main window does not wait for the vertical blank
+	bool isImmediatePresent;
+	// The next present of the main window waits for the vertical blank
+	bool isVSyncPresent;
 } fpl__X11SyncRequestState;
 #endif
 
@@ -40113,6 +40122,12 @@ fpl_internal bool fpl__X11GetClientRootPosition(const fpl__X11Api *x11Api, const
 #define FPL__X11_SYNC_REQUEST_MAX_FRAMES_WITHOUT_CONFIGURE 2
 // Poll rounds that end after the ConfigureNotify until a window FPL does not draw into gets the counter: one round has drawn the new size
 #define FPL__X11_SYNC_REQUEST_MAX_POLL_ROUNDS 2
+// The window manager resizes the window while its requests come closer than this
+#define FPL__X11_SYNC_RESIZE_DURATION_MS 500
+// A present that waits for the vertical blank is shown after this time at the latest, the driver queues a few of them (NVIDIA up to three at 60 Hz)
+#define FPL__X11_SYNC_VSYNC_DRAIN_MS 50
+// The presents that do not wait for the vertical blank while the window is resized come at most this often, so a fast renderer does not flood the X server
+#define FPL__X11_SYNC_IMMEDIATE_PRESENT_SPACING_MS 16
 
 fpl_internal void fpl__X11StartSyncRequestPhase(fpl__X11SyncRequestState *syncRequest, const fpl__X11SyncRequestPhase phase) {
 	syncRequest->phase = phase;
@@ -40130,6 +40145,7 @@ fpl_internal void fpl__X11HandleSyncRequest(fpl__X11WindowState *windowState, co
 	syncRequest->requestedValue.lo = (unsigned int)message->data.l[2];
 	syncRequest->requestedValue.hi = (int)message->data.l[3];
 	fpl__X11StartSyncRequestPhase(syncRequest, fpl__X11SyncRequestPhase_WaitForConfigure);
+	syncRequest->lastRequestTime = syncRequest->phaseStartTime;
 }
 
 // The ConfigureNotify of the request went to the application as fplWindowEventType_Resized, the next frame has the new size
@@ -40162,19 +40178,49 @@ fpl_internal bool fpl__X11IsWindowPresentedByVideo(const fpl__PlatformAppState *
 #endif
 }
 
-// Called after FPL presented a frame of the window
+// Called before FPL presents a frame of the window with OpenGL. While the window manager resizes the window, a frame that waits for the vertical blank otherwise is presented right away:
+// the X server executes a present that waits for the vertical blank only after the counter that follows it, and XWayland shows the new size with an older frame then.
+fpl_internal void fpl__X11PrepareSyncPresent(fplWindowHandle *window, const bool isVSync) {
+	fpl__X11SyncRequestState *syncRequest = &window->state->x11.syncRequest;
+	fplMilliseconds currentTime = fplMillisecondsQuery();
+	fplMilliseconds timeSinceRequest = currentTime - syncRequest->lastRequestTime;
+	bool isResizing = syncRequest->phase != fpl__X11SyncRequestPhase_None || timeSinceRequest < FPL__X11_SYNC_RESIZE_DURATION_MS;
+	syncRequest->isImmediatePresent = isVSync && isResizing && syncRequest->counter != FPL__X11_None;
+	syncRequest->isVSyncPresent = isVSync && !syncRequest->isImmediatePresent;
+	if (syncRequest->isImmediatePresent) {
+		fplMilliseconds timeSincePresent = currentTime - syncRequest->lastImmediatePresentTime;
+		if (timeSincePresent < FPL__X11_SYNC_IMMEDIATE_PRESENT_SPACING_MS) {
+			uint32_t remainingTime = (uint32_t)(FPL__X11_SYNC_IMMEDIATE_PRESENT_SPACING_MS - timeSincePresent);
+			fplThreadSleep(remainingTime);
+		}
+	}
+}
+
+// Called after FPL presented a frame of the window. The frames that waited for the vertical blank before the resize are shown first, otherwise they would replace the frame in the new size.
 fpl_internal void fpl__X11HandlePresentedFrame(fplWindowHandle *window) {
 	const fpl__PlatformAppState *appState = fpl__global__AppState;
 	const fpl__X11SubplatformState *subplatform = &appState->x11;
 	fpl__X11WindowState *windowState = &window->state->x11;
 	fpl__X11SyncRequestState *syncRequest = &windowState->syncRequest;
+	fplMilliseconds currentTime = fplMillisecondsQuery();
+	if (syncRequest->isImmediatePresent) {
+		syncRequest->lastImmediatePresentTime = currentTime;
+	} else if (syncRequest->isVSyncPresent) {
+		syncRequest->lastVSyncPresentTime = currentTime;
+	}
+	syncRequest->isImmediatePresent = false;
+	syncRequest->isVSyncPresent = false;
+	bool isFrameReady = false;
 	if (syncRequest->phase == fpl__X11SyncRequestPhase_WaitForFrame) {
-		fpl__X11AnswerSyncRequest(subplatform, windowState);
+		isFrameReady = true;
 	} else if (syncRequest->phase == fpl__X11SyncRequestPhase_WaitForConfigure) {
 		++syncRequest->frameCountWithoutConfigure;
-		if (syncRequest->frameCountWithoutConfigure >= FPL__X11_SYNC_REQUEST_MAX_FRAMES_WITHOUT_CONFIGURE) {
-			fpl__X11AnswerSyncRequest(subplatform, windowState);
-		}
+		isFrameReady = syncRequest->frameCountWithoutConfigure >= FPL__X11_SYNC_REQUEST_MAX_FRAMES_WITHOUT_CONFIGURE;
+	}
+	fplMilliseconds timeSinceVSyncPresent = currentTime - syncRequest->lastVSyncPresentTime;
+	bool isVSyncDrained = timeSinceVSyncPresent >= FPL__X11_SYNC_VSYNC_DRAIN_MS;
+	if (isFrameReady && isVSyncDrained) {
+		fpl__X11AnswerSyncRequest(subplatform, windowState);
 	}
 }
 
@@ -45398,6 +45444,10 @@ typedef FPL__FUNC_GLX_glXSwapIntervalMESA(fpl__func_glx_glXSwapIntervalMESA);
 #define FPL__FUNC_GLX_glXSwapIntervalSGI(name) int name(int interval)
 typedef FPL__FUNC_GLX_glXSwapIntervalSGI(fpl__func_glx_glXSwapIntervalSGI);
 
+// OpenGL 1.0, waits until the GPU has finished all commands given so far
+#define FPL__FUNC_GL_glFinish(name) void name(void)
+typedef FPL__FUNC_GL_glFinish(fpl__func_gl_glFinish);
+
 #define FPL__GLX_CONTEXT_MAJOR_VERSION_ARB 0x2091
 #define FPL__GLX_CONTEXT_MINOR_VERSION_ARB 0x2092
 #define FPL__GLX_CONTEXT_FLAGS_ARB 0x2094
@@ -45432,6 +45482,7 @@ extern FPL__FUNC_GLX_glXQueryExtension(glXQueryExtension);
 extern FPL__FUNC_GLX_glXQueryExtensionsString(glXQueryExtensionsString);
 extern FPL__FUNC_GLX_glXQueryVersion(glXQueryVersion);
 extern FPL__FUNC_GLX_glXSwapBuffers(glXSwapBuffers);
+extern FPL__FUNC_GL_glFinish(glFinish);
 #if defined(__cplusplus)
 }
 #endif
@@ -45459,6 +45510,7 @@ typedef struct fpl__X11VideoOpenGLApi {
 	fpl__func_glx_glXSwapIntervalEXT *glXSwapIntervalEXT;
 	fpl__func_glx_glXSwapIntervalMESA *glXSwapIntervalMESA;
 	fpl__func_glx_glXSwapIntervalSGI *glXSwapIntervalSGI;
+	fpl__func_gl_glFinish *glFinish;
 } fpl__X11VideoOpenGLApi;
 
 fpl_internal void fpl__UnloadX11OpenGLApi(fpl__X11VideoOpenGLApi *api) {
@@ -45503,6 +45555,7 @@ fpl_internal bool fpl__LoadX11OpenGLApi(fpl__X11VideoOpenGLApi *api, const char 
 			FPL__POSIX_GET_FUNCTION_ADDRESS(FPL__MODULE_GLX, libHandle, libName, api, fpl__func_glx_glXDestroyWindow, glXDestroyWindow);
 			FPL__POSIX_GET_FUNCTION_ADDRESS(FPL__MODULE_GLX, libHandle, libName, api, fpl__func_glx_glXQueryExtension, glXQueryExtension);
 			FPL__POSIX_GET_FUNCTION_ADDRESS(FPL__MODULE_GLX, libHandle, libName, api, fpl__func_glx_glXQueryExtensionsString, glXQueryExtensionsString);
+			FPL__POSIX_GET_FUNCTION_ADDRESS(FPL__MODULE_GLX, libHandle, libName, api, fpl__func_gl_glFinish, glFinish);
 			api->libHandle = libHandle;
 			result = true;
 		} while (0);
@@ -46049,13 +46102,33 @@ fpl_internal FPL__FUNC_VIDEO_BACKEND_LOAD(fpl__VideoBackend_X11OpenGL_Load) {
 	return(true);
 }
 
+fpl_internal void fpl__X11ReapplyGLXSwapInterval(const fpl__X11VideoOpenGLApi *glApi, fpl__X11_Display *display, GLXDrawable drawable, const int swapInterval);
+
 fpl_internal FPL__FUNC_VIDEO_BACKEND_PRESENT(fpl__VideoBackend_X11OpenGL_Present) {
 	FPL__UNUSED(appState);
 	const fpl__VideoBackendX11OpenGL *nativeBackend = (fpl__VideoBackendX11OpenGL *)backend;
 	const fpl__X11WindowState *x11WinState = &windowState->x11;
 	const fpl__X11VideoOpenGLApi *glApi = &nativeBackend->api;
 	GLXDrawable drawable = fpl__X11GetGLXDrawable(windowState);
+#if !defined(FPL_NO_X11_XSYNC)
+	// While the window manager resizes the window, the frame of the main window does not wait for the vertical blank, see fpl__X11PrepareSyncPresent()
+	const fpl__X11SyncRequestState *syncRequest = &x11WinState->syncRequest;
+	const int immediateSwapInterval = 0;
+	const int vsyncSwapInterval = 1;
+	if (syncRequest->isImmediatePresent) {
+		fpl__X11ReapplyGLXSwapInterval(glApi, x11WinState->display, drawable, immediateSwapInterval);
+	}
 	glApi->glXSwapBuffers(x11WinState->display, drawable);
+	if (syncRequest->isImmediatePresent) {
+		fpl__X11ReapplyGLXSwapInterval(glApi, x11WinState->display, drawable, vsyncSwapInterval);
+	}
+	// With explicit synchronization XWayland executes the present when the GPU has finished the frame, the counter that answers the request must not overtake it
+	if (syncRequest->phase == fpl__X11SyncRequestPhase_WaitForFrame) {
+		glApi->glFinish();
+	}
+#else
+	glApi->glXSwapBuffers(x11WinState->display, drawable);
+#endif
 }
 
 // Sets the swap interval of the current drawable again with the swap control fpl__X11SetGLXSwapInterval() picked, without logging
@@ -56325,6 +56398,13 @@ fpl_common_api bool fplVideoFlipMulti(fplWindowHandle *window) {
 			return(false);
 		}
 	}
+#if defined(FPL_SUBPLATFORM_X11) && defined(FPL__ENABLE_WINDOW) && !defined(FPL_NO_X11_XSYNC)
+	// Only the main window waits for the vertical blank, like with fplVideoSettings.isVSync at the start
+	if (videoState->backendType == fplVideoBackendType_OpenGL) {
+		bool isVSync = window->isMain && appState->currentSettings.video.isVSync;
+		fpl__X11PrepareSyncPresent(window, isVSync);
+	}
+#endif
 	fplAssert(ctx->presentFunc != fpl_null);
 	ctx->presentFunc(appState, window->state, &videoState->data, backend);
 	if (isSwitchNeeded) {
