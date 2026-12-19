@@ -1345,7 +1345,7 @@
 	@endcode
 
 	@note The window manager takes the mouse while it moves or resizes the window, so the mouse buttons the window holds as pressed are reported as released right away.
-	@note [X11] The window manager resizes the window with the _NET_WM_SYNC_REQUEST protocol: it waits until the window has presented a frame in the new size with @ref fplVideoFlip() before it shows the new size, so no black frames appear.
+	@note [X11] The window manager resizes the window with the _NET_WM_SYNC_REQUEST protocol: it waits until the window has presented a frame in the new size with @ref fplVideoFlip() before it shows the new size, so no black frames appear. Meanwhile the frames of the main window do not wait for the vertical blank, at most one comes every 16 ms.
 	@note [Win32] FPL resizes the window itself while the events are polled, a window without decoration has no sizing frame for Windows to resize it by. The move runs in the move loop of Windows like at the title bar.
 
 	@section section_category_window_style_size Getting/Changing the size/position

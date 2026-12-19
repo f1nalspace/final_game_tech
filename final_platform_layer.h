@@ -440,6 +440,7 @@ SOFTWARE.
 	- Fixed: [Win32] A fullscreen without a resolution change after one with a change never restored the resolution
 	- Fixed: [Win32] fplSetWindowResizeable() did not update the window frame
 	- New: [X11] Windows take part in _NET_WM_SYNC_REQUEST, the window manager shows a new size together with the first frame drawn in it
+	- Changed: [X11] While the window manager resizes the main window, its frames do not wait for the vertical blank
 	- New: Added enum fplWindowEdge and functions fplWindowBeginResizeDrag() and fplWindowBeginMoveDrag() that hand a resize or move to the window manager
 	- New: Added function fplSetWindowSizeLimits() for the smallest and largest inner size
 	- Changed: fplSetWindowSize() keeps to the size limits
@@ -11608,7 +11609,7 @@ fpl_common_api bool fplWindowSetSizeLimitsMulti(fplWindowHandle *window, const u
 * or [X11] when no window manager runs that supports _NET_WM_MOVERESIZE. Then the application resizes the window itself, as before.
 * @note Call it while the left mouse button is held, usually on its press event. The resize ends when the button is released.
 * @note The window manager takes the mouse while it resizes the window, so the release of the button never reaches the window: the mouse buttons the window holds as pressed are reported as released right away.
-* @note [X11] The window manager resizes the window with the _NET_WM_SYNC_REQUEST protocol, it shows the new size together with the first frame drawn in it.
+* @note [X11] The window manager resizes the window with the _NET_WM_SYNC_REQUEST protocol, it shows the new size together with the first frame drawn in it. Meanwhile the frames of the main window do not wait for the vertical blank, see @ref fplSetVideoVSync().
 * @note [Win32] FPL resizes the window itself while the events are polled, until the button is released, Escape restores the size it had at the start. A window without decoration has no sizing frame for Windows to resize it by.
 * @see fplWindowBeginResizeDrag()
 */
@@ -12141,6 +12142,7 @@ fpl_common_api bool fplVideoMakeCurrentMulti(fplWindowHandle *window);
 * @return Returns true when the swap interval was changed, false without video, for a video backend other than OpenGL or when the driver has no swap control that can do it.
 * @note Additional windows never wait for the vertical blank, otherwise every one of them would divide the frame rate.
 * @note [X11] The swap control is GLX_EXT_swap_control or GLX_MESA_swap_control, GLX_SGI_swap_control can only turn it on.
+* @note [X11] While the window manager resizes the main window, its frames do not wait for the vertical blank but come at most every 16 ms: the X server would show a frame that waits for it after the window manager has shown the new size.
 * @note [Win32] The swap control is WGL_EXT_swap_control.
 * @see fplIsVideoVSync()
 */
