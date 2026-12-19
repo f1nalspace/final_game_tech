@@ -7293,6 +7293,31 @@ typedef enum fplWindowVisibilityState {
 } fplWindowVisibilityState;
 
 /**
+* @enum fplWindowEdge
+* @brief An enumeration of the edges and corners of a window, a resize started with @ref fplWindowBeginResizeDrag() moves them.
+*/
+typedef enum fplWindowEdge {
+	//! No edge.
+	fplWindowEdge_None = 0,
+	//! Left edge.
+	fplWindowEdge_Left,
+	//! Right edge.
+	fplWindowEdge_Right,
+	//! Top edge.
+	fplWindowEdge_Top,
+	//! Bottom edge.
+	fplWindowEdge_Bottom,
+	//! Top left corner.
+	fplWindowEdge_TopLeft,
+	//! Top right corner.
+	fplWindowEdge_TopRight,
+	//! Bottom left corner.
+	fplWindowEdge_BottomLeft,
+	//! Bottom right corner.
+	fplWindowEdge_BottomRight,
+} fplWindowEdge;
+
+/**
 * @struct fplWindowSettings
 * @brief Stores window settings, such as size, title, etc.
 */
@@ -11120,6 +11145,32 @@ fpl_common_api bool fplIsWindowResizable(void);
 fpl_common_api void fplSetWindowResizeable(const bool value);
 
 /**
+* @brief Sets the smallest and the largest inner size of the window.
+* @param[in] minWidth The smallest width in screen units, zero for no limit.
+* @param[in] minHeight The smallest height in screen units, zero for no limit.
+* @param[in] maxWidth The largest width in screen units, zero for no limit.
+* @param[in] maxHeight The largest height in screen units, zero for no limit.
+* @note The limits stay when @ref fplSetWindowResizeable() turns resizing off and on again.
+* @see fplWindowSetSizeLimitsMulti()
+*/
+fpl_common_api void fplSetWindowSizeLimits(const uint32_t minWidth, const uint32_t minHeight, const uint32_t maxWidth, const uint32_t maxHeight);
+
+/**
+* @brief Hands an interactive resize of the window from the given edge or corner to the window manager, for a window that draws its own frame.
+* @param[in] edge The @ref fplWindowEdge that follows the cursor.
+* @return Returns true when the resize has started, false otherwise.
+* @see fplWindowBeginResizeDragMulti()
+*/
+fpl_common_api bool fplWindowBeginResizeDrag(const fplWindowEdge edge);
+
+/**
+* @brief Hands an interactive move of the window to the window manager, for a window that draws its own title area.
+* @return Returns true when the move has started, false otherwise.
+* @see fplWindowBeginMoveDragMulti()
+*/
+fpl_common_api bool fplWindowBeginMoveDrag(void);
+
+/**
 * @brief Gets the window decorated state as boolean.
 * @return Returns true when the window is decorated, false otherwise.
 */
@@ -11525,6 +11576,47 @@ fpl_common_api bool fplWindowIsResizableMulti(fplWindowHandle *window);
 * @see fplSetWindowResizeable()
 */
 fpl_common_api bool fplWindowSetResizableMulti(fplWindowHandle *window, const bool value);
+
+/**
+* @brief Sets the smallest and the largest inner size of the given window, the user cannot resize the window beyond them.
+* @param[in] window The @ref fplWindowHandle of the window.
+* @param[in] minWidth The smallest width in screen units, zero for no limit.
+* @param[in] minHeight The smallest height in screen units, zero for no limit.
+* @param[in] maxWidth The largest width in screen units, zero for no limit.
+* @param[in] maxHeight The largest height in screen units, zero for no limit.
+* @return Returns true when the limits were set, false for an unknown window or a smallest size above the largest one.
+* @note The limits stay when @ref fplWindowSetResizableMulti() turns resizing off and on again.
+* @note A window outside the new limits is resized into them, unless it is maximized or in fullscreen. @ref fplWindowSetSizeMulti() keeps to them as well.
+* @note [X11] The limits are the size hints of the window (WM_NORMAL_HINTS), the window manager keeps to them.
+* @see fplSetWindowSizeLimits()
+*/
+fpl_common_api bool fplWindowSetSizeLimitsMulti(fplWindowHandle *window, const uint32_t minWidth, const uint32_t minHeight, const uint32_t maxWidth, const uint32_t maxHeight);
+
+/**
+* @brief Hands an interactive resize of the given window from the given edge or corner to the window manager, for a window that draws its own frame.
+* @param[in] window The @ref fplWindowHandle of the window.
+* @param[in] edge The @ref fplWindowEdge that follows the cursor.
+* @return Returns true when the resize has started, false for an unknown window or edge, a window that is not resizable, hidden, minimized, maximized or in fullscreen, while the mouse is grabbed or the left mouse button is not held,
+* or [X11] when no window manager runs that supports _NET_WM_MOVERESIZE. Then the application resizes the window itself, as before.
+* @note Call it while the left mouse button is held, usually on its press event. The resize ends when the button is released.
+* @note The window manager takes the mouse while it resizes the window, so the release of the button never reaches the window: the mouse buttons the window holds as pressed are reported as released right away.
+* @note [X11] The window manager resizes the window with the _NET_WM_SYNC_REQUEST protocol, it shows the new size together with the first frame drawn in it.
+* @note [Win32] FPL resizes the window itself while the events are polled, until the button is released, Escape restores the size it had at the start. A window without decoration has no sizing frame for Windows to resize it by.
+* @see fplWindowBeginResizeDrag()
+*/
+fpl_common_api bool fplWindowBeginResizeDragMulti(fplWindowHandle *window, const fplWindowEdge edge);
+
+/**
+* @brief Hands an interactive move of the given window to the window manager, for a window that draws its own title area.
+* @param[in] window The @ref fplWindowHandle of the window.
+* @return Returns true when the move has started, false for an unknown window, a window that is hidden, minimized or in fullscreen, while the mouse is grabbed or the left mouse button is not held,
+* or [X11] when no window manager runs that supports _NET_WM_MOVERESIZE. Then the application moves the window itself, as before.
+* @note Call it while the left mouse button is held, usually on its press event. The move ends when the button is released.
+* @note The window manager takes the mouse while it moves the window, so the release of the button never reaches the window: the mouse buttons the window holds as pressed are reported as released right away.
+* @note [Win32] Windows moves the window in its move loop like at the title bar, it starts when the events are polled next. Snapping to the screen edges works as usual.
+* @see fplWindowBeginMoveDrag()
+*/
+fpl_common_api bool fplWindowBeginMoveDragMulti(fplWindowHandle *window);
 
 /**
 * @brief Gets the decorated state of the given window.
@@ -12034,6 +12126,24 @@ fpl_common_api bool fplVideoFlipMulti(fplWindowHandle *window);
 * @note The software and the Vulkan video backend have no rendering context to switch, this function does nothing there and returns true.
 */
 fpl_common_api bool fplVideoMakeCurrentMulti(fplWindowHandle *window);
+
+/**
+* @brief Turns the vertical synchronization of the main window on or off while the application runs, like @ref fplVideoSettings::isVSync at the start.
+* @param[in] isVSync The new vertical synchronization state.
+* @return Returns true when the swap interval was changed, false without video, for a video backend other than OpenGL or when the driver has no swap control that can do it.
+* @note Additional windows never wait for the vertical blank, otherwise every one of them would divide the frame rate.
+* @note [X11] The swap control is GLX_EXT_swap_control or GLX_MESA_swap_control, GLX_SGI_swap_control can only turn it on.
+* @note [Win32] The swap control is WGL_EXT_swap_control.
+* @see fplIsVideoVSync()
+*/
+fpl_common_api bool fplSetVideoVSync(const bool isVSync);
+
+/**
+* @brief Gets the vertical synchronization state of the main window.
+* @return Returns the state from @ref fplVideoSettings::isVSync or the last successful @ref fplSetVideoVSync(), false without video.
+* @see fplSetVideoVSync()
+*/
+fpl_common_api bool fplIsVideoVSync(void);
 
 /**
 * @brief Gets the procedure by the specified name from the active video backend.
