@@ -2433,6 +2433,37 @@ static void TestDateTime(void) {
 		ftAssertU32Equals(localNow.milliseconds, created.dateTime.milliseconds);
 		ftAssertS32Equals(localNow.utcOffset, created.dateTime.utcOffset);
 	}
+
+	ftMsg("Test fplDateTimeCreate with the millisecond range\n");
+	{
+		const uint8_t testMonth = 12;
+		const uint16_t lastValidMillisecond = 999;
+		const uint16_t firstInvalidMillisecond = 1000;
+		fplDateTimeCreationResult lastValid = fplDateTimeCreate(testYear, testMonth, middleOfMonthDay, noonHour, 0, 0, lastValidMillisecond, 0);
+		ftIsTrue(lastValid.success);
+		ftAssertU32Equals((uint32_t)fplDateTimeErrors_None, (uint32_t)lastValid.errors);
+		fplDateTimeCreationResult invalid = fplDateTimeCreate(testYear, testMonth, middleOfMonthDay, noonHour, 0, 0, firstInvalidMillisecond, 0);
+		ftIsFalse(invalid.success);
+		ftAssertU32Equals((uint32_t)fplDateTimeErrors_InvalidMillisecond, (uint32_t)invalid.errors);
+	}
+
+	ftMsg("Test fplFormatDateTime with milliseconds of a full second or more\n");
+	{
+		// A date time filled in by hand, its milliseconds are added after the epoch on every platform
+		const uint8_t testMonth = 12;
+		const uint32_t millisecondsAfterEpoch = 1500;
+		const uint8_t expectedSecond = 1;
+		const uint16_t expectedMillisecond = 500;
+		fplDateTimeCreationResult created = fplDateTimeCreate(testYear, testMonth, middleOfMonthDay, noonHour, 0, 0, 0, 0);
+		ftIsTrue(created.success);
+		fplDateTime dateTime = created.dateTime;
+		dateTime.milliseconds = millisecondsAfterEpoch;
+		fplDateTimeResult asUTC = fplFormatDateTime(dateTime, fplDateTimeType_UTC);
+		ftAssertU8Equals(noonHour, asUTC.hour);
+		ftAssertU8Equals(0, asUTC.minute);
+		ftAssertU8Equals(expectedSecond, asUTC.second);
+		ftAssertU16Equals(expectedMillisecond, asUTC.millisecond);
+	}
 }
 
 // Smoke test for the multi-backend gamepad merge in fpl__InputSystem_PollGamepad. With no real controller plugged in, every disconnected slot must come back zeroed. Verifies the system layer clears outStates once and that backends do not leave stale data.

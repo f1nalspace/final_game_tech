@@ -237,6 +237,8 @@ SOFTWARE.
 	- Fixed: fplTimestampElapsed() returned a huge value instead of a negative one when finish was taken before start
 	- Fixed: [POSIX] fplFormatDateTime() of a local fplDateTimeQuery() was off by the UTC offset
 	- Fixed: [Win32] fplFormatDateTime() used the daylight saving time of today instead of that date
+	- New: Added fplDateTimeErrors_InvalidMillisecond, fplDateTimeCreate() rejects a millisecond above 999
+	- Fixed: [POSIX] fplFormatDateTime() carries milliseconds of 1000 or more into the seconds, like on Win32
 	- Fixed: [MinGW] fpl_force_inline links with -O0, CPUID/XCR0/RDTSC work and the GCC warning pragmas apply
 	- Changed: [MinGW] fplAlignAs and fplMinAlignment take effect, aligned structs can change their layout
 	- Changed: Unused arguments and variables are marked with the internal macro FPL__UNUSED() instead of a (void) cast
