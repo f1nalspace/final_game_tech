@@ -7010,6 +7010,12 @@ int main(int argc, char **argv) {
 	faceData[DEMO_FACE_VERA_MONO] = ptr_fontBitstreamVeraMonoRegular;
 	faceData[DEMO_FACE_FIRA_CODE] = ptr_fontFiraCodeRegular;
 
+	// The Vera faces have no box drawing and no block elements, so they take those out of Fira Code.
+	const void *fallbackData[DEMO_FACE_COUNT];
+	fallbackData[DEMO_FACE_UI] = ptr_fontFiraCodeRegular;
+	fallbackData[DEMO_FACE_VERA_MONO] = ptr_fontFiraCodeRegular;
+	fallbackData[DEMO_FACE_FIRA_CODE] = fpl_null;
+
 	fuiStbttFont bakedFonts[DEMO_FACE_COUNT];
 	uint32_t atlasTextures[DEMO_FACE_COUNT];
 	fuiFont fonts[DEMO_FACE_COUNT];
@@ -7017,6 +7023,7 @@ int main(int argc, char **argv) {
 	bool everyFaceIsReady = true;
 	for(int faceIndex = 0; faceIndex < DEMO_FACE_COUNT; ++faceIndex) {
 		atlasTextures[faceIndex] = 0;
+		bakeSettings.fallbackTtfData = fallbackData[faceIndex];
 		if(!fuiStbttFontBake(&bakedFonts[faceIndex], faceData[faceIndex], &bakeSettings)) {
 			fprintf(stderr, "failed to bake font %d\n", faceIndex);
 			everyFaceIsReady = false;
