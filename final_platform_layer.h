@@ -5370,6 +5370,8 @@ typedef enum fplDateTimeErrors {
 	fplDateTimeErrors_InvalidMinute = 1 << 4,
 	//! Invalid second, expected range is 0-59.
 	fplDateTimeErrors_InvalidSecond = 1 << 5,
+	//! Invalid millisecond, expected range is 0-999.
+	fplDateTimeErrors_InvalidMillisecond = 1 << 6,
 } fplDateTimeErrors;
 FPL_ENUM_AS_FLAGS_OPERATORS(fplDateTimeErrors);
 
