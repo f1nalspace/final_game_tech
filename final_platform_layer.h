@@ -199,6 +199,7 @@ SOFTWARE.
 	- Changed: [Vulkan] fplVideoSurfaceVulkan.surfaceKHR is a uint64_t instead of a pointer, because VkSurfaceKHR is 64-bit on every platform
 	- Changed: [Win32] The implementation includes winsock2.h, a windows.h without WIN32_LEAN_AND_MEAN in front of it needs FPL_NO_NETWORK
 	- Changed: [Win32] Builds with FPL_NO_RUNTIME_LINKING need ws2_32 and iphlpapi now (-lws2_32 -liphlpapi) for the network, define FPL_NO_NETWORK to build without it
+	- Changed: [Win32] fplDateTime.utcOffset counts minutes east of UTC like on POSIX (60 for UTC+01:00), it was negated before
 	- Removed: [Win32] Field ticks of fplTimestamp.win32, timestamps always use the performance counter
 
 	### Details
@@ -234,6 +235,8 @@ SOFTWARE.
 	- Fixed: [Win32] fplGetSystemLocale(), fplGetUserLocale() and fplGetInputLocale() read an uninitialized buffer on failure
 	- Fixed: [Win32] fplTimestampElapsed() returned the system uptime for timestamps taken before and after fplPlatformInit()
 	- Fixed: fplTimestampElapsed() returned a huge value instead of a negative one when finish was taken before start
+	- Fixed: [POSIX] fplFormatDateTime() of a local fplDateTimeQuery() was off by the UTC offset
+	- Fixed: [Win32] fplFormatDateTime() used the daylight saving time of today instead of that date
 	- Fixed: [MinGW] fpl_force_inline links with -O0, CPUID/XCR0/RDTSC work and the GCC warning pragmas apply
 	- Changed: [MinGW] fplAlignAs and fplMinAlignment take effect, aligned structs can change their layout
 	- Changed: Unused arguments and variables are marked with the internal macro FPL__UNUSED() instead of a (void) cast

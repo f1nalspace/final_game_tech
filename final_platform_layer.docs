@@ -3276,7 +3276,9 @@
 	@tableofcontents
 
 	FPL provides a couple of functions for querying and constructing calendar date and time values.<br>
-	A date time is stored in the @ref fplDateTime structure, which holds the Unix epoch (seconds since 1970-01-01), additional milliseconds and the UTC offset in minutes.<br>
+	A date time is stored in the @ref fplDateTime structure, which holds the epoch (seconds since 1970-01-01), additional milliseconds and the UTC offset in minutes.<br>
+	The epoch is the wall clock time at the UTC offset, and the UTC offset counts minutes east of UTC (ISO 8601), e.g. 60 for UTC+01:00 and -300 for UTC-05:00.<br>
+	So the Unix time of a date time is `epoch - utcOffset * 60`, and a date time names the same moment on every platform.<br>
 	<br>
 	@note Pre-1970 dates are not supported. The epoch field is unsigned and @ref fplDateTimeCreate() rejects any year below 1970.<br>
 	<br>
@@ -3304,6 +3306,7 @@
 	It returns a @ref fplDateTimeResult, which contains the year, month, day, hour, minute, second and millisecond.<br>
 	<br>
 	The @ref fplDateTimeType argument controls whether the components are computed in UTC or local time.<br>
+	Local is the time zone of this machine with the daylight saving time of that date, whatever UTC offset the date time has.<br>
 
 	@code{.c}
 	fplDateTime now = fplDateTimeQuery(fplDateTimeType_Local);
@@ -3319,7 +3322,7 @@
 	@section section_category_timings_datetime_create Create a date and time
 
 	You can construct a @ref fplDateTime from individual components by calling @ref fplDateTimeCreate() .<br>
-	It takes the year, month, day, hour, minute, second, millisecond and the UTC offset in minutes.<br>
+	It takes the year, month, day, hour, minute, second, millisecond and the UTC offset of that wall clock time in minutes east of UTC.<br>
 	<br>
 	The result is returned as a @ref fplDateTimeCreationResult. Always check the `success` field before using the resulting date time.<br>
 	If the creation fails, the `errors` field contains a combination of @ref fplDateTimeErrors flags describing which component was invalid.<br>
@@ -3342,7 +3345,7 @@
 	@section section_category_timings_datetime_notes Notes
 
 	- The @ref fplDateTime structure is the canonical storage format - convert it with @ref fplFormatDateTime() only when you need the individual fields.
-	- The `utcOffset` field is zero when the date time is UTC or +0, otherwise it holds the offset in minutes used to convert back into UTC.
+	- The `utcOffset` field is zero when the date time is UTC, otherwise it holds the offset in minutes east of UTC, e.g. 60 for 2026-12-21 15:00 in Berlin, which is 14:00 UTC.
 	- @ref fplDateTimeQuery() and @ref fplFormatDateTime() are platform functions, while @ref fplDateTimeCreate() is a common function available on all platforms.
 */
 
