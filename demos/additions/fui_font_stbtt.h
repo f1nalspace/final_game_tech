@@ -37,6 +37,13 @@ in one sitting and to replace with your own.
 The TrueType bytes are NOT copied and must outlive the font: kerning is asked for one pair at a time and
 is read straight out of them.
 
+Several ranges go into one atlas through fuiStbttBakeSettings.ranges, every other setting stays as it is:
+
+	static const fuiStbttCodePointRange ranges[] = { { 32, 224 }, { 0x20AC, 1 }, { 0x2500, 160 } };
+	fuiStbttBakeSettings settings = fuiStbttDefaultBakeSettings();
+	settings.ranges = ranges;
+	settings.rangeCount = 3;
+
 --- Preprocessor overrides ---
 
 	FUI_STBTT_IMPLEMENTATION      | Define in ONE translation unit to emit the implementation
@@ -46,6 +53,10 @@ is read straight out of them.
 	FUI_STBTT_ASSERT              | Defaults to FUI_ASSERT
 
 --- Changelog ---
+
+## v0.9.4
+- New: fuiStbttBakeSettings.ranges and rangeCount bake several codepoint ranges into one atlas
+- New: fuiStbttCodePointRange, fuiStbttFont.ranges and fuiStbttFont.rangeCount
 
 ## v0.9.3
 - Fixed: Kerning was read out of the font per PAIR, per character, on every measurement and every draw.
@@ -79,6 +90,14 @@ typedef struct fuiStbttGlyph {
 	bool isKnown;
 } fuiStbttGlyph;
 
+//! A contiguous run of codepoints to bake
+typedef struct fuiStbttCodePointRange {
+	//! First codepoint of the range
+	uint32_t firstCodePoint;
+	//! How many codepoints the range covers
+	uint32_t codePointCount;
+} fuiStbttCodePointRange;
+
 /**
 * @struct fuiStbttBakeSettings
 * @brief What to rasterize and how large. Pass null to @ref fuiStbttFontBake to take all of it as it comes.
@@ -96,6 +115,10 @@ typedef struct fuiStbttBakeSettings {
 	uint32_t atlasWidth;
 	//! Height of the atlas to pack into, in texels
 	uint32_t atlasHeight;
+	//! Several ranges to bake instead of firstCodePoint and codePointCount, or null for that one range. Copied by the bake
+	const fuiStbttCodePointRange *ranges;
+	//! How many ranges there are
+	uint32_t rangeCount;
 } fuiStbttBakeSettings;
 
 /**
@@ -112,16 +135,20 @@ typedef struct fuiStbttFont {
 	uint32_t atlasHeight;
 	//! Vertical metrics in font units, copied into the fuiFont as they are
 	fuiFontMetrics metrics;
-	//! One entry per codepoint of the baked range
+	//! One entry per baked codepoint, range after range
 	fuiStbttGlyph *glyphs;
-	//! Codepoint the glyph table starts at
+	//! First codepoint of the first range
 	uint32_t firstCodePoint;
-	//! How many entries the glyph table has
+	//! How many entries the glyph table has, all ranges together
 	uint32_t codePointCount;
-	//! Kerning of every pair of the baked range, in font units, or null when the range was too large to
-	//! table and the pairs are read out of the font one at a time instead. Row major, left codepoint first
+	//! The baked ranges, in the order their entries follow each other in the glyph table
+	fuiStbttCodePointRange *ranges;
+	//! How many ranges there are
+	uint32_t rangeCount;
+	//! Kerning of every pair of baked codepoints, in font units, or null when there were too many to table
+	//! and the pairs are read out of the font one at a time instead. Row major by glyph table entry, left first
 	float *kerningPairs;
-	//! False when every pair in the range came back zero, which is what lets the callback be dropped entirely
+	//! False when every baked pair came back zero, which is what lets the callback be dropped entirely
 	bool hasAnyKerning;
 	//! The stbtt_fontinfo, kept alive for the codepoints the baked table does not cover
 	void *fontInfo;
@@ -135,18 +162,19 @@ typedef struct fuiStbttFont {
 
 /**
 * @brief Returns the settings a bake takes when it is given none.
-* @return Returns 32 pixels, the printable ASCII range, and a 256 by 256 atlas.
+* @return Returns 32 pixels, the printable ASCII range, a 256 by 256 atlas and no further ranges.
 */
 fui_api fuiStbttBakeSettings fuiStbttDefaultBakeSettings(void);
 
 /**
-* @brief Rasterizes a range of a TrueType font into a coverage atlas and builds its glyph table.
+* @brief Rasterizes one or several codepoint ranges of a TrueType font into one coverage atlas and builds its glyph table.
 * @param[out] font Receives the baked font @ref fuiStbttFont.
 * @param[in] ttfData The TrueType file's bytes. NOT copied - they must outlive the font.
 * @param[in] settings What to bake @ref fuiStbttBakeSettings, or null for @ref fuiStbttDefaultBakeSettings.
-* @return Returns true when the whole range was baked.
-* @note An atlas too small to hold the range is a FAILURE, not a partial bake. Half an alphabet that only
+* @return Returns true when every range was baked.
+* @note An atlas too small to hold the ranges is a FAILURE, not a partial bake. Half an alphabet that only
 *       goes missing at run time is worse than a bake that says so.
+* @note A range with no codepoints in it is a failure as well.
 * @note Release it with @ref fuiStbttFontRelease.
 */
 fui_api bool fuiStbttFontBake(fuiStbttFont *font, const void *ttfData, const fuiStbttBakeSettings *settings);
@@ -249,7 +277,24 @@ fui_api fuiStbttBakeSettings fuiStbttDefaultBakeSettings(void) {
 	result.codePointCount = FUI__STBTT_DEFAULT_CODEPOINT_COUNT;
 	result.atlasWidth = FUI__STBTT_DEFAULT_ATLAS_SIDE;
 	result.atlasHeight = FUI__STBTT_DEFAULT_ATLAS_SIDE;
+	result.ranges = fui_null;
+	result.rangeCount = 0;
 	return(result);
+}
+
+//! Finds the glyph table entry of a codepoint, range after range. A handful of ranges, the first usually ASCII, so a walk beats a search
+static bool fui__StbttFindTableIndex(const fuiStbttFont *font, const uint32_t codePoint, uint32_t *outTableIndex) {
+	uint32_t rangeStart = 0;
+	for(uint32_t rangeIndex = 0; rangeIndex < font->rangeCount; ++rangeIndex) {
+		const fuiStbttCodePointRange *range = &font->ranges[rangeIndex];
+		bool isInRange = (codePoint >= range->firstCodePoint) && ((codePoint - range->firstCodePoint) < range->codePointCount);
+		if(isInRange) {
+			*outTableIndex = rangeStart + (codePoint - range->firstCodePoint);
+			return(true);
+		}
+		rangeStart += range->codePointCount;
+	}
+	return(false);
 }
 
 //! Answers one codepoint out of the baked table. The glyph callback final_ui.h calls per character
@@ -258,11 +303,9 @@ static bool fui__StbttGetGlyph(void *userData, uint32_t codePoint, fuiGlyph *out
 	if(font == fui_null || font->glyphs == fui_null || outGlyph == fui_null) {
 		return(false);
 	}
-	if(codePoint < font->firstCodePoint) {
-		return(false);
-	}
-	uint32_t glyphIndex = codePoint - font->firstCodePoint;
-	if(glyphIndex >= font->codePointCount) {
+	uint32_t glyphIndex = 0;
+	bool isBaked = fui__StbttFindTableIndex(font, codePoint, &glyphIndex);
+	if(!isBaked) {
 		return(false);
 	}
 	const fuiStbttGlyph *entry = &font->glyphs[glyphIndex];
@@ -284,9 +327,9 @@ static bool fui__StbttGetGlyph(void *userData, uint32_t codePoint, fuiGlyph *out
 	twice to turn the two codepoints into glyph indices and then binary searches the kerning table. It
 	measured at over eighty percent of the whole frame.
 
-	So the baked range gets a real table, one entry per PAIR, filled once at bake time. A range of
-	printable ASCII is 95 by 95, which is thirty six kilobytes and one indexed read per call. A range too
-	large to table that way falls through to the old path, which is still correct, just slow.
+	So the baked codepoints get a real table, one entry per PAIR, filled once at bake time. A range of
+	printable ASCII is 95 by 95, which is thirty six kilobytes and one indexed read per call. Ranges too
+	large to table that way fall through to the old path, which is still correct, just slow.
 */
 static float fui__StbttGetKerning(void *userData, uint32_t leftCodePoint, uint32_t rightCodePoint) {
 	fuiStbttFont *font = (fuiStbttFont *)userData;
@@ -294,15 +337,15 @@ static float fui__StbttGetKerning(void *userData, uint32_t leftCodePoint, uint32
 		return(0.0f);
 	}
 
-	uint32_t firstCodePoint = font->firstCodePoint;
-	uint32_t codePointCount = font->codePointCount;
-	bool leftIsInRange = (leftCodePoint >= firstCodePoint) && ((leftCodePoint - firstCodePoint) < codePointCount);
-	bool rightIsInRange = (rightCodePoint >= firstCodePoint) && ((rightCodePoint - firstCodePoint) < codePointCount);
-	if(font->kerningPairs != fui_null && leftIsInRange && rightIsInRange) {
-		size_t leftIndex = (size_t)(leftCodePoint - firstCodePoint);
-		size_t rightIndex = (size_t)(rightCodePoint - firstCodePoint);
-		size_t pairIndex = leftIndex * (size_t)codePointCount + rightIndex;
-		return(font->kerningPairs[pairIndex]);
+	if(font->kerningPairs != fui_null) {
+		uint32_t leftIndex = 0;
+		uint32_t rightIndex = 0;
+		bool leftIsBaked = fui__StbttFindTableIndex(font, leftCodePoint, &leftIndex);
+		bool rightIsBaked = fui__StbttFindTableIndex(font, rightCodePoint, &rightIndex);
+		if(leftIsBaked && rightIsBaked) {
+			size_t pairIndex = (size_t)leftIndex * (size_t)font->codePointCount + (size_t)rightIndex;
+			return(font->kerningPairs[pairIndex]);
+		}
 	}
 
 	if(font->fontInfo == fui_null) {
@@ -329,7 +372,26 @@ fui_api bool fuiStbttFontBake(fuiStbttFont *font, const void *ttfData, const fui
 	FUI_STBTT_MEMSET(font, 0, sizeof(*font));
 
 	fuiStbttBakeSettings resolved = (settings != fui_null) ? *settings : fuiStbttDefaultBakeSettings();
-	bool settingsAreUsable = (resolved.pixelHeight > 0.0f) && (resolved.codePointCount > 0) && (resolved.atlasWidth > 0) && (resolved.atlasHeight > 0);
+
+	// Without ranges the one range of the settings is baked, so both ways go down the same path.
+	fuiStbttCodePointRange singleRange;
+	singleRange.firstCodePoint = resolved.firstCodePoint;
+	singleRange.codePointCount = resolved.codePointCount;
+	bool hasRanges = (resolved.ranges != fui_null) && (resolved.rangeCount > 0);
+	const fuiStbttCodePointRange *requestedRanges = hasRanges ? resolved.ranges : &singleRange;
+	const uint32_t singleRangeCount = 1;
+	uint32_t rangeCount = hasRanges ? resolved.rangeCount : singleRangeCount;
+
+	uint32_t totalCodePointCount = 0;
+	bool everyRangeHasCodePoints = true;
+	for(uint32_t rangeIndex = 0; rangeIndex < rangeCount; ++rangeIndex) {
+		uint32_t rangeCodePointCount = requestedRanges[rangeIndex].codePointCount;
+		if(rangeCodePointCount == 0) {
+			everyRangeHasCodePoints = false;
+		}
+		totalCodePointCount += rangeCodePointCount;
+	}
+	bool settingsAreUsable = (resolved.pixelHeight > 0.0f) && everyRangeHasCodePoints && (resolved.atlasWidth > 0) && (resolved.atlasHeight > 0);
 	if(!settingsAreUsable) {
 		return(false);
 	}
@@ -347,10 +409,16 @@ fui_api bool fuiStbttFontBake(fuiStbttFont *font, const void *ttfData, const fui
 	}
 
 	size_t atlasByteCount = (size_t)resolved.atlasWidth * (size_t)resolved.atlasHeight;
+	size_t rangesByteCount = (size_t)rangeCount * sizeof(fuiStbttCodePointRange);
+	size_t packRangesByteCount = (size_t)rangeCount * sizeof(stbtt_pack_range);
 	unsigned char *atlasPixels = (unsigned char *)FUI_STBTT_MALLOC(atlasByteCount);
-	fuiStbttGlyph *glyphs = (fuiStbttGlyph *)FUI_STBTT_MALLOC((size_t)resolved.codePointCount * sizeof(fuiStbttGlyph));
-	stbtt_packedchar *packedCharacters = (stbtt_packedchar *)FUI_STBTT_MALLOC((size_t)resolved.codePointCount * sizeof(stbtt_packedchar));
-	if(atlasPixels == fui_null || glyphs == fui_null || packedCharacters == fui_null) {
+	fuiStbttGlyph *glyphs = (fuiStbttGlyph *)FUI_STBTT_MALLOC((size_t)totalCodePointCount * sizeof(fuiStbttGlyph));
+	stbtt_packedchar *packedCharacters = (stbtt_packedchar *)FUI_STBTT_MALLOC((size_t)totalCodePointCount * sizeof(stbtt_packedchar));
+	fuiStbttCodePointRange *bakedRanges = (fuiStbttCodePointRange *)FUI_STBTT_MALLOC(rangesByteCount);
+	stbtt_pack_range *packRanges = (stbtt_pack_range *)FUI_STBTT_MALLOC(packRangesByteCount);
+	if(atlasPixels == fui_null || glyphs == fui_null || packedCharacters == fui_null || bakedRanges == fui_null || packRanges == fui_null) {
+		FUI_STBTT_FREE(packRanges);
+		FUI_STBTT_FREE(bakedRanges);
 		FUI_STBTT_FREE(packedCharacters);
 		FUI_STBTT_FREE(glyphs);
 		FUI_STBTT_FREE(atlasPixels);
@@ -358,7 +426,23 @@ fui_api bool fuiStbttFontBake(fuiStbttFont *font, const void *ttfData, const fui
 		return(false);
 	}
 	FUI_STBTT_MEMSET(atlasPixels, 0, atlasByteCount);
-	FUI_STBTT_MEMSET(glyphs, 0, (size_t)resolved.codePointCount * sizeof(fuiStbttGlyph));
+	FUI_STBTT_MEMSET(glyphs, 0, (size_t)totalCodePointCount * sizeof(fuiStbttGlyph));
+	FUI_STBTT_MEMSET(packRanges, 0, packRangesByteCount);
+
+	// Every range packs into its own stretch of ONE packed character array, so a glyph table entry and its
+	// packed character share an index whichever range they came from.
+	uint32_t rangeStart = 0;
+	for(uint32_t rangeIndex = 0; rangeIndex < rangeCount; ++rangeIndex) {
+		const fuiStbttCodePointRange *requestedRange = &requestedRanges[rangeIndex];
+		bakedRanges[rangeIndex] = *requestedRange;
+		stbtt_pack_range *packRange = &packRanges[rangeIndex];
+		packRange->font_size = resolved.pixelHeight;
+		packRange->first_unicode_codepoint_in_range = (int)requestedRange->firstCodePoint;
+		packRange->array_of_unicode_codepoints = fui_null;
+		packRange->num_chars = (int)requestedRange->codePointCount;
+		packRange->chardata_for_range = &packedCharacters[rangeStart];
+		rangeStart += requestedRange->codePointCount;
+	}
 
 	// Oversampling stays at one by one on purpose. It sharpens small text by packing the glyph at a higher
 	// resolution, but only a sampler that knows it was done gets that back - and a backend handed a plain
@@ -367,6 +451,8 @@ fui_api bool fuiStbttFontBake(fuiStbttFont *font, const void *ttfData, const fui
 	const int noPaddingBetweenGlyphs = 1;
 	stbtt_pack_context packContext;
 	if(!stbtt_PackBegin(&packContext, atlasPixels, (int)resolved.atlasWidth, (int)resolved.atlasHeight, 0, noPaddingBetweenGlyphs, fui_null)) {
+		FUI_STBTT_FREE(packRanges);
+		FUI_STBTT_FREE(bakedRanges);
 		FUI_STBTT_FREE(packedCharacters);
 		FUI_STBTT_FREE(glyphs);
 		FUI_STBTT_FREE(atlasPixels);
@@ -374,9 +460,11 @@ fui_api bool fuiStbttFontBake(fuiStbttFont *font, const void *ttfData, const fui
 		return(false);
 	}
 	stbtt_PackSetOversampling(&packContext, (unsigned int)noOversampling, (unsigned int)noOversampling);
-	int packedTheWholeRange = stbtt_PackFontRange(&packContext, fontBytes, firstFontInTheFile, resolved.pixelHeight, (int)resolved.firstCodePoint, (int)resolved.codePointCount, packedCharacters);
+	int packedEveryRange = stbtt_PackFontRanges(&packContext, fontBytes, firstFontInTheFile, packRanges, (int)rangeCount);
 	stbtt_PackEnd(&packContext);
-	if(!packedTheWholeRange) {
+	FUI_STBTT_FREE(packRanges);
+	if(!packedEveryRange) {
+		FUI_STBTT_FREE(bakedRanges);
 		FUI_STBTT_FREE(packedCharacters);
 		FUI_STBTT_FREE(glyphs);
 		FUI_STBTT_FREE(atlasPixels);
@@ -398,8 +486,10 @@ fui_api bool fuiStbttFontBake(fuiStbttFont *font, const void *ttfData, const fui
 	font->atlasWidth = resolved.atlasWidth;
 	font->atlasHeight = resolved.atlasHeight;
 	font->glyphs = glyphs;
-	font->firstCodePoint = resolved.firstCodePoint;
-	font->codePointCount = resolved.codePointCount;
+	font->firstCodePoint = bakedRanges[0].firstCodePoint;
+	font->codePointCount = totalCodePointCount;
+	font->ranges = bakedRanges;
+	font->rangeCount = rangeCount;
 	font->fontInfo = fontInfo;
 	font->ttfData = fontBytes;
 	font->bakedPixelHeight = resolved.pixelHeight;
@@ -411,49 +501,53 @@ fui_api bool fuiStbttFontBake(fuiStbttFont *font, const void *ttfData, const fui
 	font->metrics.descent = (float)(-rawDescent) * rawToFontUnits;
 	font->metrics.lineHeight = (float)(rawAscent - rawDescent + rawLineGap) * rawToFontUnits;
 
-	for(uint32_t glyphIndex = 0; glyphIndex < resolved.codePointCount; ++glyphIndex) {
-		uint32_t codePoint = resolved.firstCodePoint + glyphIndex;
+	uint32_t glyphIndex = 0;
+	for(uint32_t rangeIndex = 0; rangeIndex < rangeCount; ++rangeIndex) {
+		const fuiStbttCodePointRange *bakedRange = &bakedRanges[rangeIndex];
+		for(uint32_t indexInRange = 0; indexInRange < bakedRange->codePointCount; ++indexInRange, ++glyphIndex) {
+			uint32_t codePoint = bakedRange->firstCodePoint + indexInRange;
 
-		// The pen starts at the origin, so the quad comes back as the offset from the pen to the glyph's
-		// top-left corner and the pen is left holding this glyph's advance.
-		float penX = 0.0f;
-		float penY = 0.0f;
-		stbtt_aligned_quad quad;
-		const int doNotAlignToInteger = 0;
-		stbtt_GetPackedQuad(packedCharacters, (int)resolved.atlasWidth, (int)resolved.atlasHeight, (int)glyphIndex, &penX, &penY, &quad, doNotAlignToInteger);
+			// The pen starts at the origin, so the quad comes back as the offset from the pen to the glyph's
+			// top-left corner and the pen is left holding this glyph's advance.
+			float penX = 0.0f;
+			float penY = 0.0f;
+			stbtt_aligned_quad quad;
+			const int doNotAlignToInteger = 0;
+			stbtt_GetPackedQuad(packedCharacters, (int)resolved.atlasWidth, (int)resolved.atlasHeight, (int)glyphIndex, &penX, &penY, &quad, doNotAlignToInteger);
 
-		fuiStbttGlyph *entry = &glyphs[glyphIndex];
-		int indexInFont = stbtt_FindGlyphIndex(fontInfo, (int)codePoint);
-		entry->indexInFont = (int32_t)indexInFont;
-		entry->isKnown = (indexInFont != FUI__STBTT_MISSING_GLYPH_INDEX);
-		entry->glyph.offset = fuiV2(quad.x0 / resolved.pixelHeight, quad.y0 / resolved.pixelHeight);
-		entry->glyph.size = fuiV2((quad.x1 - quad.x0) / resolved.pixelHeight, (quad.y1 - quad.y0) / resolved.pixelHeight);
-		entry->glyph.uvMin = fuiV2(quad.s0, quad.t0);
-		entry->glyph.uvMax = fuiV2(quad.s1, quad.t1);
-		entry->glyph.advance = penX / resolved.pixelHeight;
+			fuiStbttGlyph *entry = &glyphs[glyphIndex];
+			int indexInFont = stbtt_FindGlyphIndex(fontInfo, (int)codePoint);
+			entry->indexInFont = (int32_t)indexInFont;
+			entry->isKnown = (indexInFont != FUI__STBTT_MISSING_GLYPH_INDEX);
+			entry->glyph.offset = fuiV2(quad.x0 / resolved.pixelHeight, quad.y0 / resolved.pixelHeight);
+			entry->glyph.size = fuiV2((quad.x1 - quad.x0) / resolved.pixelHeight, (quad.y1 - quad.y0) / resolved.pixelHeight);
+			entry->glyph.uvMin = fuiV2(quad.s0, quad.t0);
+			entry->glyph.uvMax = fuiV2(quad.s1, quad.t1);
+			entry->glyph.advance = penX / resolved.pixelHeight;
+		}
 	}
 	FUI_STBTT_FREE(packedCharacters);
 
 	/*
 		The kerning table.
 
-		Every pair of the baked range, resolved once, so the callback that runs per character of every
+		Every pair of baked codepoints, resolved once, so the callback that runs per character of every
 		string is an array read. The glyph indices were resolved in the loop above, so this asks the font
 		by GLYPH and never touches the character map again.
 
-		A range too large to table is left alone: the callback falls back to reading the font per pair,
+		Ranges too large to table are left alone: the callback falls back to reading the font per pair,
 		which is what this used to do for everything.
 	*/
 	font->kerningPairs = fui_null;
 	font->hasAnyKerning = false;
-	if(resolved.codePointCount <= FUI__STBTT_MAX_KERNED_CODEPOINTS) {
-		size_t pairCount = (size_t)resolved.codePointCount * (size_t)resolved.codePointCount;
+	if(totalCodePointCount <= FUI__STBTT_MAX_KERNED_CODEPOINTS) {
+		size_t pairCount = (size_t)totalCodePointCount * (size_t)totalCodePointCount;
 		float *kerningPairs = (float *)FUI_STBTT_MALLOC(pairCount * sizeof(float));
 		if(kerningPairs != fui_null) {
-			for(uint32_t leftIndex = 0; leftIndex < resolved.codePointCount; ++leftIndex) {
+			for(uint32_t leftIndex = 0; leftIndex < totalCodePointCount; ++leftIndex) {
 				int leftGlyph = (int)glyphs[leftIndex].indexInFont;
-				size_t rowBase = (size_t)leftIndex * (size_t)resolved.codePointCount;
-				for(uint32_t rightIndex = 0; rightIndex < resolved.codePointCount; ++rightIndex) {
+				size_t rowBase = (size_t)leftIndex * (size_t)totalCodePointCount;
+				for(uint32_t rightIndex = 0; rightIndex < totalCodePointCount; ++rightIndex) {
 					int rightGlyph = (int)glyphs[rightIndex].indexInFont;
 					int rawKerning = 0;
 					// A pair the font has no glyph for on either side cannot kern, and asking would walk
@@ -473,7 +567,7 @@ fui_api bool fuiStbttFontBake(fuiStbttFont *font, const void *ttfData, const fui
 			font->kerningPairs = kerningPairs;
 		}
 	} else {
-		// Nothing is known about a range that was not tabled, so the callback has to stay wired up.
+		// Nothing is known about pairs that were not tabled, so the callback has to stay wired up.
 		font->hasAnyKerning = true;
 	}
 
@@ -493,6 +587,7 @@ fui_api void fuiStbttFontRelease(fuiStbttFont *font) {
 		return;
 	}
 	FUI_STBTT_FREE(font->glyphs);
+	FUI_STBTT_FREE(font->ranges);
 	FUI_STBTT_FREE(font->kerningPairs);
 	FUI_STBTT_FREE(font->atlasPixels);
 	FUI_STBTT_FREE(font->fontInfo);
@@ -506,7 +601,7 @@ fui_api fuiFont fuiStbttFontToFuiFont(fuiStbttFont *font, const fuiTextureId atl
 		return(result);
 	}
 	result.getGlyph = fui__StbttGetGlyph;
-	// A font whose whole baked range kerns to zero is handed back with NO kerning callback at all, which
+	// A font whose every baked pair kerns to zero is handed back with NO kerning callback at all, which
 	// is one indirect call per character that never happens. Plenty of faces are like this.
 	result.getKerning = font->hasAnyKerning ? fui__StbttGetKerning : fui_null;
 	// No measureText fast path: summing the advances final_ui.h already asks for cannot disagree with
