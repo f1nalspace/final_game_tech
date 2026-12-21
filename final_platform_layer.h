@@ -5335,14 +5335,16 @@ typedef enum fplDateTimeType {
 /**
 * @struct fplDateTime
 * @brief Stores a date and time with milliseconds, including the UTC offset.
+* @details The epoch holds the wall clock time at the UTC offset, so the Unix time of the same moment is `epoch - utcOffset * 60`.
+* The meaning is the same on every platform, a stored date time names the same moment everywhere.
 * @note Pre-1970 dates are intentionally not supported — `epoch` is unsigned and `fplDateTimeCreate` rejects `year < 1970`.
 */
 typedef struct fplDateTime {
-	//! Unix epoch in seconds since 1970-01-01 00:00:00. Unsigned because pre-1970 dates are not supported.
+	//! Seconds since 1970-01-01 00:00:00 of the wall clock time at the UTC offset, the Unix time when the offset is zero. Unsigned because pre-1970 dates are not supported.
 	uint64_t epoch;
 	//! Milliseconds that are added after the epoch.
 	uint32_t milliseconds;
-	//! UTC offset in minutes, to convert back into UTC format. This is zero when the date time is UTC or +0.
+	//! UTC offset in minutes east of UTC (ISO 8601), e.g. 60 for UTC+01:00 and -300 for UTC-05:00. This is zero when the date time is UTC.
 	int32_t utcOffset;
 } fplDateTime;
 
@@ -5392,7 +5394,7 @@ typedef struct fplDateTimeCreationResult {
 * @param[in] minute The minute in range of 0-59.
 * @param[in] second The second in range of 0-59.
 * @param[in] millisecond The millisecond in range of 0-999.
-* @param[in] utcOffset The UTC offset in minutes.
+* @param[in] utcOffset The UTC offset of the given wall clock time in minutes east of UTC, e.g. 60 for UTC+01:00 and -300 for UTC-05:00.
 * @return Returns the created date time structure as @ref fplDateTime.
 * @note If invalid arguments are passed, an empty date time is returned instead.
 */
@@ -5424,7 +5426,7 @@ typedef struct fplDateTimeResult {
 /**
 * @brief Gets the current date and time in the specified format (UTC or local).
 * @param[in] type The target date time format as @ref fplDateTimeType.
-* @return Returns the date time structure as @ref fplDateTime.
+* @return Returns the date time structure as @ref fplDateTime, with the UTC offset zero for UTC and the current offset of this machine for local.
 */
 fpl_platform_api fplDateTime fplDateTimeQuery(const fplDateTimeType type);
 
@@ -5433,6 +5435,7 @@ fpl_platform_api fplDateTime fplDateTimeQuery(const fplDateTimeType type);
 * @param[in] dateTime The date time as @ref fplDateTime.
 * @param[in] type The target date time format as @ref fplDateTimeType.
 * @return Returns the computed date time fields as @ref fplDateTimeResult.
+* @note Local is the time zone of this machine with the daylight saving time of that date, whatever UTC offset the date time has.
 */
 fpl_platform_api fplDateTimeResult fplFormatDateTime(const fplDateTime dateTime, const fplDateTimeType type);
 
@@ -28707,112 +28710,98 @@ fpl_platform_api fplMilliseconds fplMillisecondsQuery(void) {
 	return(result);
 }
 
-fpl_platform_api fplDateTime fplDateTimeQuery(const fplDateTimeType type) {
-	const uint64_t EPOCH_DIFFERENCE_FILETIME = 116444736000000000ULL; // difference between 1601 and 1970 in 100-ns intervals
-	const uint64_t HUNDRED_NANOSECONDS_PER_SECOND = 10000000ULL; // Constants for time conversion
+// 100-ns intervals of a FILETIME between 1601-01-01 and the Unix epoch 1970-01-01
+#define FPL__WIN32_FILETIME_UNIX_EPOCH_DIFFERENCE 116444736000000000ULL
+#define FPL__WIN32_FILETIME_INTERVALS_PER_MILLISECOND 10000ULL
+#define FPL__WIN32_FILETIME_INTERVALS_PER_SECOND 10000000ULL
+#define FPL__WIN32_FILETIME_INTERVALS_PER_MINUTE 600000000ULL
 
+fpl_internal uint64_t fpl__Win32IntervalsFromFileTime(const FILETIME fileTime) {
+	ULARGE_INTEGER value = fplZeroInit;
+	value.LowPart = fileTime.dwLowDateTime;
+	value.HighPart = fileTime.dwHighDateTime;
+	uint64_t result = value.QuadPart;
+	return result;
+}
+
+fpl_internal FILETIME fpl__Win32FileTimeFromIntervals(const uint64_t intervals) {
+	ULARGE_INTEGER value = fplZeroInit;
+	value.QuadPart = intervals;
+	FILETIME result = fplZeroInit;
+	result.dwLowDateTime = value.LowPart;
+	result.dwHighDateTime = value.HighPart;
+	return result;
+}
+
+// Converts a UTC time into the local wall clock time of this machine, with the daylight saving time that applies at that moment
+fpl_internal bool fpl__Win32UTCToLocalSystemTime(const FILETIME utcFileTime, SYSTEMTIME *outLocalTime) {
+	SYSTEMTIME utcSystemTime;
+	if (!FileTimeToSystemTime(&utcFileTime, &utcSystemTime)) {
+		return false;
+	}
+	if (!SystemTimeToTzSpecificLocalTime(fpl_null, &utcSystemTime, outLocalTime)) {
+		return false;
+	}
+	return true;
+}
+
+fpl_platform_api fplDateTime fplDateTimeQuery(const fplDateTimeType type) {
 	fplDateTime result = fplZeroInit;
 
-	// Get current system time in UTC
-	SYSTEMTIME st = fplZeroInit;
-	GetSystemTime(&st);
+	// A date time stores milliseconds only, and the local time goes through a SYSTEMTIME that has no finer unit
+	FILETIME preciseUTCFileTime;
+	GetSystemTimeAsFileTime(&preciseUTCFileTime);
+	uint64_t preciseUTCIntervals = fpl__Win32IntervalsFromFileTime(preciseUTCFileTime);
+	uint64_t utcIntervals = preciseUTCIntervals - (preciseUTCIntervals % FPL__WIN32_FILETIME_INTERVALS_PER_MILLISECOND);
 
-	// Convert SYSTEMTIME to FILETIME
-	FILETIME ft = fplZeroInit;
-	SystemTimeToFileTime(&st, &ft);
-
-	ULARGE_INTEGER ull = fplZeroInit;
-	ull.LowPart = ft.dwLowDateTime;
-	ull.HighPart = ft.dwHighDateTime;
-
-	// Convert FILETIME (100-ns intervals since 1601) to Unix epoch seconds
-	uint64_t total100ns = ull.QuadPart;
-
-	// Get timezone offset in minutes
-	TIME_ZONE_INFORMATION tzi = fplZeroInit;
-	DWORD tzi_status = GetTimeZoneInformation(&tzi);
-	LONG offsetMinutes = tzi.Bias;
-	if (tzi_status == TIME_ZONE_ID_DAYLIGHT) {
-		offsetMinutes += tzi.DaylightBias;
-	} else if (tzi_status == TIME_ZONE_ID_STANDARD) {
-		offsetMinutes += tzi.StandardBias;
-	}
-
-	// Subtract the difference between FILETIME epoch and Unix epoch
-	uint64_t unixTime100ns = total100ns - EPOCH_DIFFERENCE_FILETIME;
-
+	// The epoch is the wall clock time at the UTC offset, which is minutes east of UTC
+	uint64_t wallClockIntervals = utcIntervals;
+	int32_t utcOffsetMinutes = 0;
 	if (type == fplDateTimeType_Local) {
-		int64_t sec100Nanos = offsetMinutes * 60ULL * HUNDRED_NANOSECONDS_PER_SECOND;
-		unixTime100ns -= sec100Nanos;
+		FILETIME utcFileTime = fpl__Win32FileTimeFromIntervals(utcIntervals);
+		SYSTEMTIME localSystemTime;
+		FILETIME localFileTime;
+		if (fpl__Win32UTCToLocalSystemTime(utcFileTime, &localSystemTime) && SystemTimeToFileTime(&localSystemTime, &localFileTime)) {
+			uint64_t localIntervals = fpl__Win32IntervalsFromFileTime(localFileTime);
+			int64_t offsetIntervals = (int64_t)(localIntervals - utcIntervals);
+			utcOffsetMinutes = (int32_t)(offsetIntervals / (int64_t)FPL__WIN32_FILETIME_INTERVALS_PER_MINUTE);
+			wallClockIntervals = localIntervals;
+		}
 	}
 
-	// Calculate seconds and milliseconds
-	result.epoch = unixTime100ns / HUNDRED_NANOSECONDS_PER_SECOND;
-	result.milliseconds = (uint32_t)((unixTime100ns % HUNDRED_NANOSECONDS_PER_SECOND) / 10000);
-
-	// Windows Bias is minutes west of UTC, so negate to get offset relative to UTC
-	if (type == fplDateTimeType_Local) {
-		result.utcOffset = offsetMinutes;
-	} else {
-		result.utcOffset = 0;
-	}
-
+	uint64_t unixIntervals = wallClockIntervals - FPL__WIN32_FILETIME_UNIX_EPOCH_DIFFERENCE;
+	uint64_t intervalsInSecond = unixIntervals % FPL__WIN32_FILETIME_INTERVALS_PER_SECOND;
+	result.epoch = unixIntervals / FPL__WIN32_FILETIME_INTERVALS_PER_SECOND;
+	result.milliseconds = (uint32_t)(intervalsInSecond / FPL__WIN32_FILETIME_INTERVALS_PER_MILLISECOND);
+	result.utcOffset = utcOffsetMinutes;
 	return result;
 }
 
 fpl_platform_api fplDateTimeResult fplFormatDateTime(const fplDateTime dateTime, const fplDateTimeType type) {
-	const uint64_t EPOCH_DIFFERENCE_FILETIME = 116444736000000000ULL; // difference between 1601 and 1970 in 100-ns intervals
-	const uint64_t HUNDRED_NANOSECONDS_PER_SECOND = 10000000ULL; // Constants for time conversion
-
 	fplDateTimeResult result = fplZeroInit;
 
-	// Convert unix epoch + offset (in minutes) + milliseconds to FILETIME
-	// FILETIME uses 100-nanosecond intervals since 1601
-	uint64_t total100ns = (dateTime.epoch * HUNDRED_NANOSECONDS_PER_SECOND) +
-		((uint64_t)dateTime.milliseconds * 10000);
+	// The epoch is the wall clock time at the UTC offset, which is minutes east of UTC, taking the offset off gives the UTC time
+	uint64_t epochIntervals = dateTime.epoch * FPL__WIN32_FILETIME_INTERVALS_PER_SECOND;
+	uint64_t millisecondIntervals = (uint64_t)dateTime.milliseconds * FPL__WIN32_FILETIME_INTERVALS_PER_MILLISECOND;
+	int64_t offsetIntervals = (int64_t)dateTime.utcOffset * (int64_t)FPL__WIN32_FILETIME_INTERVALS_PER_MINUTE;
+	uint64_t utcIntervals = FPL__WIN32_FILETIME_UNIX_EPOCH_DIFFERENCE + epochIntervals + millisecondIntervals - (uint64_t)offsetIntervals;
+	FILETIME utcFileTime = fpl__Win32FileTimeFromIntervals(utcIntervals);
 
-// Convert back into UTC
-	if (dateTime.utcOffset != 0) {
-		int64_t secs100ns = dateTime.utcOffset * 60ULL * HUNDRED_NANOSECONDS_PER_SECOND;
-		total100ns += secs100ns;
-	}
-
-	// Adjust for offset if converting to local time
+	SYSTEMTIME systemTime;
+	bool converted;
 	if (type == fplDateTimeType_Local) {
-		TIME_ZONE_INFORMATION tzi = fplZeroInit;
-		DWORD tzi_status = GetTimeZoneInformation(&tzi);
-		LONG offsetMinutes = tzi.Bias;
-		if (tzi_status == TIME_ZONE_ID_DAYLIGHT) {
-			offsetMinutes += tzi.DaylightBias;
-		} else if (tzi_status == TIME_ZONE_ID_STANDARD) {
-			offsetMinutes += tzi.StandardBias;
-		}
-
-		// offset is in minutes; convert to seconds and add
-		int64_t offsetInSec = (int64_t)offsetMinutes * 60 * -1;
-		total100ns += offsetInSec * HUNDRED_NANOSECONDS_PER_SECOND;
+		converted = fpl__Win32UTCToLocalSystemTime(utcFileTime, &systemTime);
+	} else {
+		converted = FileTimeToSystemTime(&utcFileTime, &systemTime) != FALSE;
 	}
-
-	// Add difference between Unix epoch (1970) and FILETIME epoch (1601)
-	total100ns += EPOCH_DIFFERENCE_FILETIME;
-
-	ULARGE_INTEGER ull = fplZeroInit;
-	ull.QuadPart = total100ns;
-
-	FILETIME ft = fplZeroInit;
-	ft.dwLowDateTime = ull.LowPart;
-	ft.dwHighDateTime = ull.HighPart;
-
-	SYSTEMTIME st;
-	BOOL res = FileTimeToSystemTime(&ft, &st);
-	if (res) {
-		result.year = (uint16_t)st.wYear;
-		result.month = (uint8_t)st.wMonth;
-		result.day = (uint8_t)st.wDay;
-		result.hour = (uint8_t)st.wHour;
-		result.minute = (uint8_t)st.wMinute;
-		result.second = (uint8_t)st.wSecond;
-		result.millisecond = (uint16_t)st.wMilliseconds;
+	if (converted) {
+		result.year = (uint16_t)systemTime.wYear;
+		result.month = (uint8_t)systemTime.wMonth;
+		result.day = (uint8_t)systemTime.wDay;
+		result.hour = (uint8_t)systemTime.wHour;
+		result.minute = (uint8_t)systemTime.wMinute;
+		result.second = (uint8_t)systemTime.wSecond;
+		result.millisecond = (uint16_t)systemTime.wMilliseconds;
 	}
 
 	return result;
@@ -34594,17 +34583,22 @@ fpl_platform_api fplDateTime fplDateTimeQuery(const fplDateTimeType type) {
 		return dateTime;
 	}
 
+	const int64_t secondsPerMinute = 60;
+
 	dateTime.epoch = (uint64_t)tv.tv_sec;
 	dateTime.milliseconds = (uint32_t)(tv.tv_usec / 1000);
+	dateTime.utcOffset = 0;
 
-	if (type == fplDateTimeType_UTC) {
-		dateTime.utcOffset = 0;
-	} else {
+	// The epoch is the wall clock time at the UTC offset, which is minutes east of UTC like tm_gmtoff
+	if (type == fplDateTimeType_Local) {
 		time_t rawtime = tv.tv_sec;
 		struct tm localStorage;
 		struct tm *localTime = localtime_r(&rawtime, &localStorage);
 		if (localTime != fpl_null) {
-			dateTime.utcOffset = (localTime->tm_gmtoff / 60);
+			int32_t utcOffsetMinutes = (int32_t)(localTime->tm_gmtoff / secondsPerMinute);
+			int64_t wallClockSeconds = (int64_t)tv.tv_sec + utcOffsetMinutes * secondsPerMinute;
+			dateTime.epoch = (uint64_t)wallClockSeconds;
+			dateTime.utcOffset = utcOffsetMinutes;
 		}
 	}
 
@@ -34612,14 +34606,13 @@ fpl_platform_api fplDateTime fplDateTimeQuery(const fplDateTimeType type) {
 }
 
 fpl_platform_api fplDateTimeResult fplFormatDateTime(const fplDateTime dateTime, const fplDateTimeType type) {
+	const time_t secondsPerMinute = 60;
+
 	fplDateTimeResult result = fplZeroInit;
 
-	// Convert local epoch + utcOffset back to UTC epoch before applying format
-	// utcOffset is in minutes. Convert to seconds.
-	time_t correctedEpoch = (time_t)(dateTime.epoch);
-	if (dateTime.utcOffset != 0) {
-		correctedEpoch -= (dateTime.utcOffset * 60);
-	}
+	// The epoch is the wall clock time at the UTC offset, which is minutes east of UTC, taking the offset off gives the UTC time
+	time_t offsetSeconds = (time_t)dateTime.utcOffset * secondsPerMinute;
+	time_t correctedEpoch = (time_t)dateTime.epoch - offsetSeconds;
 
 	struct tm tmStorage;
 	struct tm *timeInfo;
