@@ -21,6 +21,8 @@ Description:
 	View, Options, Document (encoding and line endings) and Test, which holds the checks the demo runs
 	against the editor. A file given on the command line is opened instead of the sample.
 
+	The ribbon's icons are line art in icons/make_icons.py, which bakes them into fui_editor_icons.h.
+
 	Run it with --selftest to get the headless one: no window, no OpenGL, one exit code. That is the mode
 	all of this is developed against - a gap buffer is exactly the kind of thing that looks right on screen
 	while being wrong across the hole, and a line index is exactly the kind of thing that is off by one
@@ -68,6 +70,12 @@ License:
 
 #define FUI_INPUT_FPL_IMPLEMENTATION
 #include <fui_input_fpl.h>
+
+// stb_image's implementation, for the png the ribbon's icon sheet is embedded as. Every decoder, since STBI_ONLY_PNG leaves helpers unused and warns about them.
+#define STB_IMAGE_IMPLEMENTATION
+#include <stb/stb_image.h>
+
+#include "fui_editor_icons.h"
 
 #include <stdarg.h>
 #include <stdio.h>
@@ -6154,6 +6162,8 @@ typedef struct EditorDemoState {
 	DemoBrowser browser;
 	//! The proportional face the interface itself is drawn with
 	const fuiFont *uiFont;
+	//! The uploaded icon sheet of the ribbon, none when it could not be loaded and the buttons show their labels alone
+	fuiTextureId iconTexture;
 	//! The monospace faces, and what to call them
 	const fuiFont *monoFonts[EditorDemoMonoFace_Count];
 	const char *monoFontNames[EditorDemoMonoFace_Count];
@@ -7519,11 +7529,11 @@ static void DemoInvokeExit(void *userData) {
 // The ribbon's buttons and the keyboard reference the same rows, so a shortcut cannot drift from its tooltip.
 static const fuiCommand g_demoCommandRows[] = {
 	{ DEMO_COMMAND_NEW, "New", { fuiKey_N, (uint32_t)fuiModifier_Control }, DemoNoDialogIsOpen, fpl_null, DemoInvokeNew, fpl_null },
-	{ DEMO_COMMAND_OPEN, "Open...", { fuiKey_O, (uint32_t)fuiModifier_Control }, DemoNoDialogIsOpen, fpl_null, DemoInvokeOpen, fpl_null },
+	{ DEMO_COMMAND_OPEN, "Open", { fuiKey_O, (uint32_t)fuiModifier_Control }, DemoNoDialogIsOpen, fpl_null, DemoInvokeOpen, fpl_null },
 	{ DEMO_COMMAND_RELOAD, "Reload", { fuiKey_None, 0 }, DemoCanReload, fpl_null, DemoInvokeReload, fpl_null },
 	{ DEMO_COMMAND_SAVE, "Save", { fuiKey_S, (uint32_t)fuiModifier_Control }, DemoNoDialogIsOpen, fpl_null, DemoInvokeSave, fpl_null },
-	{ DEMO_COMMAND_SAVE_AS, "Save As...", { fuiKey_S, (uint32_t)(fuiModifier_Control | fuiModifier_Shift) }, DemoNoDialogIsOpen, fpl_null, DemoInvokeSaveAs, fpl_null },
-	{ DEMO_COMMAND_SAVE_AS_UTF8, "Save as UTF-8...", { fuiKey_None, 0 }, DemoNoDialogIsOpen, fpl_null, DemoInvokeSaveAsUtf8, fpl_null },
+	{ DEMO_COMMAND_SAVE_AS, "Save as", { fuiKey_S, (uint32_t)(fuiModifier_Control | fuiModifier_Shift) }, DemoNoDialogIsOpen, fpl_null, DemoInvokeSaveAs, fpl_null },
+	{ DEMO_COMMAND_SAVE_AS_UTF8, "Save as UTF-8", { fuiKey_None, 0 }, DemoNoDialogIsOpen, fpl_null, DemoInvokeSaveAsUtf8, fpl_null },
 	{ DEMO_COMMAND_EXIT, "Exit", { fuiKey_Q, (uint32_t)fuiModifier_Control }, DemoNoDialogIsOpen, fpl_null, DemoInvokeExit, fpl_null },
 };
 
@@ -7533,8 +7543,8 @@ static const fuiCommandTable g_demoCommandTable = { g_demoCommandRows, (uint32_t
 // > Ribbon
 // ----------------------------------------------------------------------------
 
-// A tab control over a band of groups, each group DEMO_RIBBON_ROW_COUNT rows of controls sized to their labels, with a caption under it.
-// A button does something, a check box switches a setting, a combo box picks one of several. Tooltips spell the shortcut from the table.
+// A tab control over a band of groups with a caption under each. Actions and switches are icon buttons of ONE size, so every tab is an even grid.
+// What is no action - a combo box, a number, a line of text - sits in a column of DEMO_RIBBON_ROW_COUNT small rows beside them. Tooltips spell the shortcut from the table.
 
 //! Height of the strip the tab headers sit in, the gap above them included
 #define DEMO_RIBBON_TAB_HEIGHT 34.0f
@@ -7542,16 +7552,23 @@ static const fuiCommandTable g_demoCommandTable = { g_demoCommandRows, (uint32_t
 //! Gap above the tab headers
 #define DEMO_RIBBON_TAB_INSET_TOP 4.0f
 
-//! Height of one row of controls in a group
+//! Size of every icon button: the theme's 32 pixel icon and two lines of label
+#define DEMO_RIBBON_BUTTON_WIDTH 64.0f
+#define DEMO_RIBBON_BUTTON_HEIGHT 72.0f
+
+//! Text pixel height of an icon button's label, so the longest single word still fits the button's width
+#define DEMO_RIBBON_BUTTON_LABEL_HEIGHT 12.0f
+
+//! Height of one row of small controls in a group
 #define DEMO_RIBBON_ROW_HEIGHT 28.0f
 
-//! How many rows of controls every group has
+//! How many rows of small controls a column holds
 #define DEMO_RIBBON_ROW_COUNT 2
 
-//! Gap between two rows, and between two controls of one row
+//! Gap between two rows, and between two controls side by side
 #define DEMO_RIBBON_ITEM_SPACING 6.0f
 
-//! Inset of the rows from the top and of the captions from the bottom of the band
+//! Inset of the controls from the top and of the captions from the bottom of the band
 #define DEMO_RIBBON_BAND_PADDING_Y 6.0f
 
 //! Inset of a group's controls from the lines either side of it
@@ -7559,12 +7576,6 @@ static const fuiCommandTable g_demoCommandTable = { g_demoCommandRows, (uint32_t
 
 //! Text height of a group's caption, relative to the theme's font height
 #define DEMO_RIBBON_CAPTION_SCALE 0.8f
-
-//! Inset of a button's label from its left and right edges
-#define DEMO_RIBBON_BUTTON_PADDING_X 12.0f
-
-//! Narrowest a button gets, so a short label still makes a button worth aiming at
-#define DEMO_RIBBON_MIN_BUTTON_WIDTH 64.0f
 
 //! Gap between a check box and its label, the one final_ui.h draws with
 #define DEMO_RIBBON_CHECKBOX_LABEL_GAP 6.0f
@@ -7590,6 +7601,8 @@ static const fuiCommandTable g_demoCommandTable = { g_demoCommandRows, (uint32_t
 typedef struct DemoRibbon {
 	//! The context the ribbon is built in
 	fuiContext *ui;
+	//! The sheet every icon is a cell of, none when it could not be loaded
+	fuiTextureId iconTexture;
 	//! The band below the tab headers the groups fill from the left
 	fuiRect band;
 	//! Where the next group starts
@@ -7598,9 +7611,13 @@ typedef struct DemoRibbon {
 	float groupX;
 	//! Right-most edge a control of the open group reached
 	float groupRight;
-	//! Where the next control of the open row goes
+	//! Whether the open group holds a control yet
+	bool groupHasControls;
+	//! Left edge of the column the small controls of the open group flow in
+	float columnX;
+	//! Where the next small control of the open row goes
 	float cursorX;
-	//! Which row of the open group controls go into
+	//! Which row of the column small controls go into
 	int32_t rowIndex;
 	//! What the open group is called
 	const char *caption;
@@ -7613,11 +7630,9 @@ static float DemoRibbonCaptionPixelHeight(fuiContext *ui) {
 }
 
 static float DemoRibbonBandHeight(fuiContext *ui) {
-	const float rowCount = (float)DEMO_RIBBON_ROW_COUNT;
-	float rowsHeight = rowCount * DEMO_RIBBON_ROW_HEIGHT + (rowCount - 1.0f) * DEMO_RIBBON_ITEM_SPACING;
 	float captionPixelHeight = DemoRibbonCaptionPixelHeight(ui);
 	float captionHeight = fuiGetLineHeight(ui, captionPixelHeight);
-	float result = DEMO_RIBBON_BAND_PADDING_Y + rowsHeight + DEMO_RIBBON_ITEM_SPACING + captionHeight + DEMO_RIBBON_BAND_PADDING_Y;
+	float result = DEMO_RIBBON_BAND_PADDING_Y + DEMO_RIBBON_BUTTON_HEIGHT + DEMO_RIBBON_ITEM_SPACING + captionHeight + DEMO_RIBBON_BAND_PADDING_Y;
 	return(result);
 }
 
@@ -7639,9 +7654,23 @@ static const char *DemoWriteTooltip(char *buffer, const size_t bufferCapacity, c
 	return(buffer);
 }
 
-static void DemoRibbonBegin(DemoRibbon *ribbon, fuiContext *ui, const fuiRect band) {
+//! The cell of the icon sheet an icon is drawn from
+static fuiIcon DemoGetIcon(const fuiTextureId iconTexture, const DemoIcon icon) {
+	const float cellWidth = (float)DEMO_ICON_CELL_SIZE / (float)DEMO_ICON_SHEET_WIDTH;
+	const float cellHeight = (float)DEMO_ICON_CELL_SIZE / (float)DEMO_ICON_SHEET_HEIGHT;
+	int32_t column = (int32_t)icon % DEMO_ICON_SHEET_COLUMNS;
+	int32_t row = (int32_t)icon / DEMO_ICON_SHEET_COLUMNS;
+	fuiIcon result;
+	result.texture = iconTexture;
+	result.uvMin = fuiV2((float)column * cellWidth, (float)row * cellHeight);
+	result.uvMax = fuiV2((float)(column + 1) * cellWidth, (float)(row + 1) * cellHeight);
+	return(result);
+}
+
+static void DemoRibbonBegin(DemoRibbon *ribbon, fuiContext *ui, const fuiTextureId iconTexture, const fuiRect band) {
 	fplClearStruct(ribbon);
 	ribbon->ui = ui;
+	ribbon->iconTexture = iconTexture;
 	ribbon->band = band;
 	ribbon->nextGroupX = band.x;
 
@@ -7657,28 +7686,64 @@ static void DemoRibbonBeginGroup(DemoRibbon *ribbon, const char *caption) {
 	ribbon->caption = caption;
 	ribbon->groupX = ribbon->nextGroupX + DEMO_RIBBON_GROUP_PADDING_X;
 	ribbon->groupRight = ribbon->groupX;
+	ribbon->groupHasControls = false;
+	ribbon->columnX = ribbon->groupX;
 	ribbon->cursorX = ribbon->groupX;
 	ribbon->rowIndex = 0;
 	fuiPushId(ribbon->ui, caption);
+}
+
+//! Where the next column of the open group starts: right of everything it holds, or at its left edge while it is empty
+static float DemoRibbonNextColumnX(const DemoRibbon *ribbon) {
+	float result = ribbon->groupHasControls ? (ribbon->groupRight + DEMO_RIBBON_ITEM_SPACING) : ribbon->groupX;
+	return(result);
+}
+
+static void DemoRibbonTakeRect(DemoRibbon *ribbon, const fuiRect rect) {
+	float rectRight = rect.x + rect.w;
+	if(rectRight > ribbon->groupRight) {
+		ribbon->groupRight = rectRight;
+	}
+	ribbon->groupHasControls = true;
+}
+
+//! Starts a column of small rows right of everything the group holds so far
+static void DemoRibbonBeginColumn(DemoRibbon *ribbon) {
+	ribbon->columnX = DemoRibbonNextColumnX(ribbon);
+	ribbon->cursorX = ribbon->columnX;
+	ribbon->rowIndex = 0;
 }
 
 static void DemoRibbonNextRow(DemoRibbon *ribbon) {
 	if(ribbon->rowIndex < (DEMO_RIBBON_ROW_COUNT - 1)) {
 		ribbon->rowIndex += 1;
 	}
-	ribbon->cursorX = ribbon->groupX;
+	ribbon->cursorX = ribbon->columnX;
 }
 
-//! Hands out the next slot of the open row
+//! Hands out the next slot of the open row, the rows centred on the height of an icon button
 static fuiRect DemoRibbonSlot(DemoRibbon *ribbon, const float width) {
+	const float rowCount = (float)DEMO_RIBBON_ROW_COUNT;
+	float rowsHeight = rowCount * DEMO_RIBBON_ROW_HEIGHT + (rowCount - 1.0f) * DEMO_RIBBON_ITEM_SPACING;
+	float rowsTop = ribbon->band.y + DEMO_RIBBON_BAND_PADDING_Y + (DEMO_RIBBON_BUTTON_HEIGHT - rowsHeight) * 0.5f;
 	float rowStride = DEMO_RIBBON_ROW_HEIGHT + DEMO_RIBBON_ITEM_SPACING;
-	float rowY = ribbon->band.y + DEMO_RIBBON_BAND_PADDING_Y + (float)ribbon->rowIndex * rowStride;
+	float rowY = rowsTop + (float)ribbon->rowIndex * rowStride;
 	fuiRect result = fuiRectMake(ribbon->cursorX, rowY, width, DEMO_RIBBON_ROW_HEIGHT);
 	ribbon->cursorX += width + DEMO_RIBBON_ITEM_SPACING;
-	float slotRight = result.x + result.w;
-	if(slotRight > ribbon->groupRight) {
-		ribbon->groupRight = slotRight;
-	}
+	DemoRibbonTakeRect(ribbon, result);
+	return(result);
+}
+
+//! Hands out the box of the next icon button, a column of its own the full height of the band
+static fuiRect DemoRibbonButtonSlot(DemoRibbon *ribbon) {
+	float buttonX = DemoRibbonNextColumnX(ribbon);
+	float buttonY = ribbon->band.y + DEMO_RIBBON_BAND_PADDING_Y;
+	fuiRect result = fuiRectMake(buttonX, buttonY, DEMO_RIBBON_BUTTON_WIDTH, DEMO_RIBBON_BUTTON_HEIGHT);
+	DemoRibbonTakeRect(ribbon, result);
+	// Small controls after it start a column of their own.
+	ribbon->columnX = buttonX + DEMO_RIBBON_BUTTON_WIDTH + DEMO_RIBBON_ITEM_SPACING;
+	ribbon->cursorX = ribbon->columnX;
+	ribbon->rowIndex = 0;
 	return(result);
 }
 
@@ -7718,42 +7783,26 @@ static float DemoRibbonRemainingWidth(const DemoRibbon *ribbon) {
 	return(result);
 }
 
-//! A button is as wide as its label plus padding, and never narrower than the smallest one
-static float DemoRibbonButtonWidth(DemoRibbon *ribbon, const char *label) {
-	const fuiTheme *theme = fuiGetTheme(ribbon->ui);
-	float labelWidth = DemoMeasureTextWidth(ribbon->ui, label, theme->fontHeight);
-	float result = labelWidth + DEMO_RIBBON_BUTTON_PADDING_X * 2.0f;
-	if(result < DEMO_RIBBON_MIN_BUTTON_WIDTH) {
-		result = DEMO_RIBBON_MIN_BUTTON_WIDTH;
+//! An action: an icon button of the one size every ribbon button has
+static bool DemoRibbonButton(DemoRibbon *ribbon, const char *label, const DemoIcon icon, const bool enabled, const char *tooltip) {
+	fuiRect buttonRect = DemoRibbonButtonSlot(ribbon);
+	fuiIcon buttonIcon = DemoGetIcon(ribbon->iconTexture, icon);
+	bool result = fuiIconButton(ribbon->ui, buttonRect, label, &buttonIcon, enabled);
+	fuiTooltip(ribbon->ui, buttonRect, tooltip);
+	return(result);
+}
+
+//! A setting: an icon button that stays lit while it is on, and switches the boolean when it is clicked
+static bool DemoRibbonToggle(DemoRibbon *ribbon, const char *label, const DemoIcon icon, bool *value, const char *tooltip) {
+	fuiRect buttonRect = DemoRibbonButtonSlot(ribbon);
+	fuiIcon buttonIcon = DemoGetIcon(ribbon->iconTexture, icon);
+	const bool enabled = true;
+	bool wasClicked = fuiIconToggle(ribbon->ui, buttonRect, label, &buttonIcon, *value, enabled);
+	if(wasClicked) {
+		*value = !*value;
 	}
-	return(result);
-}
-
-static bool DemoRibbonButton(DemoRibbon *ribbon, const char *label, const bool enabled, const char *tooltip) {
-	float buttonWidth = DemoRibbonButtonWidth(ribbon, label);
-	fuiRect buttonRect = DemoRibbonSlot(ribbon, buttonWidth);
-	bool result = fuiButtonEx(ribbon->ui, buttonRect, label, enabled);
 	fuiTooltip(ribbon->ui, buttonRect, tooltip);
-	return(result);
-}
-
-//! A button that repeats while it is held, for the jumps that are pressed over and over
-static bool DemoRibbonRepeatButton(DemoRibbon *ribbon, const char *label, const char *tooltip) {
-	float buttonWidth = DemoRibbonButtonWidth(ribbon, label);
-	fuiRect buttonRect = DemoRibbonSlot(ribbon, buttonWidth);
-	bool result = fuiButtonRepeat(ribbon->ui, buttonRect, label);
-	fuiTooltip(ribbon->ui, buttonRect, tooltip);
-	return(result);
-}
-
-static bool DemoRibbonCheckbox(DemoRibbon *ribbon, const char *label, bool *value, const char *tooltip) {
-	const fuiTheme *theme = fuiGetTheme(ribbon->ui);
-	float labelWidth = DemoMeasureTextWidth(ribbon->ui, label, theme->fontHeight);
-	float checkboxWidth = theme->widgetPaddingX + theme->fontHeight + DEMO_RIBBON_CHECKBOX_LABEL_GAP + labelWidth + theme->widgetPaddingX;
-	fuiRect checkboxRect = DemoRibbonSlot(ribbon, checkboxWidth);
-	bool result = fuiCheckbox(ribbon->ui, checkboxRect, label, value);
-	fuiTooltip(ribbon->ui, checkboxRect, tooltip);
-	return(result);
+	return(wasClicked);
 }
 
 //! A combo box as wide as its longest entry plus the arrow
@@ -7786,8 +7835,8 @@ static void DemoRibbonLabel(DemoRibbon *ribbon, const char *text, const float wi
 	fuiLabel(ribbon->ui, labelRect, text);
 }
 
-//! A button that runs a command of the table, labelled from it and with its shortcut in the tooltip
-static bool DemoRibbonCommand(DemoRibbon *ribbon, const fuiCommandId commandId, void *userData, const char *description) {
+//! An icon button that runs a command of the table, labelled from it and with its shortcut in the tooltip
+static bool DemoRibbonCommand(DemoRibbon *ribbon, const fuiCommandId commandId, const DemoIcon icon, void *userData, const char *description) {
 	const fuiCommand *command = fuiFindCommand(&g_demoCommandTable, commandId);
 	if(command == fpl_null) {
 		return(false);
@@ -7795,7 +7844,7 @@ static bool DemoRibbonCommand(DemoRibbon *ribbon, const fuiCommandId commandId, 
 	bool isEnabled = fuiCommandIsEnabled(command, userData);
 	char tooltip[DEMO_TOOLTIP_CAPACITY];
 	DemoWriteTooltip(tooltip, sizeof(tooltip), description, command->shortcut);
-	bool wasClicked = DemoRibbonButton(ribbon, command->label, isEnabled, tooltip);
+	bool wasClicked = DemoRibbonButton(ribbon, command->label, icon, isEnabled, tooltip);
 	if(wasClicked && command->invoke != fpl_null) {
 		command->invoke(userData);
 	}
@@ -7809,30 +7858,29 @@ static bool DemoRibbonCommand(DemoRibbon *ribbon, const fuiCommandId commandId, 
 static void BuildFileTab(DemoRibbon *ribbon, EditorDemoState *demo) {
 	DemoRibbonBeginGroup(ribbon, "Document");
 	{
-		(void)DemoRibbonCommand(ribbon, DEMO_COMMAND_NEW, demo, "Start an empty document");
-		(void)DemoRibbonCommand(ribbon, DEMO_COMMAND_OPEN, demo, "Open a file, its encoding found from its byte order mark or its bytes");
-		DemoRibbonNextRow(ribbon);
-		(void)DemoRibbonCommand(ribbon, DEMO_COMMAND_RELOAD, demo, "Read the file again and throw the changes away");
+		(void)DemoRibbonCommand(ribbon, DEMO_COMMAND_NEW, DemoIcon_New, demo, "Start an empty document");
+		(void)DemoRibbonCommand(ribbon, DEMO_COMMAND_OPEN, DemoIcon_Open, demo, "Open a file, its encoding found from its byte order mark or its bytes");
+		(void)DemoRibbonCommand(ribbon, DEMO_COMMAND_RELOAD, DemoIcon_Reload, demo, "Read the file again and throw the changes away");
 	}
 	DemoRibbonEndGroup(ribbon);
 
 	DemoRibbonBeginGroup(ribbon, "Save");
 	{
-		(void)DemoRibbonCommand(ribbon, DEMO_COMMAND_SAVE, demo, "Save to the document's file, and check it reads back identical");
-		(void)DemoRibbonCommand(ribbon, DEMO_COMMAND_SAVE_AS, demo, "Save under a new name, in the encoding the Document tab names");
-		DemoRibbonNextRow(ribbon);
-		(void)DemoRibbonCommand(ribbon, DEMO_COMMAND_SAVE_AS_UTF8, demo, "Save as utf-8 without a byte order mark, whatever the document was read as");
+		(void)DemoRibbonCommand(ribbon, DEMO_COMMAND_SAVE, DemoIcon_Save, demo, "Save to the document's file, and check it reads back identical");
+		(void)DemoRibbonCommand(ribbon, DEMO_COMMAND_SAVE_AS, DemoIcon_SaveAs, demo, "Save under a new name, in the encoding the Document tab names");
+		(void)DemoRibbonCommand(ribbon, DEMO_COMMAND_SAVE_AS_UTF8, DemoIcon_SaveAsUtf8, demo, "Save as utf-8 without a byte order mark, whatever the document was read as");
 	}
 	DemoRibbonEndGroup(ribbon);
 
 	DemoRibbonBeginGroup(ribbon, "Application");
 	{
-		(void)DemoRibbonCommand(ribbon, DEMO_COMMAND_EXIT, demo, "End the demo, after asking about unsaved changes");
+		(void)DemoRibbonCommand(ribbon, DEMO_COMMAND_EXIT, DemoIcon_Exit, demo, "End the demo, after asking about unsaved changes");
 	}
 	DemoRibbonEndGroup(ribbon);
 
 	DemoRibbonBeginGroup(ribbon, "Current file");
 	{
+		DemoRibbonBeginColumn(ribbon);
 		float remainingWidth = DemoRibbonRemainingWidth(ribbon);
 		bool hasFile = (demo->filePath[0] != '\0');
 		char locationText[FPL_MAX_PATH_LENGTH];
@@ -7867,25 +7915,24 @@ static void BuildEditTab(DemoRibbon *ribbon, EditorDemoState *demo) {
 	DemoRibbonBeginGroup(ribbon, "History");
 	{
 		bool canUndo = fuiEditorCanUndo(editor);
-		DemoWriteTooltip(tooltip, sizeof(tooltip), "Take the last change back", shortcuts->undo);
-		if(DemoRibbonButton(ribbon, "Undo", canUndo, tooltip)) {
+		int32_t undoStepCount = fuiEditorGetUndoStepCount(editor);
+		char undoText[96];
+		fplStringFormat(undoText, fplArrayCount(undoText), "Take the last change back, %d steps back", (int)undoStepCount);
+		DemoWriteTooltip(tooltip, sizeof(tooltip), undoText, shortcuts->undo);
+		if(DemoRibbonButton(ribbon, "Undo", DemoIcon_Undo, canUndo, tooltip)) {
 			(void)fuiEditorUndo(editor);
 			demo->wantsEditorFocus = true;
 		}
 
 		bool canRedo = fuiEditorCanRedo(editor);
-		DemoWriteTooltip(tooltip, sizeof(tooltip), "Bring the change back that was taken back", shortcuts->redo);
-		if(DemoRibbonButton(ribbon, "Redo", canRedo, tooltip)) {
+		int32_t redoStepCount = fuiEditorGetRedoStepCount(editor);
+		char redoText[96];
+		fplStringFormat(redoText, fplArrayCount(redoText), "Bring back what was taken back, %d steps forward", (int)redoStepCount);
+		DemoWriteTooltip(tooltip, sizeof(tooltip), redoText, shortcuts->redo);
+		if(DemoRibbonButton(ribbon, "Redo", DemoIcon_Redo, canRedo, tooltip)) {
 			(void)fuiEditorRedo(editor);
 			demo->wantsEditorFocus = true;
 		}
-
-		DemoRibbonNextRow(ribbon);
-		int32_t undoStepCount = fuiEditorGetUndoStepCount(editor);
-		int32_t redoStepCount = fuiEditorGetRedoStepCount(editor);
-		char stepsText[96];
-		fplStringFormat(stepsText, fplArrayCount(stepsText), "%d back, %d forward", (int)undoStepCount, (int)redoStepCount);
-		DemoRibbonLabel(ribbon, stepsText, DEMO_RIBBON_FIT_TO_TEXT);
 	}
 	DemoRibbonEndGroup(ribbon);
 
@@ -7893,28 +7940,27 @@ static void BuildEditTab(DemoRibbon *ribbon, EditorDemoState *demo) {
 	{
 		bool canCut = hasSelection && isWritable;
 		DemoWriteTooltip(tooltip, sizeof(tooltip), "Move the selection to the clipboard", shortcuts->cut);
-		if(DemoRibbonButton(ribbon, "Cut", canCut, tooltip)) {
+		if(DemoRibbonButton(ribbon, "Cut", DemoIcon_Cut, canCut, tooltip)) {
 			DemoCutSelection(ui, demo);
 			demo->wantsEditorFocus = true;
 		}
 
 		const fuiShortcut copyShortcut = { fuiKey_C, (uint32_t)fuiModifier_Control };
 		DemoWriteTooltip(tooltip, sizeof(tooltip), "Copy the selection to the clipboard", copyShortcut);
-		if(DemoRibbonButton(ribbon, "Copy", hasSelection, tooltip)) {
+		if(DemoRibbonButton(ribbon, "Copy", DemoIcon_Copy, hasSelection, tooltip)) {
 			(void)DemoCopySelection(ui, demo);
 			demo->wantsEditorFocus = true;
 		}
 
 		const fuiShortcut pasteShortcut = { fuiKey_V, (uint32_t)fuiModifier_Control };
 		DemoWriteTooltip(tooltip, sizeof(tooltip), "Write the clipboard where the caret is", pasteShortcut);
-		if(DemoRibbonButton(ribbon, "Paste", isWritable, tooltip)) {
+		if(DemoRibbonButton(ribbon, "Paste", DemoIcon_Paste, isWritable, tooltip)) {
 			DemoPasteFromClipboard(ui, demo);
 			demo->wantsEditorFocus = true;
 		}
 
-		DemoRibbonNextRow(ribbon);
 		DemoWriteTooltip(tooltip, sizeof(tooltip), "Select the whole document", shortcuts->selectAll);
-		if(DemoRibbonButton(ribbon, "Select all", true, tooltip)) {
+		if(DemoRibbonButton(ribbon, "Select all", DemoIcon_SelectAll, true, tooltip)) {
 			fuiEditorSelectAll(editor);
 			demo->wantsEditorFocus = true;
 		}
@@ -7924,44 +7970,38 @@ static void BuildEditTab(DemoRibbon *ribbon, EditorDemoState *demo) {
 	DemoRibbonBeginGroup(ribbon, "Lines");
 	{
 		DemoWriteTooltip(tooltip, sizeof(tooltip), "Duplicate the selection, or the caret's line", shortcuts->duplicate);
-		if(DemoRibbonButton(ribbon, "Duplicate", isWritable, tooltip)) {
+		if(DemoRibbonButton(ribbon, "Duplicate", DemoIcon_Duplicate, isWritable, tooltip)) {
 			(void)fuiEditorDuplicate(editor);
 			demo->wantsEditorFocus = true;
 		}
 
 		DemoWriteTooltip(tooltip, sizeof(tooltip), "Delete the caret's line", shortcuts->deleteLine);
-		if(DemoRibbonButton(ribbon, "Delete", isWritable, tooltip)) {
+		if(DemoRibbonButton(ribbon, "Delete", DemoIcon_DeleteLine, isWritable, tooltip)) {
 			int32_t caretLine = fuiEditorGetCaretLine(editor);
 			(void)fuiEditorDeleteLine(editor, caretLine);
 			demo->wantsEditorFocus = true;
 		}
 
-		DemoRibbonNextRow(ribbon);
 		DemoWriteTooltip(tooltip, sizeof(tooltip), "Move the selected lines up", shortcuts->moveLinesUp);
-		if(DemoRibbonButton(ribbon, "Move up", isWritable, tooltip)) {
+		if(DemoRibbonButton(ribbon, "Move up", DemoIcon_MoveUp, isWritable, tooltip)) {
 			(void)fuiEditorMoveLinesUp(editor);
 			demo->wantsEditorFocus = true;
 		}
 
 		DemoWriteTooltip(tooltip, sizeof(tooltip), "Move the selected lines down", shortcuts->moveLinesDown);
-		if(DemoRibbonButton(ribbon, "Move down", isWritable, tooltip)) {
+		if(DemoRibbonButton(ribbon, "Move down", DemoIcon_MoveDown, isWritable, tooltip)) {
 			(void)fuiEditorMoveLinesDown(editor);
 			demo->wantsEditorFocus = true;
 		}
-	}
-	DemoRibbonEndGroup(ribbon);
 
-	DemoRibbonBeginGroup(ribbon, "Indent");
-	{
 		DemoWriteTooltip(tooltip, sizeof(tooltip), "Indent the selected lines", shortcuts->indent);
-		if(DemoRibbonButton(ribbon, "Indent", isWritable, tooltip)) {
+		if(DemoRibbonButton(ribbon, "Indent", DemoIcon_Indent, isWritable, tooltip)) {
 			(void)fuiEditorIndentSelection(editor);
 			demo->wantsEditorFocus = true;
 		}
 
-		DemoRibbonNextRow(ribbon);
 		DemoWriteTooltip(tooltip, sizeof(tooltip), "Unindent the selected lines", shortcuts->unindent);
-		if(DemoRibbonButton(ribbon, "Unindent", isWritable, tooltip)) {
+		if(DemoRibbonButton(ribbon, "Unindent", DemoIcon_Unindent, isWritable, tooltip)) {
 			(void)fuiEditorUnindentSelection(editor);
 			demo->wantsEditorFocus = true;
 		}
@@ -7977,26 +8017,25 @@ static void BuildEditTab(DemoRibbon *ribbon, EditorDemoState *demo) {
 		bool canGoToLine = demo->editorConfig.toggles.canGoToLine;
 
 		DemoWriteTooltip(tooltip, sizeof(tooltip), "Open the find bar", shortcuts->find);
-		if(DemoRibbonButton(ribbon, "Find", canFind, tooltip)) {
+		if(DemoRibbonButton(ribbon, "Find", DemoIcon_Find, canFind, tooltip)) {
 			const bool withoutTheReplaceRow = false;
 			fuiEditorOpenFind(editor, withoutTheReplaceRow);
 		}
 
 		DemoWriteTooltip(tooltip, sizeof(tooltip), "Open the find bar with its replace row", shortcuts->replace);
-		if(DemoRibbonButton(ribbon, "Replace", canReplace, tooltip)) {
+		if(DemoRibbonButton(ribbon, "Replace", DemoIcon_Replace, canReplace, tooltip)) {
 			const bool withTheReplaceRow = true;
 			fuiEditorOpenFind(editor, withTheReplaceRow);
 		}
 
-		DemoRibbonNextRow(ribbon);
 		DemoWriteTooltip(tooltip, sizeof(tooltip), "Jump to the next match", shortcuts->findNext);
-		if(DemoRibbonButton(ribbon, "Find next", canFind, tooltip)) {
+		if(DemoRibbonButton(ribbon, "Find next", DemoIcon_FindNext, canFind, tooltip)) {
 			(void)fuiEditorFindNext(editor);
 			demo->wantsEditorFocus = true;
 		}
 
 		DemoWriteTooltip(tooltip, sizeof(tooltip), "Open the go to line bar", shortcuts->goToLine);
-		if(DemoRibbonButton(ribbon, "Go to line", canGoToLine, tooltip)) {
+		if(DemoRibbonButton(ribbon, "Go to line", DemoIcon_GoToLine, canGoToLine, tooltip)) {
 			fuiEditorOpenGoToLine(editor);
 		}
 	}
@@ -8008,14 +8047,13 @@ static void BuildViewTab(DemoRibbon *ribbon, EditorDemoState *demo) {
 
 	DemoRibbonBeginGroup(ribbon, "Show");
 	{
-		if(DemoRibbonCheckbox(ribbon, "Line numbers", &toggles->showLineNumbers, "The gutter with the line numbers")) {
+		if(DemoRibbonToggle(ribbon, "Line numbers", DemoIcon_LineNumbers, &toggles->showLineNumbers, "The gutter with the line numbers")) {
 			demo->configurationChanged = true;
 		}
-		if(DemoRibbonCheckbox(ribbon, "Status bar", &toggles->showStatusBar, "The editor's own status line along its bottom")) {
+		if(DemoRibbonToggle(ribbon, "Status bar", DemoIcon_StatusBar, &toggles->showStatusBar, "The editor's own status line along its bottom")) {
 			demo->configurationChanged = true;
 		}
-		DemoRibbonNextRow(ribbon);
-		if(DemoRibbonCheckbox(ribbon, "Current line", &toggles->highlightCurrentLine, "Wash the line the caret is on")) {
+		if(DemoRibbonToggle(ribbon, "Current line", DemoIcon_CurrentLine, &toggles->highlightCurrentLine, "Wash the line the caret is on")) {
 			demo->configurationChanged = true;
 		}
 	}
@@ -8023,11 +8061,10 @@ static void BuildViewTab(DemoRibbon *ribbon, EditorDemoState *demo) {
 
 	DemoRibbonBeginGroup(ribbon, "Marks");
 	{
-		if(DemoRibbonCheckbox(ribbon, "Whitespace", &toggles->showWhitespace, "A dot in every blank and an arrow across every tab")) {
+		if(DemoRibbonToggle(ribbon, "White space", DemoIcon_Whitespace, &toggles->showWhitespace, "A dot in every blank and an arrow across every tab")) {
 			demo->configurationChanged = true;
 		}
-		DemoRibbonNextRow(ribbon);
-		if(DemoRibbonCheckbox(ribbon, "Line endings", &toggles->showLineEndings, "CR, LF or CRLF at the end of every line")) {
+		if(DemoRibbonToggle(ribbon, "Line endings", DemoIcon_LineEndings, &toggles->showLineEndings, "CR, LF or CRLF at the end of every line")) {
 			demo->configurationChanged = true;
 		}
 	}
@@ -8035,8 +8072,16 @@ static void BuildViewTab(DemoRibbon *ribbon, EditorDemoState *demo) {
 
 	DemoRibbonBeginGroup(ribbon, "Layout");
 	{
-		if(DemoRibbonCheckbox(ribbon, "Word wrap", &toggles->wordWrap, "Break a line that does not fit at the edge of the view")) {
+		if(DemoRibbonToggle(ribbon, "Word wrap", DemoIcon_WordWrap, &toggles->wordWrap, "Break a line that does not fit at the edge of the view")) {
 			demo->configurationChanged = true;
+		}
+	}
+	DemoRibbonEndGroup(ribbon);
+
+	DemoRibbonBeginGroup(ribbon, "Colouring");
+	{
+		if(DemoRibbonToggle(ribbon, "C lexer", DemoIcon_Lexer, &demo->useLexer, "Colour the document as C")) {
+			DemoApplyLexer(demo);
 		}
 	}
 	DemoRibbonEndGroup(ribbon);
@@ -8044,15 +8089,8 @@ static void BuildViewTab(DemoRibbon *ribbon, EditorDemoState *demo) {
 	// final_ui.h holds ONE font per context, so the editor swaps its face in for the length of its own build.
 	DemoRibbonBeginGroup(ribbon, "Font");
 	{
+		DemoRibbonBeginColumn(ribbon);
 		(void)DemoRibbonCombo(ribbon, "Face", demo->monoFontNames, EditorDemoMonoFace_Count, &demo->activeMonoFace, "The monospace face the document is set in");
-	}
-	DemoRibbonEndGroup(ribbon);
-
-	DemoRibbonBeginGroup(ribbon, "Colouring");
-	{
-		if(DemoRibbonCheckbox(ribbon, "C lexer", &demo->useLexer, "Colour the document as C")) {
-			DemoApplyLexer(demo);
-		}
 	}
 	DemoRibbonEndGroup(ribbon);
 }
@@ -8066,16 +8104,15 @@ static void BuildOptionsTab(DemoRibbon *ribbon, EditorDemoState *demo) {
 	// branch in the editor goes through.
 	DemoRibbonBeginGroup(ribbon, "Mode");
 	{
-		if(DemoRibbonCheckbox(ribbon, "Read only", &toggles->isReadOnly, "Refuse every change a user could make")) {
+		if(DemoRibbonToggle(ribbon, "Read only", DemoIcon_ReadOnly, &toggles->isReadOnly, "Refuse every change a user could make")) {
 			demo->configurationChanged = true;
 		}
-		if(DemoRibbonCheckbox(ribbon, "Interactive", &toggles->isInteractive, "Let the keyboard and the mouse move the caret")) {
+		if(DemoRibbonToggle(ribbon, "Interactive", DemoIcon_Interactive, &toggles->isInteractive, "Let the keyboard and the mouse move the caret")) {
 			demo->configurationChanged = true;
 		}
-		DemoRibbonNextRow(ribbon);
 		bool isOverwriting = fuiEditorIsOverwriting(&demo->editor);
 		DemoWriteTooltip(tooltip, sizeof(tooltip), "Type over what is there rather than in front of it", shortcuts->toggleOverwrite);
-		if(DemoRibbonCheckbox(ribbon, "Overwrite", &isOverwriting, tooltip)) {
+		if(DemoRibbonToggle(ribbon, "Overwrite", DemoIcon_Overwrite, &isOverwriting, tooltip)) {
 			fuiEditorSetOverwriting(&demo->editor, isOverwriting);
 			demo->wantsEditorFocus = true;
 		}
@@ -8084,14 +8121,15 @@ static void BuildOptionsTab(DemoRibbon *ribbon, EditorDemoState *demo) {
 
 	DemoRibbonBeginGroup(ribbon, "Indent");
 	{
-		if(DemoRibbonCheckbox(ribbon, "Auto indent", &toggles->autoIndent, "Give a new line the blanks of the line it was split off")) {
+		if(DemoRibbonToggle(ribbon, "Auto indent", DemoIcon_AutoIndent, &toggles->autoIndent, "Give a new line the blanks of the line it was split off")) {
 			demo->configurationChanged = true;
 		}
-		if(DemoRibbonCheckbox(ribbon, "Indent with blanks", &toggles->usesSpacesForIndent, "Make an indent out of blanks rather than one tab")) {
+		if(DemoRibbonToggle(ribbon, "Blanks", DemoIcon_IndentWithBlanks, &toggles->usesSpacesForIndent, "Make an indent out of blanks rather than one tab")) {
 			demo->configurationChanged = true;
 		}
-		DemoRibbonNextRow(ribbon);
+		DemoRibbonBeginColumn(ribbon);
 		DemoRibbonLabel(ribbon, "Tab width", DEMO_RIBBON_FIT_TO_TEXT);
+		DemoRibbonNextRow(ribbon);
 		fuiRect tabWidthRect = DemoRibbonSlot(ribbon, DEMO_RIBBON_NUMBER_FIELD_WIDTH);
 		if(fuiInputInt(ribbon->ui, tabWidthRect, "Tab width", &demo->editorConfig.metrics.tabSize, DEMO_SMALLEST_TAB_SIZE, DEMO_LARGEST_TAB_SIZE, DEMO_TAB_WIDTH_STEP)) {
 			demo->configurationChanged = true;
@@ -8103,14 +8141,13 @@ static void BuildOptionsTab(DemoRibbon *ribbon, EditorDemoState *demo) {
 	// way to search what it is showing and no way to change it. Read only alone hides the replace row too.
 	DemoRibbonBeginGroup(ribbon, "Find bar");
 	{
-		if(DemoRibbonCheckbox(ribbon, "Allow find", &toggles->canFind, "Let the find bar be opened at all")) {
+		if(DemoRibbonToggle(ribbon, "Allow find", DemoIcon_Find, &toggles->canFind, "Let the find bar be opened at all")) {
 			demo->configurationChanged = true;
 		}
-		if(DemoRibbonCheckbox(ribbon, "Allow replace", &toggles->canReplace, "Show the replace row of the find bar")) {
+		if(DemoRibbonToggle(ribbon, "Allow replace", DemoIcon_Replace, &toggles->canReplace, "Show the replace row of the find bar")) {
 			demo->configurationChanged = true;
 		}
-		DemoRibbonNextRow(ribbon);
-		if(DemoRibbonCheckbox(ribbon, "Allow go to line", &toggles->canGoToLine, "Let the go to line bar be opened")) {
+		if(DemoRibbonToggle(ribbon, "Allow go to", DemoIcon_GoToLine, &toggles->canGoToLine, "Let the go to line bar be opened")) {
 			demo->configurationChanged = true;
 		}
 	}
@@ -8122,17 +8159,17 @@ static void BuildDocumentTab(DemoRibbon *ribbon, EditorDemoState *demo) {
 	// none of them touches the text on screen.
 	DemoRibbonBeginGroup(ribbon, "Encoding");
 	{
+		DemoRibbonBeginColumn(ribbon);
 		if(DemoRibbonCombo(ribbon, "Encoding", demo->encodingNames, DEMO_ENCODING_COUNT, &demo->activeEncodingIndex, "What saving writes - the document itself stays utf-8")) {
 			fuiEditorEncoding pickedEncoding = DemoGetEncoding(demo->activeEncodingIndex);
 			fuiEditorSetEncoding(&demo->editor, &pickedEncoding);
 			DemoSay(demo, "Saving writes %s now", pickedEncoding.name);
 		}
 		bool canReload = DemoCanReload(demo);
-		if(DemoRibbonButton(ribbon, "Reload as this", canReload, "Read the file again in this encoding, for a file that was guessed wrong")) {
+		if(DemoRibbonButton(ribbon, "Reload as", DemoIcon_Reload, canReload, "Read the file again in this encoding, for a file that was guessed wrong")) {
 			DemoRequestFileAction(demo, DemoFileAction_ReloadWithEncoding);
 		}
-		DemoRibbonNextRow(ribbon);
-		if(DemoRibbonCheckbox(ribbon, "Byte order mark", &demo->wantsByteOrderMark, "Write a byte order mark in front, where the encoding has one")) {
+		if(DemoRibbonToggle(ribbon, "BOM", DemoIcon_ByteOrderMark, &demo->wantsByteOrderMark, "Write a byte order mark in front, where the encoding has one")) {
 			fuiEditorSetByteOrderMark(&demo->editor, demo->wantsByteOrderMark);
 		}
 	}
@@ -8140,6 +8177,7 @@ static void BuildDocumentTab(DemoRibbon *ribbon, EditorDemoState *demo) {
 
 	DemoRibbonBeginGroup(ribbon, "Line endings");
 	{
+		DemoRibbonBeginColumn(ribbon);
 		if(DemoRibbonCombo(ribbon, "Line endings", demo->eolNames, DEMO_EOL_COUNT, &demo->activeEolIndex, "How saving spells the end of a line - Mixed writes them as they stand")) {
 			fuiEditorEol pickedEol = DemoEolChoices[demo->activeEolIndex];
 			fuiEditorSetEol(&demo->editor, pickedEol);
@@ -8150,6 +8188,7 @@ static void BuildDocumentTab(DemoRibbon *ribbon, EditorDemoState *demo) {
 
 	DemoRibbonBeginGroup(ribbon, "Statistics");
 	{
+		DemoRibbonBeginColumn(ribbon);
 		int32_t lineCount = fuiEditorGetLineCount(&demo->editor);
 		int32_t byteCount = fuiEditorGetTextLength(&demo->editor);
 		char countText[96];
@@ -8166,11 +8205,10 @@ static void BuildDocumentTab(DemoRibbon *ribbon, EditorDemoState *demo) {
 static void BuildTestTab(DemoRibbon *ribbon, EditorDemoState *demo) {
 	DemoRibbonBeginGroup(ribbon, "Round trip");
 	{
-		if(DemoRibbonButton(ribbon, "Save & verify", true, "Write " DEMO_SAVE_FILE_PATH ", read it back and load it into a second editor")) {
+		if(DemoRibbonButton(ribbon, "Verify save", DemoIcon_Verify, true, "Write " DEMO_SAVE_FILE_PATH ", read it back and load it into a second editor")) {
 			DemoSaveAndVerify(demo);
 		}
-		DemoRibbonNextRow(ribbon);
-		if(DemoRibbonButton(ribbon, "Count matches", true, "Count the find bar's text in the editor and in a flat walk over the file")) {
+		if(DemoRibbonButton(ribbon, "Count", DemoIcon_CountMatches, true, "Count the find bar's text in the editor and in a flat walk over the file")) {
 			DemoCountAgainstTheBaseline(demo);
 		}
 	}
@@ -8178,14 +8216,14 @@ static void BuildTestTab(DemoRibbon *ribbon, EditorDemoState *demo) {
 
 	DemoRibbonBeginGroup(ribbon, "Changed lines");
 	{
-		(void)DemoRibbonCheckbox(ribbon, "Mark them", &demo->showChangedLines, "Mark every line that differs from the file as it was read");
+		(void)DemoRibbonToggle(ribbon, "Mark changes", DemoIcon_MarkChanged, &demo->showChangedLines, "Mark every line that differs from the file as it was read");
+		if(DemoRibbonButton(ribbon, "Change line", DemoIcon_ChangeLine, true, "Change line 3, which the incremental colouring has to cope with")) {
+			DemoChangeAnEarlyLine(demo);
+		}
+		DemoRibbonBeginColumn(ribbon);
 		char changedText[96];
 		fplStringFormat(changedText, fplArrayCount(changedText), "%d changed", (int)demo->changedLineCount);
 		DemoRibbonLabel(ribbon, changedText, DEMO_RIBBON_FIT_TO_TEXT);
-		DemoRibbonNextRow(ribbon);
-		if(DemoRibbonButton(ribbon, "Change line 3", true, "Change a line near the top, which the incremental colouring has to cope with")) {
-			DemoChangeAnEarlyLine(demo);
-		}
 	}
 	DemoRibbonEndGroup(ribbon);
 
@@ -8193,20 +8231,19 @@ static void BuildTestTab(DemoRibbon *ribbon, EditorDemoState *demo) {
 	{
 		int32_t documentLineCount = fuiEditorGetLineCount(&demo->editor);
 		int32_t caretLine = fuiEditorGetCaretLine(&demo->editor);
-		if(DemoRibbonButton(ribbon, "Top", true, "Put the caret on the first line")) {
+		if(DemoRibbonButton(ribbon, "Top", DemoIcon_Top, true, "Put the caret on the first line")) {
 			const int32_t firstLine = 0;
 			DemoJumpToLine(demo, firstLine);
 		}
-		if(DemoRibbonButton(ribbon, "Bottom", true, "Put the caret on the last line")) {
+		if(DemoRibbonButton(ribbon, "Bottom", DemoIcon_Bottom, true, "Put the caret on the last line")) {
 			int32_t lastLine = documentLineCount - 1;
 			DemoJumpToLine(demo, lastLine);
 		}
-		DemoRibbonNextRow(ribbon);
-		if(DemoRibbonRepeatButton(ribbon, "-1000", "Jump a thousand lines up, repeats while held")) {
+		if(DemoRibbonButton(ribbon, "-1000", DemoIcon_JumpUp, true, "Jump a thousand lines up")) {
 			int32_t wantedLine = caretLine - DEMO_BIG_JUMP_LINES;
 			DemoJumpToLine(demo, wantedLine);
 		}
-		if(DemoRibbonRepeatButton(ribbon, "+1000", "Jump a thousand lines down, repeats while held")) {
+		if(DemoRibbonButton(ribbon, "+1000", DemoIcon_JumpDown, true, "Jump a thousand lines down")) {
 			int32_t wantedLine = caretLine + DEMO_BIG_JUMP_LINES;
 			DemoJumpToLine(demo, wantedLine);
 		}
@@ -8217,6 +8254,7 @@ static void BuildTestTab(DemoRibbon *ribbon, EditorDemoState *demo) {
 	// the ribbon's own fuiEditorInsert alike.
 	DemoRibbonBeginGroup(ribbon, "Last change (onChange)");
 	{
+		DemoRibbonBeginColumn(ribbon);
 		float remainingWidth = DemoRibbonRemainingWidth(ribbon);
 		DemoRibbonLabel(ribbon, demo->editDescription, remainingWidth);
 	}
@@ -8387,7 +8425,7 @@ static void BuildUserInterface(fuiContext *ui, EditorDemoState *demo) {
 	(void)fuiTabControlEx(ui, tabHeadersRect, "ribbon", g_demoRibbonTabNames, DemoRibbonTab_Count, &demo->activeRibbonTab);
 
 	DemoRibbon ribbon;
-	DemoRibbonBegin(&ribbon, ui, bandRect);
+	DemoRibbonBegin(&ribbon, ui, demo->iconTexture, bandRect);
 	switch(demo->activeRibbonTab) {
 		case DemoRibbonTab_File:
 		{
@@ -8449,6 +8487,42 @@ static void BuildUserInterface(fuiContext *ui, EditorDemoState *demo) {
 }
 
 // ----------------------------------------------------------------------------
+
+//! Decodes the embedded icon sheet and uploads it white, its coverage as alpha, so the buttons tint it in the theme's colors
+static bool DemoUploadIconSheet(uint32_t *outTexture) {
+	*outTexture = 0;
+	int sheetWidth = 0;
+	int sheetHeight = 0;
+	int channelsInTheFile = 0;
+	const int coverageOnly = 1;
+	unsigned char *coverage = stbi_load_from_memory(g_demoIconSheetPng, (int)sizeof(g_demoIconSheetPng), &sheetWidth, &sheetHeight, &channelsInTheFile, coverageOnly);
+	if(coverage == fpl_null) {
+		return(false);
+	}
+
+	const size_t bytesPerPixel = 4;
+	const unsigned char white = 255;
+	size_t pixelCount = (size_t)sheetWidth * (size_t)sheetHeight;
+	unsigned char *pixels = (unsigned char *)malloc(pixelCount * bytesPerPixel);
+	if(pixels == fpl_null) {
+		stbi_image_free(coverage);
+		return(false);
+	}
+	for(size_t pixelIndex = 0; pixelIndex < pixelCount; ++pixelIndex) {
+		unsigned char *pixel = &pixels[pixelIndex * bytesPerPixel];
+		pixel[0] = white;
+		pixel[1] = white;
+		pixel[2] = white;
+		pixel[3] = coverage[pixelIndex];
+	}
+	stbi_image_free(coverage);
+
+	// Linear, because the cells are twice the size they are drawn at and a 2:1 linear minification averages them cleanly.
+	const bool useLinearFilter = true;
+	bool result = fuiGL1UploadImageRGBA(pixels, (uint32_t)sheetWidth, (uint32_t)sheetHeight, useLinearFilter, outTexture);
+	free(pixels);
+	return(result);
+}
 
 static void DemoReleaseFaces(fuiStbttFont *bakedFonts, uint32_t *atlasTextures, const int bakedFaceCount) {
 	for(int faceIndex = 0; faceIndex < bakedFaceCount; ++faceIndex) {
@@ -8561,9 +8635,20 @@ int main(int argc, char **argv) {
 		return 1;
 	}
 
+	// The ribbon's buttons label themselves a size smaller than the rest of the interface, so the longest single word fits them.
+	fuiTheme *theme = fuiGetTheme(&ui);
+	theme->iconButtonFontHeight = DEMO_RIBBON_BUTTON_LABEL_HEIGHT;
+
+	// Without its sheet the ribbon still works, its buttons then show their labels alone.
+	uint32_t iconTexture = 0;
+	if(!DemoUploadIconSheet(&iconTexture)) {
+		fprintf(stderr, "failed to load the icon sheet, the ribbon shows labels only\n");
+	}
+
 	EditorDemoState demo;
 	DemoInit(&demo);
 	demo.ui = &ui;
+	demo.iconTexture = (fuiTextureId)iconTexture;
 	demo.uiFont = &fonts[DEMO_FACE_UI];
 	demo.monoFonts[EditorDemoMonoFace_VeraMono] = &fonts[DEMO_FACE_VERA_MONO];
 	demo.monoFonts[EditorDemoMonoFace_FiraCode] = &fonts[DEMO_FACE_FIRA_CODE];
@@ -8602,6 +8687,9 @@ int main(int argc, char **argv) {
 	}
 
 	DemoRelease(&demo);
+	if(iconTexture != 0) {
+		fuiGL1DeleteTexture(iconTexture);
+	}
 	fuiRelease(&ui);
 	DemoReleaseFaces(bakedFonts, atlasTextures, bakedFaceCount);
 	fglUnloadOpenGL();
