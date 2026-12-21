@@ -125,6 +125,8 @@ License:
 #include "final_test.h"
 
 #include <math.h> // sqrt
+#include <time.h> // localtime_r, gmtime_r, localtime_s, gmtime_s, _tzset
+#include <stdlib.h> // _putenv
 
 #include "security_tests.c"
 #include "process_tests.c"
@@ -2254,6 +2256,185 @@ static void TestTimes(void) {
 	}
 }
 
+// Breaks a Unix time down with the C library, the reference for fplFormatDateTime
+static void BreakDownWithCLibrary(const time_t unixTime, const fplDateTimeType type, struct tm *outTime) {
+	bool converted;
+#if defined(FPL_PLATFORM_WINDOWS)
+	errno_t error;
+	if (type == fplDateTimeType_Local) {
+		error = localtime_s(outTime, &unixTime);
+	} else {
+		error = gmtime_s(outTime, &unixTime);
+	}
+	converted = error == 0;
+#else
+	struct tm *convertedTime;
+	if (type == fplDateTimeType_Local) {
+		convertedTime = localtime_r(&unixTime, outTime);
+	} else {
+		convertedTime = gmtime_r(&unixTime, outTime);
+	}
+	converted = convertedTime != NULL;
+#endif
+	ftIsTrue(converted);
+}
+
+// Creates a date time from the fields the C library broke down, at the given UTC offset
+static fplDateTime CreateFromCLibraryTime(const struct tm *time, const int32_t utcOffset) {
+	const int yearBase = 1900;
+	uint16_t year = (uint16_t)(time->tm_year + yearBase);
+	uint8_t month = (uint8_t)(time->tm_mon + 1);
+	fplDateTimeCreationResult created = fplDateTimeCreate(year, month, (uint8_t)time->tm_mday, (uint8_t)time->tm_hour, (uint8_t)time->tm_min, (uint8_t)time->tm_sec, 0, utcOffset);
+	ftIsTrue(created.success);
+	return created.dateTime;
+}
+
+static void AssertDateTimeEqualsCLibrary(const fplDateTimeResult actual, const time_t unixTime, const fplDateTimeType type) {
+	const int yearBase = 1900;
+	struct tm expected;
+	BreakDownWithCLibrary(unixTime, type, &expected);
+	uint16_t expectedYear = (uint16_t)(expected.tm_year + yearBase);
+	uint8_t expectedMonth = (uint8_t)(expected.tm_mon + 1);
+	ftAssertU16Equals(expectedYear, actual.year);
+	ftAssertU8Equals(expectedMonth, actual.month);
+	ftAssertU8Equals((uint8_t)expected.tm_mday, actual.day);
+	ftAssertU8Equals((uint8_t)expected.tm_hour, actual.hour);
+	ftAssertU8Equals((uint8_t)expected.tm_min, actual.minute);
+	ftAssertU8Equals((uint8_t)expected.tm_sec, actual.second);
+}
+
+// The Unix time of a date time, whose epoch holds the wall clock time at its UTC offset
+static time_t DateTimeToUnixTime(const fplDateTime dateTime) {
+	const int64_t secondsPerMinute = 60;
+	int64_t offsetSeconds = (int64_t)dateTime.utcOffset * secondsPerMinute;
+	int64_t unixSeconds = (int64_t)dateTime.epoch - offsetSeconds;
+	time_t result = (time_t)unixSeconds;
+	return result;
+}
+
+// The UTC offset in minutes east of UTC that the C library has at a Unix time
+static int32_t CLibraryUTCOffsetMinutes(const time_t unixTime) {
+	const int64_t secondsPerMinute = 60;
+	struct tm localTime;
+	struct tm utcTime;
+	BreakDownWithCLibrary(unixTime, fplDateTimeType_Local, &localTime);
+	BreakDownWithCLibrary(unixTime, fplDateTimeType_UTC, &utcTime);
+	fplDateTime localWallClock = CreateFromCLibraryTime(&localTime, 0);
+	fplDateTime utcWallClock = CreateFromCLibraryTime(&utcTime, 0);
+	int64_t offsetSeconds = (int64_t)localWallClock.epoch - (int64_t)utcWallClock.epoch;
+	int32_t result = (int32_t)(offsetSeconds / secondsPerMinute);
+	return result;
+}
+
+typedef struct DateTimeOffsetCase {
+	// The wall clock time at the UTC offset
+	int32_t utcOffset;
+	uint16_t year;
+	uint8_t month;
+	uint8_t day;
+	uint8_t hour;
+	uint8_t minute;
+	// The UTC time of the same moment
+	uint16_t utcYear;
+	uint8_t utcMonth;
+	uint8_t utcDay;
+	uint8_t utcHour;
+	uint8_t utcMinute;
+} DateTimeOffsetCase;
+
+static void TestDateTime(void) {
+	// Two queries in a row name the same second, or the next one when a second boundary lies between them
+	const int64_t maxSecondsBetweenQueries = 1;
+	const uint16_t testYear = 2026;
+	const uint8_t middleOfMonthDay = 15;
+	const uint8_t noonHour = 12;
+
+#if defined(FPL_PLATFORM_WINDOWS)
+	// The C runtime follows a TZ variable, FPL the time zone of the system, Wine takes that one from the TZ of the host and passes the variable on
+	_putenv("TZ=");
+	_tzset();
+#endif
+
+	ftMsg("Test fplDateTimeQuery and fplFormatDateTime against the C library\n");
+	{
+		fplDateTime utcNow = fplDateTimeQuery(fplDateTimeType_UTC);
+		fplDateTime localNow = fplDateTimeQuery(fplDateTimeType_Local);
+		time_t utcUnixTime = DateTimeToUnixTime(utcNow);
+		time_t localUnixTime = DateTimeToUnixTime(localNow);
+		int64_t secondsBetweenQueries = (int64_t)localUnixTime - (int64_t)utcUnixTime;
+		ftAssert(secondsBetweenQueries >= -maxSecondsBetweenQueries && secondsBetweenQueries <= maxSecondsBetweenQueries);
+
+		// The UTC offset counts minutes east of UTC on every platform
+		int32_t expectedUTCOffset = CLibraryUTCOffsetMinutes(localUnixTime);
+		ftAssertS32Equals(0, utcNow.utcOffset);
+		ftAssertS32Equals(expectedUTCOffset, localNow.utcOffset);
+
+		fplDateTimeResult utcAsUTC = fplFormatDateTime(utcNow, fplDateTimeType_UTC);
+		fplDateTimeResult utcAsLocal = fplFormatDateTime(utcNow, fplDateTimeType_Local);
+		fplDateTimeResult localAsUTC = fplFormatDateTime(localNow, fplDateTimeType_UTC);
+		fplDateTimeResult localAsLocal = fplFormatDateTime(localNow, fplDateTimeType_Local);
+		ftMsg("  local %04u-%02u-%02u %02u:%02u:%02u.%03u, UTC offset %d minutes\n", localAsLocal.year, localAsLocal.month, localAsLocal.day, localAsLocal.hour, localAsLocal.minute, localAsLocal.second, localAsLocal.millisecond, localNow.utcOffset);
+		AssertDateTimeEqualsCLibrary(utcAsUTC, utcUnixTime, fplDateTimeType_UTC);
+		AssertDateTimeEqualsCLibrary(utcAsLocal, utcUnixTime, fplDateTimeType_Local);
+		AssertDateTimeEqualsCLibrary(localAsUTC, localUnixTime, fplDateTimeType_UTC);
+		AssertDateTimeEqualsCLibrary(localAsLocal, localUnixTime, fplDateTimeType_Local);
+		ftAssertU16Equals((uint16_t)utcNow.milliseconds, utcAsUTC.millisecond);
+		ftAssertU16Equals((uint16_t)localNow.milliseconds, localAsLocal.millisecond);
+	}
+
+	ftMsg("Test fplDateTimeCreate with UTC offsets east and west of UTC\n");
+	{
+		const DateTimeOffsetCase offsetCases[] = {
+			{ 60, 2026, 12, 21, 15, 0, 2026, 12, 21, 14, 0 },
+			{ -300, 2026, 12, 21, 15, 0, 2026, 12, 21, 20, 0 },
+			{ 330, 2026, 12, 21, 15, 0, 2026, 12, 21, 9, 30 },
+			{ 60, 2026, 1, 1, 0, 30, 2025, 12, 31, 23, 30 },
+			{ -600, 2026, 12, 31, 20, 0, 2027, 1, 1, 6, 0 },
+		};
+		for (size_t caseIndex = 0; caseIndex < fplArrayCount(offsetCases); ++caseIndex) {
+			const DateTimeOffsetCase *offsetCase = &offsetCases[caseIndex];
+			fplDateTimeCreationResult created = fplDateTimeCreate(offsetCase->year, offsetCase->month, offsetCase->day, offsetCase->hour, offsetCase->minute, 0, 0, offsetCase->utcOffset);
+			ftIsTrue(created.success);
+			fplDateTimeResult asUTC = fplFormatDateTime(created.dateTime, fplDateTimeType_UTC);
+			ftAssertU16Equals(offsetCase->utcYear, asUTC.year);
+			ftAssertU8Equals(offsetCase->utcMonth, asUTC.month);
+			ftAssertU8Equals(offsetCase->utcDay, asUTC.day);
+			ftAssertU8Equals(offsetCase->utcHour, asUTC.hour);
+			ftAssertU8Equals(offsetCase->utcMinute, asUTC.minute);
+
+			// The local time of the same moment, whatever offset the date time was made with
+			time_t unixTime = DateTimeToUnixTime(created.dateTime);
+			fplDateTimeResult asLocal = fplFormatDateTime(created.dateTime, fplDateTimeType_Local);
+			AssertDateTimeEqualsCLibrary(asLocal, unixTime, fplDateTimeType_Local);
+		}
+	}
+
+	ftMsg("Test fplFormatDateTime with the daylight saving time of the date\n");
+	{
+		// One of the two is in the daylight saving time of a time zone that has one, on either hemisphere
+		const uint8_t winterAndSummerMonths[] = { 1, 7 };
+		for (size_t monthIndex = 0; monthIndex < fplArrayCount(winterAndSummerMonths); ++monthIndex) {
+			uint8_t month = winterAndSummerMonths[monthIndex];
+			fplDateTimeCreationResult created = fplDateTimeCreate(testYear, month, middleOfMonthDay, noonHour, 0, 0, 0, 0);
+			ftIsTrue(created.success);
+			time_t unixTime = DateTimeToUnixTime(created.dateTime);
+			fplDateTimeResult asLocal = fplFormatDateTime(created.dateTime, fplDateTimeType_Local);
+			AssertDateTimeEqualsCLibrary(asLocal, unixTime, fplDateTimeType_Local);
+		}
+	}
+
+	ftMsg("Test fplDateTimeCreate with the fields and the UTC offset of a local date time\n");
+	{
+		fplDateTime localNow = fplDateTimeQuery(fplDateTimeType_Local);
+		fplDateTimeResult fields = fplFormatDateTime(localNow, fplDateTimeType_Local);
+		fplDateTimeCreationResult created = fplDateTimeCreate(fields.year, fields.month, fields.day, fields.hour, fields.minute, fields.second, fields.millisecond, localNow.utcOffset);
+		ftIsTrue(created.success);
+		ftAssertU64Equals(localNow.epoch, created.dateTime.epoch);
+		ftAssertU32Equals(localNow.milliseconds, created.dateTime.milliseconds);
+		ftAssertS32Equals(localNow.utcOffset, created.dateTime.utcOffset);
+	}
+}
+
 // Smoke test for the multi-backend gamepad merge in fpl__InputSystem_PollGamepad. With no real controller plugged in, every disconnected slot must come back zeroed. Verifies the system layer clears outStates once and that backends do not leave stale data.
 static void TestGamepadPollMerge() {
 	ftMsg("Test fplPollGamepadStates merge contract\n");
@@ -2345,6 +2526,7 @@ int main(int argc, char *args[]) {
 	TestOSInfos();
 	TestHardware();
 	TestTimes();
+	TestDateTime();
 	TestPaths();
 	TestFiles();
 	TestAtomics();
