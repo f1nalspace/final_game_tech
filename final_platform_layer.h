@@ -19081,6 +19081,10 @@ fpl_common_api fplDateTimeCreationResult fplDateTimeCreate(const uint16_t year, 
 	if (second > 59) {
 		errors |= fplDateTimeErrors_InvalidSecond;
 	}
+	const uint16_t maxMillisecond = 999;
+	if (millisecond > maxMillisecond) {
+		errors |= fplDateTimeErrors_InvalidMillisecond;
+	}
 	if (errors != fplDateTimeErrors_None) {
 		fplDateTimeCreationResult failed = fplZeroInit;
 		failed.errors = errors;
@@ -34612,12 +34616,17 @@ fpl_platform_api fplDateTime fplDateTimeQuery(const fplDateTimeType type) {
 
 fpl_platform_api fplDateTimeResult fplFormatDateTime(const fplDateTime dateTime, const fplDateTimeType type) {
 	const time_t secondsPerMinute = 60;
+	const uint32_t millisecondsPerSecond = 1000;
 
 	fplDateTimeResult result = fplZeroInit;
 
+	// Milliseconds of a full second or more are carried into the seconds, like on Win32
+	time_t carriedSeconds = (time_t)(dateTime.milliseconds / millisecondsPerSecond);
+	uint32_t millisecondInSecond = dateTime.milliseconds % millisecondsPerSecond;
+
 	// The epoch is the wall clock time at the UTC offset, which is minutes east of UTC, taking the offset off gives the UTC time
 	time_t offsetSeconds = (time_t)dateTime.utcOffset * secondsPerMinute;
-	time_t correctedEpoch = (time_t)dateTime.epoch - offsetSeconds;
+	time_t correctedEpoch = (time_t)dateTime.epoch + carriedSeconds - offsetSeconds;
 
 	struct tm tmStorage;
 	struct tm *timeInfo;
@@ -34638,7 +34647,7 @@ fpl_platform_api fplDateTimeResult fplFormatDateTime(const fplDateTime dateTime,
 	result.hour = (uint8_t)timeInfo->tm_hour;
 	result.minute = (uint8_t)timeInfo->tm_min;
 	result.second = (uint8_t)timeInfo->tm_sec;
-	result.millisecond = dateTime.milliseconds;
+	result.millisecond = (uint16_t)millisecondInSecond;
 
 	return result;
 }
