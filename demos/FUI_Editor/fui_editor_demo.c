@@ -1723,10 +1723,11 @@ static void SelfTestWidgetLayout(void) {
 	// The widest line SEEN has to have been measured by now, which is what the horizontal bar goes by.
 	CHECK(editor.widestMeasuredLineWidth > 0.0f);
 
-	// An edit throws that width away rather than keeping one that belonged to text which is gone.
+	// An edit that does not touch the widest line keeps its width, so the horizontal range stays.
+	float widestBeforeTheEdit = editor.widestMeasuredLineWidth;
 	fuiEditorInsert(&editor, 0, "x", 1);
 	(void)BuildOneEditorFrame(&ui, &editor, editorRect);
-	CHECK_I(editor.widestMeasuredVersion, editor.version);
+	CHECK(editor.widestMeasuredLineWidth == widestBeforeTheEdit);
 
 	// Without a gutter and without a status line the same document still lays out, and holds MORE rows,
 	// because the status line is no longer taking a strip off the bottom.
@@ -5878,6 +5879,400 @@ static void SelfTestGoToLine(void) {
 	fuiEditorRelease(&editor);
 }
 
+// ----------------------------------------------------------------------------
+// > Horizontal bar tests
+// ----------------------------------------------------------------------------
+
+//! Advance of the narrow glyphs of the proportional stand-in face, in the same units as DEMO_TEST_FACE_ADVANCE
+#define DEMO_TEST_FACE_NARROW_ADVANCE 0.25f
+
+//! How many short lines stand in front of the long last line of the log the bar tests are built over
+#define DEMO_TEST_LOG_SHORT_LINE_COUNT 400
+
+//! How many characters that long last line has, far more than the 640 pixels of the box hold
+#define DEMO_TEST_LOG_LONG_LINE_LENGTH 250
+
+//! Room for one short line of that log, "line 399" and its line feed with some to spare
+#define DEMO_TEST_LOG_ROOM_PER_LINE 16
+
+//! Room for that log
+#define DEMO_TEST_LOG_CAPACITY (DEMO_TEST_LOG_SHORT_LINE_COUNT * DEMO_TEST_LOG_ROOM_PER_LINE + DEMO_TEST_LOG_LONG_LINE_LENGTH + DEMO_TEST_LOG_ROOM_PER_LINE)
+
+//! A proportional face: i, l and the blank are half as wide as everything else, so the widget measures as it draws
+static bool TestProportionalFaceGetGlyph(void *userData, uint32_t codePoint, fuiGlyph *outGlyph) {
+	(void)userData;
+	bool isNarrow = (codePoint == 'i') || (codePoint == 'l') || (codePoint == ' ');
+	float advance = isNarrow ? DEMO_TEST_FACE_NARROW_ADVANCE : DEMO_TEST_FACE_ADVANCE;
+	fuiGlyph glyph = fplZeroInit;
+	glyph.advance = advance;
+	glyph.size = fuiV2(advance, 1.0f);
+	*outGlyph = glyph;
+	return(true);
+}
+
+//! Switches a harness to the proportional face, the context reads the face through a pointer
+static void HarnessUseProportionalFace(EditorTestHarness *harness) {
+	harness->face.getGlyph = TestProportionalFaceGetGlyph;
+	harness->face.metrics.spaceAdvance = DEMO_TEST_FACE_NARROW_ADVANCE;
+}
+
+//! Configures the editor the way the log viewer that asked for these fixes does: read-only, no status line, no wrapping
+static void HarnessConfigureAsLogViewer(EditorTestHarness *harness) {
+	harness->config.toggles.isReadOnly = true;
+	harness->config.toggles.showStatusBar = false;
+	harness->config.toggles.canReplace = false;
+	harness->config.toggles.wordWrap = false;
+	fuiEditorSetConfig(&harness->editor, &harness->config);
+}
+
+//! Writes a log of short lines with one long last line and a final line feed, and answers its length
+static int32_t MakeLogWithALongLastLine(char *buffer, const int32_t capacity) {
+	int32_t length = 0;
+	for(int32_t lineIndex = 0; lineIndex < DEMO_TEST_LOG_SHORT_LINE_COUNT; ++lineIndex) {
+		int32_t roomLeft = capacity - length;
+		int written = snprintf(&buffer[length], (size_t)roomLeft, "line %d\n", (int)lineIndex);
+		if(written <= 0 || written >= roomLeft) {
+			return(length);
+		}
+		length += written;
+	}
+	const int32_t roomForTheLineFeed = 1;
+	if((length + DEMO_TEST_LOG_LONG_LINE_LENGTH + roomForTheLineFeed) < capacity) {
+		for(int32_t characterIndex = 0; characterIndex < DEMO_TEST_LOG_LONG_LINE_LENGTH; ++characterIndex) {
+			buffer[length] = 'x';
+			length += 1;
+		}
+		buffer[length] = '\n';
+		length += 1;
+	}
+	buffer[length] = 0;
+	return(length);
+}
+
+//! Whether the view stands at its REAL end: turning the wheel further down moves nothing at all
+static bool HarnessIsAtVerticalEnd(EditorTestHarness *harness) {
+	float bodyCenterX = harness->rect.x + harness->rect.w * 0.5f;
+	float bodyCenterY = harness->rect.y + harness->rect.h * 0.5f;
+	harness->input.mousePosition = fuiV2(bodyCenterX, bodyCenterY);
+
+	// Hovering is resolved against the previous build, so the pointer stands there for one frame first.
+	(void)HarnessFrame(harness);
+	float scrollBeforeTheWheel = harness->editor.scrollY;
+
+	const float farDownTheDocument = -1000.0f;
+	harness->input.mouseWheelDelta = farDownTheDocument;
+	(void)HarnessFrame(harness);
+	float scrollAfterTheWheel = harness->editor.scrollY;
+	return(scrollAfterTheWheel == scrollBeforeTheWheel);
+}
+
+//! Builds a few frames, enough for anything that takes one frame to show up in the next
+static void HarnessSettle(EditorTestHarness *harness) {
+	const int32_t settleFrameCount = 3;
+	for(int32_t frameIndex = 0; frameIndex < settleFrameCount; ++frameIndex) {
+		(void)HarnessFrame(harness);
+	}
+}
+
+/*
+	Opening a log at its end, and ctrl+end, both have to leave the last line ABOVE the horizontal bar.
+
+	The bar appears once the long last line is known to be there. On a monospace face that is before the first
+	layout, on a proportional one a frame later, and then a view that stood at its end has to stay there.
+*/
+static void SelfTestHorizontalBarAtTheEnd(void) {
+	CheckSection("horizontal bar at the end");
+
+	static char logText[DEMO_TEST_LOG_CAPACITY];
+	int32_t logLength = MakeLogWithALongLastLine(logText, DEMO_TEST_LOG_CAPACITY);
+	const int32_t faceCount = 2;
+	for(int32_t faceIndex = 0; faceIndex < faceCount; ++faceIndex) {
+		bool isProportional = (faceIndex == 1);
+		EditorTestHarness harness;
+		if(!HarnessInit(&harness, fpl_null, 640.0f, 424.0f)) {
+			CHECK(false);
+			return;
+		}
+		if(isProportional) {
+			HarnessUseProportionalFace(&harness);
+		}
+		HarnessConfigureAsLogViewer(&harness);
+
+		// Opened at its end, the way the log viewer shows a new file.
+		fuiEditorSetText(&harness.editor, logText, logLength);
+		int32_t lastLine = fuiEditorGetLineCount(&harness.editor) - 1;
+		fuiEditorScrollToLine(&harness.editor, lastLine);
+		(void)HarnessFrame(&harness);
+		float scrollAfterTheFirstFrame = harness.editor.scrollY;
+		HarnessSettle(&harness);
+		CHECK(harness.editor.widestMeasuredLineWidth > harness.rect.w);
+		CHECK(HarnessIsAtVerticalEnd(&harness));
+
+		// On a monospace face the bar is there from the first layout on, so nothing moves after the first frame.
+		if(!isProportional) {
+			CHECK(harness.editor.scrollY == scrollAfterTheFirstFrame);
+		}
+
+		// Ctrl+end from the top of a freshly loaded log, with the long line never drawn before.
+		fuiEditorSetText(&harness.editor, logText, logLength);
+		(void)HarnessFrame(&harness);
+		CHECK(harness.editor.scrollY == 0.0f);
+		HarnessFocusTheEditor(&harness);
+		const bool withoutShift = false;
+		const bool withControl = true;
+		HarnessPressKey(&harness, fuiKey_End, withoutShift, withControl);
+		HarnessSettle(&harness);
+		CHECK_I(fuiEditorGetCaretLine(&harness.editor), lastLine);
+		CHECK(HarnessIsAtVerticalEnd(&harness));
+
+		// A view that was NOT at its end is left where it was when the bar appears.
+		fuiEditorSetText(&harness.editor, logText, logLength);
+		const int32_t someLinesAboveTheEnd = 30;
+		int32_t lineAboveTheEnd = lastLine - someLinesAboveTheEnd;
+		fuiEditorScrollToLine(&harness.editor, lineAboveTheEnd);
+		HarnessSettle(&harness);
+		CHECK_I(fuiEditorGetFirstVisibleLine(&harness.editor), lineAboveTheEnd);
+
+		// Any body that gets shorter keeps a view at its end there, a status line showing up as well.
+		fuiEditorScrollToLine(&harness.editor, lastLine);
+		HarnessSettle(&harness);
+		harness.config.toggles.showStatusBar = true;
+		fuiEditorSetConfig(&harness.editor, &harness.config);
+		HarnessSettle(&harness);
+		CHECK(HarnessIsAtVerticalEnd(&harness));
+
+		// An offset the caller sets is taken as it is, even right after the view stood at its end.
+		harness.config.toggles.showStatusBar = false;
+		fuiEditorSetConfig(&harness.editor, &harness.config);
+		HarnessSettle(&harness);
+		fuiEditorSetScrollOffset(&harness.editor, 0.0f, 0.0f);
+		harness.config.toggles.showStatusBar = true;
+		fuiEditorSetConfig(&harness.editor, &harness.config);
+		(void)HarnessFrame(&harness);
+		CHECK(harness.editor.scrollY == 0.0f);
+		harness.config.toggles.showStatusBar = false;
+		fuiEditorSetConfig(&harness.editor, &harness.config);
+
+		HarnessRelease(&harness);
+	}
+}
+
+/*
+	An edit keeps a horizontal range that is still true, and with it the sideways position.
+
+	The log viewer appends a line twice a second. Neither that nor an edit of the long line itself, out of view,
+	may take the bar away; only making the long line short does, because then the range is gone for real.
+*/
+static void SelfTestAnEditKeepsTheHorizontalBar(void) {
+	CheckSection("an edit keeps the horizontal bar");
+
+	static char logText[DEMO_TEST_LOG_CAPACITY];
+	int32_t logLength = MakeLogWithALongLastLine(logText, DEMO_TEST_LOG_CAPACITY);
+	const float sidewaysOffset = 300.0f;
+	const int32_t faceCount = 2;
+	for(int32_t faceIndex = 0; faceIndex < faceCount; ++faceIndex) {
+		bool isProportional = (faceIndex == 1);
+		EditorTestHarness harness;
+		if(!HarnessInit(&harness, fpl_null, 640.0f, 424.0f)) {
+			CHECK(false);
+			return;
+		}
+		if(isProportional) {
+			HarnessUseProportionalFace(&harness);
+		}
+		HarnessConfigureAsLogViewer(&harness);
+
+		// Shown at its end first, so the long line has been drawn on either face.
+		fuiEditorSetText(&harness.editor, logText, logLength);
+		int32_t lastLine = fuiEditorGetLineCount(&harness.editor) - 1;
+		int32_t longLine = lastLine - 1;
+		fuiEditorScrollToLine(&harness.editor, lastLine);
+		HarnessSettle(&harness);
+
+		// Then a little up, so the long line is out of view, and dragged to the right.
+		const int32_t linesAboveTheLongOne = 60;
+		int32_t lineAboveTheLongOne = longLine - linesAboveTheLongOne;
+		fuiEditorScrollToLine(&harness.editor, lineAboveTheLongOne);
+		(void)HarnessFrame(&harness);
+		harness.editor.scrollX = sidewaysOffset;
+		(void)HarnessFrame(&harness);
+		CHECK(harness.editor.scrollX == sidewaysOffset);
+
+		// A short line appended at the end, the way the log grows.
+		const char *appendedLine = "short\n";
+		int32_t endOfTheLog = fuiEditorGetTextLength(&harness.editor);
+		fuiEditorInsert(&harness.editor, endOfTheLog, appendedLine, 0);
+		fuiEditorClearUndo(&harness.editor);
+		(void)HarnessFrame(&harness);
+		CHECK(harness.editor.scrollX == sidewaysOffset);
+		HarnessSettle(&harness);
+		CHECK(harness.editor.scrollX == sidewaysOffset);
+		CHECK(harness.editor.widestMeasuredLineWidth > harness.rect.w);
+
+		// An edit OF the long line, still out of view, measures it again rather than forgetting it.
+		const int32_t someWayIntoTheLongLine = 10;
+		int32_t longLineStart = fuiEditorGetLineStart(&harness.editor, longLine);
+		int32_t insideTheLongLine = longLineStart + someWayIntoTheLongLine;
+		fuiEditorInsert(&harness.editor, insideTheLongLine, "y", 1);
+		(void)HarnessFrame(&harness);
+		CHECK(harness.editor.scrollX == sidewaysOffset);
+		HarnessSettle(&harness);
+		CHECK(harness.editor.scrollX == sidewaysOffset);
+
+		// With the long line in view and the log followed, the sideways position stays as well.
+		int32_t newLastLine = fuiEditorGetLineCount(&harness.editor) - 1;
+		fuiEditorScrollToLine(&harness.editor, newLastLine);
+		HarnessSettle(&harness);
+		harness.editor.scrollX = sidewaysOffset;
+		(void)HarnessFrame(&harness);
+		endOfTheLog = fuiEditorGetTextLength(&harness.editor);
+		fuiEditorInsert(&harness.editor, endOfTheLog, appendedLine, 0);
+		newLastLine = fuiEditorGetLineCount(&harness.editor) - 1;
+		fuiEditorScrollToLine(&harness.editor, newLastLine);
+		(void)HarnessFrame(&harness);
+		CHECK(harness.editor.scrollX == sidewaysOffset);
+		HarnessSettle(&harness);
+		CHECK(harness.editor.scrollX == sidewaysOffset);
+		CHECK(HarnessIsAtVerticalEnd(&harness));
+
+		// Cut down to a few characters, the long line no longer needs any range: that one is gone for real.
+		const int32_t charactersLeftOfTheLongLine = 5;
+		int32_t longLineLength = fuiEditorGetLineLength(&harness.editor, longLine);
+		int32_t longLineCut = longLineStart + charactersLeftOfTheLongLine;
+		fuiEditorErase(&harness.editor, longLineCut, longLineLength - charactersLeftOfTheLongLine);
+		HarnessSettle(&harness);
+		CHECK(harness.editor.scrollX == 0.0f);
+		CHECK(harness.editor.widestMeasuredLineWidth < harness.rect.w);
+
+		HarnessRelease(&harness);
+	}
+}
+
+//! How many columns one line takes, tabs widened to their stops, counted the slow way from the bytes
+static int32_t TestCountLineColumns(const fuiEditor *editor, const int32_t line, const int32_t tabSize) {
+	int32_t lineStart = fuiEditorGetLineStart(editor, line);
+	int32_t lineEnd = fuiEditorGetLineEnd(editor, line);
+	const unsigned char continuationMask = 0xC0u;
+	const unsigned char continuationPattern = 0x80u;
+	int32_t columns = 0;
+	for(int32_t offset = lineStart; offset < lineEnd; ++offset) {
+		char currentByte = fuiEditorGetByte(editor, offset);
+		bool isAContinuationByte = (((unsigned char)currentByte & continuationMask) == continuationPattern);
+		if(currentByte == '\t') {
+			columns = (columns / tabSize + 1) * tabSize;
+		} else if(!isAContinuationByte) {
+			columns += 1;
+		}
+	}
+	return(columns);
+}
+
+/*
+	The longest line and the widest width are kept up to date through edits rather than worked out again,
+	so a long run of random edits checks both against the slow answer.
+
+	Several edits land between two builds, the way a replace or a paste of many lines folds them together.
+*/
+static void SelfTestWidthsFollowEdits(void) {
+	CheckSection("widths follow edits");
+
+	static const char *pieces[] = {
+		"a", "bb", "\n", "\r\n", "\t", "long line of text that runs on", "\xC3\xA4\xC3\xB6", "\n\n\n", "x\ty\tz\n", "\xE2\x82\xAC\n",
+	};
+	const int32_t pieceCount = (int32_t)fplArrayCount(pieces);
+	const int32_t editCount = 3000;
+	const int32_t editsPerBuild = 7;
+	const int32_t widestLongestCheckInterval = 50;
+	const uint32_t eraseOneIn = 3;
+	const uint32_t maximumEraseLength = 40;
+	const float widthTolerance = 0.01f;
+	const int32_t faceCount = 2;
+	for(int32_t faceIndex = 0; faceIndex < faceCount; ++faceIndex) {
+		bool isProportional = (faceIndex == 1);
+		EditorTestHarness harness;
+		if(!HarnessInit(&harness, "start\n", 640.0f, 424.0f)) {
+			CHECK(false);
+			return;
+		}
+		if(isProportional) {
+			HarnessUseProportionalFace(&harness);
+		}
+		HarnessConfigureAsLogViewer(&harness);
+		int32_t tabSize = harness.config.metrics.tabSize;
+
+		uint32_t randomState = 0x5EEDu + (uint32_t)faceIndex;
+		int32_t longestMismatches = 0;
+		int32_t widestMismatches = 0;
+		for(int32_t editIndex = 0; editIndex < editCount; ++editIndex) {
+			int32_t textLength = fuiEditorGetTextLength(&harness.editor);
+			uint32_t placeRoll = TestNextRandom(&randomState);
+			int32_t place = (int32_t)(placeRoll % (uint32_t)(textLength + 1));
+			place = fuiEditorSnapToCodepointStart(&harness.editor, place);
+			uint32_t kindRoll = TestNextRandom(&randomState);
+			bool isAnErase = ((kindRoll % eraseOneIn) == 0) && (textLength > 0);
+			if(isAnErase) {
+				uint32_t lengthRoll = TestNextRandom(&randomState);
+				int32_t eraseLength = 1 + (int32_t)(lengthRoll % maximumEraseLength);
+				int32_t eraseEnd = fuiEditorSnapToCodepointStart(&harness.editor, place + eraseLength);
+				if(eraseEnd > place) {
+					fuiEditorErase(&harness.editor, place, eraseEnd - place);
+				}
+			} else {
+				uint32_t pieceRoll = TestNextRandom(&randomState);
+				const char *piece = pieces[pieceRoll % (uint32_t)pieceCount];
+				fuiEditorInsert(&harness.editor, place, piece, 0);
+			}
+
+			// The caret is put somewhere else, so the width does not only come from the caret's line.
+			if((editIndex % editsPerBuild) == 0) {
+				fuiEditorSetCaretOffset(&harness.editor, 0, false);
+				(void)HarnessFrame(&harness);
+			}
+			if((editIndex % widestLongestCheckInterval) != 0) {
+				continue;
+			}
+			(void)HarnessFrame(&harness);
+
+			if(!isProportional) {
+				int32_t lineCount = fuiEditorGetLineCount(&harness.editor);
+				int32_t mostColumns = 0;
+				for(int32_t lineIndex = 0; lineIndex < lineCount; ++lineIndex) {
+					int32_t lineColumns = TestCountLineColumns(&harness.editor, lineIndex, tabSize);
+					if(lineColumns > mostColumns) {
+						mostColumns = lineColumns;
+					}
+				}
+				int32_t longestLine = harness.editor.longest.line;
+				int32_t longestLineColumns = TestCountLineColumns(&harness.editor, longestLine, tabSize);
+				bool longestIsRight = (harness.editor.longest.columns == mostColumns) && (longestLineColumns == mostColumns);
+				if(!longestIsRight) {
+					longestMismatches += 1;
+				}
+			}
+
+			// Whatever the width is, it has to be the width of the line it says it belongs to.
+			int32_t widestLine = harness.editor.widestMeasuredLine;
+			if(widestLine >= 0) {
+				int32_t widestLineStart = fuiEditorGetLineStart(&harness.editor, widestLine);
+				int32_t widestLineEnd = fuiEditorGetLineEnd(&harness.editor, widestLine);
+				fuiEditor__Render render = fuiEditor__MakeRender(&harness.ui, &harness.editor.resolvedConfig);
+				float widestLineWidth = fuiEditor__LineWidth(&harness.ui, &harness.editor, &render, widestLineStart, widestLineEnd);
+				float widthDifference = widestLineWidth - harness.editor.widestMeasuredLineWidth;
+				if(widthDifference < 0.0f) {
+					widthDifference = -widthDifference;
+				}
+				if(widthDifference > widthTolerance) {
+					widestMismatches += 1;
+				}
+			}
+		}
+		CHECK_I(longestMismatches, 0);
+		CHECK_I(widestMismatches, 0);
+
+		HarnessRelease(&harness);
+	}
+}
+
 static int RunSelfTest(void) {
 	printf("final_ui_texteditor.h v%s self test\n", fuiEditorGetVersion());
 
@@ -5947,6 +6342,9 @@ static int RunSelfTest(void) {
 	SelfTestTheViewFollowsAJump();
 	SelfTestFindCanBeSwitchedOff();
 	SelfTestGoToLine();
+	SelfTestHorizontalBarAtTheEnd();
+	SelfTestAnEditKeepsTheHorizontalBar();
+	SelfTestWidthsFollowEdits();
 
 	printf("\n%d checks, %d failed\n", g_checkTotal, g_checkFailed);
 	return((g_checkFailed == 0) ? 0 : 1);
