@@ -257,6 +257,11 @@ SOFTWARE.
 	  That is what keeps fuiDispatchShortcuts from firing a plain letter into it, while a read-only one - a diff that is only looked at - still lets a plain shortcut through with the keyboard on it.
 	- Changed: final_ui.h v0.9.7 also carries fuiRegisterTextInput now, which this needs.
 
+	- Fixed: An edit no longer takes the horizontal bar and the sideways position away
+	- Fixed: A view at its vertical end stays there when the horizontal bar appears
+	- New: On a monospace face the horizontal range comes from the longest line of the whole document
+	- Removed: fuiEditor.widestMeasuredVersion
+
 	# v0.8.0:
 	It can be read from and written back to something other than utf-8 now. Everything up to here treated
 	the outside world as though it spelled text the way the document does; this is the iteration that puts a
@@ -1456,6 +1461,27 @@ typedef struct fuiEditorWrapIndex {
 } fuiEditorWrapIndex;
 
 /**
+* @struct fuiEditorLongestLine
+* @brief Which document line is the longest one in columns, kept up to date across edits.
+* @note Internal. A monospace face turns the columns into the document's width without drawing a single line,
+*       which is what gives the horizontal bar its true range from the first build on.
+* @note An edit only writes down which lines changed, the next build that needs the width counts them again.
+*       Only an edit that shortened the longest line itself makes that build count the whole document.
+*/
+typedef struct fuiEditorLongestLine {
+	//! The longest document line, or negative when an edit touched it since it was counted
+	int32_t line;
+	//! How many columns it takes, every tab widened to its stop
+	int32_t columns;
+	//! The tab size the columns were counted with
+	int32_t tabSize;
+	//! The first line an edit may have changed since the last count
+	int32_t dirtyFirstLine;
+	//! How many lines at the end of the document are known not to have changed since then
+	int32_t cleanTailCount;
+} fuiEditorLongestLine;
+
+/**
 * @struct fuiEditorDocument
 * @brief The text itself, as one allocation with a hole where the last edit happened.
 * @note Internal. The bytes are NOT contiguous while the hole sits in the middle of them, so reach them
@@ -1604,8 +1630,26 @@ typedef struct fuiEditor {
 	float scrollY;
 	//! The widest line MEASURED so far, in pixels, which is what the horizontal bar has to go by
 	float widestMeasuredLineWidth;
-	//! Which document version that width was measured against, so an edit throws it away
-	int32_t widestMeasuredVersion;
+	//! The document line that width belongs to, so only an edit of that line throws it away. Negative when unknown
+	int32_t widestMeasuredLine;
+	//! The first of the lines an edit turned the widest line into, which the next build measures before its layout
+	int32_t widestRemeasureFirstLine;
+	//! One past the last of them. Not above the first when there is nothing to measure
+	int32_t widestRemeasureEndLine;
+	//! The font height that width was measured at, a width in another face or size says nothing
+	float widestMeasuredFontHeight;
+	//! And the width of one wide character in that face
+	float widestMeasuredCharacterWidth;
+	//! And how far apart the tab stops were
+	float widestMeasuredTabWidth;
+	//! And whether the line ending marks counted towards it
+	bool widestMeasuredWithLineEndings;
+	//! The longest line in columns, which is the document's width on a monospace face
+	fuiEditorLongestLine longest;
+	//! Whether the last build ended with the view at its vertical end
+	bool wasAtVerticalEnd;
+	//! How tall the body was in the last build, so a view at its end can stay there when it gets shorter
+	float lastBodyHeight;
 	//! Where the caret sits, as a byte offset into the document
 	int32_t caretOffset;
 	//! Where the selection was started, as a byte offset. Equal to the caret when nothing is selected
@@ -3856,6 +3900,21 @@ static void fuiEditor__WrapIndexForget(fuiEditor *editor) {
 	editor->wrapRowCount = 0;
 }
 
+//! What the longest line's dirty range is set to when there is nothing dirty at all
+#define FUI_TEXTEDITOR__LONGEST_NOTHING_DIRTY 0x7FFFFFFF
+
+//! Throws every width away, which is what a new document means: the whole of it is counted again in the next build
+static void fuiEditor__WidthForget(fuiEditor *editor) {
+	editor->widestMeasuredLineWidth = 0.0f;
+	editor->widestMeasuredLine = -1;
+	editor->widestRemeasureFirstLine = 0;
+	editor->widestRemeasureEndLine = 0;
+	editor->longest.line = -1;
+	editor->longest.columns = 0;
+	editor->longest.dirtyFirstLine = 0;
+	editor->longest.cleanTailCount = 0;
+}
+
 // ----------------------------------------------------------------------------
 // > Lifetime
 // ----------------------------------------------------------------------------
@@ -3898,6 +3957,7 @@ fui_api bool fuiEditorInit(fuiEditor *editor, const fuiAllocator *allocator) {
 	editor->eol = fuiEditorEol_Lf;
 	editor->config = fuiEditorDefaultConfig();
 	fuiEditor__WrapIndexForget(editor);
+	fuiEditor__WidthForget(editor);
 
 	char *initialBytes = (char *)fuiEditor__Allocate(editor, FUI_TEXTEDITOR_MIN_TEXT_BYTES);
 	if(initialBytes == fui_null) {
@@ -4203,6 +4263,75 @@ static void fuiEditor__NoteWrapChange(fuiEditor *editor, const int32_t firstLine
 	editor->wrapDirtyFirstLine = fuiEditor__MinI32(editor->wrapDirtyFirstLine, firstLine);
 	editor->wrapCleanTailCount = fuiEditor__MinI32(editor->wrapCleanTailCount, cleanTailCount);
 	editor->wrapRowLine = -1;
+}
+
+/*
+	Remembers what one change did to the widths, without measuring anything.
+
+	A width belongs to one line. A change in front of that line moves it, a change behind it leaves it alone,
+	and only a change that touches the line itself can make it narrower. Such a change drops the width and
+	writes down the lines the widest one became, so the next build measures them before its layout. The
+	longest line's dirty range folds together the same way the wrap index's does.
+*/
+static void fuiEditor__NoteWidthChange(fuiEditor *editor, const int32_t firstLine, const int32_t lineCountDelta) {
+	// The lines the change touched, numbered as they were BEFORE it: an erase joins them into firstLine.
+	int32_t removedLineCount = fuiEditor__MaxI32(-lineCountDelta, 0);
+	int32_t lastTouchedLine = firstLine + removedLineCount;
+	// And the lines they are AFTER it: an insert splits firstLine into this many.
+	int32_t addedLineCount = fuiEditor__MaxI32(lineCountDelta, 0);
+	int32_t touchedEndLineAfter = firstLine + addedLineCount + 1;
+
+	// Lines still waiting to be measured again move with the change, or grow over it where they overlap it.
+	bool hasLinesToRemeasure = (editor->widestRemeasureEndLine > editor->widestRemeasureFirstLine);
+	bool remeasureIsInFrontOfTheChange = (editor->widestRemeasureEndLine <= firstLine);
+	if(hasLinesToRemeasure && !remeasureIsInFrontOfTheChange) {
+		if(editor->widestRemeasureFirstLine > lastTouchedLine) {
+			editor->widestRemeasureFirstLine += lineCountDelta;
+			editor->widestRemeasureEndLine += lineCountDelta;
+		} else {
+			bool remeasureReachesBehindTheChange = ((editor->widestRemeasureEndLine - 1) > lastTouchedLine);
+			int32_t remeasureEndLine = touchedEndLineAfter;
+			if(remeasureReachesBehindTheChange) {
+				remeasureEndLine = editor->widestRemeasureEndLine + lineCountDelta;
+			}
+			editor->widestRemeasureFirstLine = fuiEditor__MinI32(editor->widestRemeasureFirstLine, firstLine);
+			editor->widestRemeasureEndLine = remeasureEndLine;
+		}
+	}
+
+	if(editor->widestMeasuredLine >= firstLine) {
+		if(editor->widestMeasuredLine > lastTouchedLine) {
+			editor->widestMeasuredLine += lineCountDelta;
+		} else {
+			editor->widestMeasuredLineWidth = 0.0f;
+			editor->widestMeasuredLine = -1;
+			if(editor->widestRemeasureEndLine > editor->widestRemeasureFirstLine) {
+				editor->widestRemeasureFirstLine = fuiEditor__MinI32(editor->widestRemeasureFirstLine, firstLine);
+				editor->widestRemeasureEndLine = fuiEditor__MaxI32(editor->widestRemeasureEndLine, touchedEndLineAfter);
+			} else {
+				editor->widestRemeasureFirstLine = firstLine;
+				editor->widestRemeasureEndLine = touchedEndLineAfter;
+			}
+		}
+	}
+
+	fuiEditorLongestLine *longest = &editor->longest;
+	if(longest->line >= firstLine) {
+		if(longest->line > lastTouchedLine) {
+			longest->line += lineCountDelta;
+		} else {
+			longest->line = -1;
+		}
+	}
+
+	int32_t linesTheChangeSpans = fuiEditor__MaxI32(lineCountDelta, 0) + 1;
+	int32_t lineCount = fuiEditorGetLineCount(editor);
+	int32_t cleanTailCount = lineCount - (firstLine + linesTheChangeSpans);
+	if(cleanTailCount < 0) {
+		cleanTailCount = 0;
+	}
+	longest->dirtyFirstLine = fuiEditor__MinI32(longest->dirtyFirstLine, firstLine);
+	longest->cleanTailCount = fuiEditor__MinI32(longest->cleanTailCount, cleanTailCount);
 }
 
 //! Whether the lines are being broken to fit AND there is an index saying how
@@ -5005,6 +5134,7 @@ static void fuiEditor__NoteChange(fuiEditor *editor, const int32_t offset, const
 	editor->version += 1;
 	editor->isModified = true;
 	fuiEditor__NoteWrapChange(editor, firstLine, lineCountDelta);
+	fuiEditor__NoteWidthChange(editor, firstLine, lineCountDelta);
 
 	editor->caretOffset = fuiEditor__PositionAfterChange(editor->caretOffset, offset, removedBytes, insertedBytes);
 	editor->selectionAnchor = fuiEditor__PositionAfterChange(editor->selectionAnchor, offset, removedBytes, insertedBytes);
@@ -5288,6 +5418,10 @@ fui_api bool fuiEditorSetText(fuiEditor *editor, const char *text, const int32_t
 	// edit dirtied them.
 	fuiEditor__WrapIndexForget(editor);
 
+	// Widths too, and a view standing at the end of a document that is gone stands at the top of this one.
+	fuiEditor__WidthForget(editor);
+	editor->wasAtVerticalEnd = false;
+
 	if(text == fui_null) {
 		editor->eol = fuiEditorEol_Lf;
 		editor->isReplacingDocument = false;
@@ -5512,6 +5646,9 @@ fui_api void fuiEditorSetByteOrderMark(fuiEditor *editor, const bool hasByteOrde
 
 //! How many lines one notch of the wheel moves the view
 #define FUI_TEXTEDITOR__WHEEL_LINES 3.0f
+
+//! How close to its largest offset a view still counts as standing at its vertical end, in pixels
+#define FUI_TEXTEDITOR__AT_END_TOLERANCE 0.5f
 
 //! How long after a press a second one still counts as a double click, in seconds
 #define FUI_TEXTEDITOR__MULTI_CLICK_SECONDS 0.4f
@@ -6470,6 +6607,145 @@ static float fuiEditor__DistanceOfOffset(fuiContext *context, const fuiEditor *e
 //! How wide one line is in total
 fui_inline float fuiEditor__LineWidth(fuiContext *context, const fuiEditor *editor, const fuiEditor__Render *render, const int32_t lineStart, const int32_t lineEnd) {
 	return(fuiEditor__DistanceOfOffset(context, editor, render, lineStart, lineEnd, lineEnd));
+}
+
+/*
+	Finds the line with the most columns among [firstLine, endLine), every tab widened to its stop.
+
+	One walk over the bytes rather than one per line, because a new document is counted whole. The columns
+	come out negative for an empty range.
+*/
+static void fuiEditor__FindLongestLine(const fuiEditor *editor, const int32_t firstLine, const int32_t endLine, const int32_t tabSize, int32_t *outLine, int32_t *outColumns) {
+	*outLine = -1;
+	*outColumns = -1;
+	if(firstLine >= endLine) {
+		return;
+	}
+
+	int32_t lineCount = fuiEditorGetLineCount(editor);
+	int32_t rangeStart = fuiEditorGetLineStart(editor, firstLine);
+	int32_t rangeEnd = fuiEditorGetTextLength(editor);
+	bool endsBeforeTheLastLine = (endLine < lineCount);
+	if(endsBeforeTheLastLine) {
+		rangeEnd = fuiEditorGetLineStart(editor, endLine);
+	}
+
+	int32_t currentLine = firstLine;
+	int32_t columns = 0;
+	bool previousWasCarriageReturn = false;
+	int32_t offset = rangeStart;
+	while(offset < rangeEnd) {
+		int32_t runLength = 0;
+		const char *runBytes = fuiEditor__ContiguousRunAt(editor, offset, rangeEnd, &runLength);
+		if(runBytes == fui_null || runLength <= 0) {
+			break;
+		}
+		for(int32_t byteIndex = 0; byteIndex < runLength; ++byteIndex) {
+			char currentByte = runBytes[byteIndex];
+			if(currentByte == '\n') {
+				// A carriage return right in front of the line feed is part of the ending, not of the line.
+				int32_t lineColumns = columns;
+				if(previousWasCarriageReturn) {
+					lineColumns -= 1;
+				}
+				if(lineColumns > *outColumns) {
+					*outLine = currentLine;
+					*outColumns = lineColumns;
+				}
+				currentLine += 1;
+				columns = 0;
+			} else if(currentByte == '\t') {
+				if(tabSize > 0) {
+					columns = (columns / tabSize + 1) * tabSize;
+				}
+			} else if(!fuiEditor__IsUtf8Continuation(currentByte)) {
+				columns += 1;
+			}
+			previousWasCarriageReturn = (currentByte == '\r');
+		}
+		offset += runLength;
+	}
+
+	// The last line of the document has no line feed to end it.
+	if(!endsBeforeTheLastLine && (columns > *outColumns)) {
+		*outLine = currentLine;
+		*outColumns = columns;
+	}
+}
+
+//! Brings the longest line up to date, counting only the lines changed since the last time unless the longest line itself got shorter
+static void fuiEditor__UpdateLongestLine(fuiEditor *editor, const int32_t tabSize) {
+	fuiEditorLongestLine *longest = &editor->longest;
+	if(longest->tabSize != tabSize) {
+		longest->line = -1;
+		longest->columns = 0;
+		longest->tabSize = tabSize;
+		longest->dirtyFirstLine = 0;
+		longest->cleanTailCount = 0;
+	}
+	if(longest->dirtyFirstLine >= FUI_TEXTEDITOR__LONGEST_NOTHING_DIRTY) {
+		return;
+	}
+
+	int32_t lineCount = fuiEditorGetLineCount(editor);
+	int32_t firstDirtyLine = fuiEditor__ClampI32(longest->dirtyFirstLine, 0, lineCount);
+	int32_t endDirtyLine = fuiEditor__ClampI32(lineCount - longest->cleanTailCount, firstDirtyLine, lineCount);
+	int32_t dirtyLongestLine = -1;
+	int32_t dirtyLongestColumns = -1;
+	fuiEditor__FindLongestLine(editor, firstDirtyLine, endDirtyLine, tabSize, &dirtyLongestLine, &dirtyLongestColumns);
+
+	bool theDirtyRangeIsEverything = (firstDirtyLine == 0) && (endDirtyLine == lineCount);
+	bool theLongestLineWasEdited = (longest->line < 0);
+	bool aChangedLineIsLonger = (dirtyLongestColumns > longest->columns);
+	bool aChangedLineIsAsLong = (dirtyLongestColumns >= longest->columns);
+	if(theLongestLineWasEdited && !aChangedLineIsAsLong && !theDirtyRangeIsEverything) {
+		// The longest line got shorter, so any line nobody touched may be the longest one now.
+		const int32_t fromTheFirstLine = 0;
+		fuiEditor__FindLongestLine(editor, fromTheFirstLine, lineCount, tabSize, &longest->line, &longest->columns);
+	} else if(theLongestLineWasEdited || aChangedLineIsLonger || theDirtyRangeIsEverything) {
+		longest->line = dirtyLongestLine;
+		longest->columns = dirtyLongestColumns;
+	}
+	longest->dirtyFirstLine = FUI_TEXTEDITOR__LONGEST_NOTHING_DIRTY;
+	longest->cleanTailCount = FUI_TEXTEDITOR__LONGEST_NOTHING_DIRTY;
+}
+
+//! How wide the line ending mark of one line is, which counts towards the line's width while those are shown
+static float fuiEditor__EndingMarkWidth(fuiContext *context, const fuiEditor *editor, const fuiEditor__Render *render, const fuiEditorConfig *config, const int32_t documentLine) {
+	int32_t lineCount = fuiEditorGetLineCount(editor);
+	bool hasAnEndingToShow = config->toggles.showLineEndings && (documentLine < (lineCount - 1));
+	if(!hasAnEndingToShow) {
+		return(0.0f);
+	}
+	fuiEditorEol lineEnding = fuiEditor__LineEndingOf(editor, documentLine);
+	const char *endingName = fuiEditorEolGetName(lineEnding);
+	size_t endingLength = FUI_TEXTEDITOR_STRLEN(endingName);
+	fuiVec2 endingSize = fuiMeasureText(context, endingName, endingLength, render->fontHeight);
+	return(endingSize.x);
+}
+
+//! How wide the longest line is on a monospace face, with its line ending mark when those are shown
+static float fuiEditor__LongestLineWidth(fuiContext *context, const fuiEditor *editor, const fuiEditor__Render *render, const fuiEditorConfig *config) {
+	const fuiEditorLongestLine *longest = &editor->longest;
+	if(longest->line < 0) {
+		return(0.0f);
+	}
+
+	// Where a blank is as wide as every other character, a column IS one character width and the line needs no walk.
+	float result = (float)longest->columns * render->characterWidth;
+	float spaceWidthDifference = render->spaceWidth - render->characterWidth;
+	if(spaceWidthDifference < 0.0f) {
+		spaceWidthDifference = -spaceWidthDifference;
+	}
+	if(spaceWidthDifference > FUI_TEXTEDITOR__MONOSPACE_TOLERANCE) {
+		int32_t lineStart = fuiEditorGetLineStart(editor, longest->line);
+		int32_t lineEnd = fuiEditorGetLineEnd(editor, longest->line);
+		result = fuiEditor__LineWidth(context, editor, render, lineStart, lineEnd);
+	}
+
+	float endingMarkWidth = fuiEditor__EndingMarkWidth(context, editor, render, config, longest->line);
+	result += endingMarkWidth;
+	return(result);
 }
 
 //! Which document offset a distance into the line lands on
@@ -8500,6 +8776,9 @@ fui_api void fuiEditorSetScrollOffset(fuiEditor *editor, const float scrollX, co
 	editor->hasPendingScroll = false;
 	editor->scrollX = scrollX;
 	editor->scrollY = scrollY;
+
+	// The offset the caller set is the one wanted, not the end the last build happened to stand at.
+	editor->wasAtVerticalEnd = false;
 }
 
 /**
@@ -10012,11 +10291,40 @@ fui_api fuiEditorAction fuiTextEditor(fuiContext *context, const fuiRect rect, c
 	int32_t versionBeforeThisBuild = editor->version;
 	float frameTime = fuiGetFrameTime(context);
 
-	// An edit throws the widest line away rather than keeping a width that belonged to text which is gone.
-	if(editor->widestMeasuredVersion != editor->version) {
+	// A width measured in another face, at another size, with other tab stops or line ending marks says nothing about this one.
+	bool theFaceChanged = (editor->widestMeasuredFontHeight != render.fontHeight) || (editor->widestMeasuredCharacterWidth != render.characterWidth);
+	bool theTabStopsChanged = (editor->widestMeasuredTabWidth != render.tabWidth);
+	bool theLineEndingMarksChanged = (editor->widestMeasuredWithLineEndings != config->toggles.showLineEndings);
+	if(theFaceChanged || theTabStopsChanged || theLineEndingMarksChanged) {
 		editor->widestMeasuredLineWidth = 0.0f;
-		editor->widestMeasuredVersion = editor->version;
+		editor->widestMeasuredLine = -1;
+		editor->widestRemeasureFirstLine = 0;
+		editor->widestRemeasureEndLine = 0;
+		editor->widestMeasuredFontHeight = render.fontHeight;
+		editor->widestMeasuredCharacterWidth = render.characterWidth;
+		editor->widestMeasuredTabWidth = render.tabWidth;
+		editor->widestMeasuredWithLineEndings = config->toggles.showLineEndings;
 	}
+
+	// The lines an edit turned the widest line into are measured before the layout, so the bar stays where it is still needed.
+	if(!config->toggles.wordWrap && (editor->widestRemeasureEndLine > editor->widestRemeasureFirstLine)) {
+		int32_t lineCountToRemeasure = fuiEditorGetLineCount(editor);
+		int32_t firstLineToRemeasure = fuiEditor__ClampI32(editor->widestRemeasureFirstLine, 0, lineCountToRemeasure);
+		int32_t endLineToRemeasure = fuiEditor__ClampI32(editor->widestRemeasureEndLine, firstLineToRemeasure, lineCountToRemeasure);
+		for(int32_t lineIndex = firstLineToRemeasure; lineIndex < endLineToRemeasure; ++lineIndex) {
+			int32_t lineStart = fuiEditorGetLineStart(editor, lineIndex);
+			int32_t lineEnd = fuiEditorGetLineEnd(editor, lineIndex);
+			float lineWidth = fuiEditor__LineWidth(context, editor, &render, lineStart, lineEnd);
+			float endingMarkWidth = fuiEditor__EndingMarkWidth(context, editor, &render, config, lineIndex);
+			float lineWidthWithTheMark = lineWidth + endingMarkWidth;
+			if(lineWidthWithTheMark > editor->widestMeasuredLineWidth) {
+				editor->widestMeasuredLineWidth = lineWidthWithTheMark;
+				editor->widestMeasuredLine = lineIndex;
+			}
+		}
+	}
+	editor->widestRemeasureFirstLine = 0;
+	editor->widestRemeasureEndLine = 0;
 
 	/*
 		The caret's own line is measured before anything is laid out.
@@ -10032,6 +10340,17 @@ fui_api fuiEditorAction fuiTextEditor(fuiContext *context, const fuiRect rect, c
 		float caretLineWidth = fuiEditor__LineWidth(context, editor, &render, caretLineStartBeforeLayout, caretLineEndBeforeLayout);
 		if(caretLineWidth > editor->widestMeasuredLineWidth) {
 			editor->widestMeasuredLineWidth = caretLineWidth;
+			editor->widestMeasuredLine = caretLineBeforeLayout;
+		}
+
+		// On a monospace face the longest line in columns is the document's width, so the bar is right before a line is drawn.
+		if(render.isMonospace) {
+			fuiEditor__UpdateLongestLine(editor, config->metrics.tabSize);
+			float longestLineWidth = fuiEditor__LongestLineWidth(context, editor, &render, config);
+			if(longestLineWidth > editor->widestMeasuredLineWidth) {
+				editor->widestMeasuredLineWidth = longestLineWidth;
+				editor->widestMeasuredLine = editor->longest.line;
+			}
 		}
 	}
 
@@ -10122,6 +10441,12 @@ fui_api fuiEditorAction fuiTextEditor(fuiContext *context, const fuiRect rect, c
 	}
 	fuiId focusedId = fuiGetFocusedId(context);
 	result.isFocused = config->toggles.isInteractive && (focusedId == editorId);
+
+	// A view that stood at its vertical end stays there when the body got shorter, e.g. because the horizontal bar appeared.
+	float bodyHeightLost = editor->lastBodyHeight - layout.bodyRect.h;
+	if(editor->wasAtVerticalEnd && (bodyHeightLost > 0.0f)) {
+		editor->scrollY += bodyHeightLost;
+	}
 
 	// A fuiEditorScrollToLine that has been waiting for a line height is answered here, where there is one.
 	if(editor->hasPendingScroll) {
@@ -10224,6 +10549,8 @@ fui_api fuiEditorAction fuiTextEditor(fuiContext *context, const fuiRect rect, c
 	fuiPopId(context);
 	editor->scrollX = scrollX;
 	editor->scrollY = scrollY;
+	editor->wasAtVerticalEnd = (maxScrollY > 0.0f) && (scrollY >= (maxScrollY - FUI_TEXTEDITOR__AT_END_TOLERANCE));
+	editor->lastBodyHeight = layout.bodyRect.h;
 
 	int32_t firstScreenLine = 0;
 	int32_t endScreenLine = 0;
@@ -10355,6 +10682,7 @@ fui_api fuiEditorAction fuiTextEditor(fuiContext *context, const fuiRect rect, c
 	fuiPushClip(context, layout.textRect);
 	float lineLeftX = layout.textRect.x + config->metrics.textPaddingX - scrollX;
 	float widestLineSoFar = editor->widestMeasuredLineWidth;
+	int32_t widestLineSoFarLine = editor->widestMeasuredLine;
 	for(int32_t screenLine = firstScreenLine; screenLine < endScreenLine; ++screenLine) {
 		int32_t documentLine = fuiEditor__DocumentLineOfScreenLine(editor, screenLine);
 		int32_t lineStart = fuiEditorGetLineStart(editor, documentLine);
@@ -10480,6 +10808,7 @@ fui_api fuiEditorAction fuiTextEditor(fuiContext *context, const fuiRect rect, c
 		// there is nothing to the side, and a width measured off a ROW would say nothing about a line.
 		if(!isWrapping && (rowWidth > widestLineSoFar)) {
 			widestLineSoFar = rowWidth;
+			widestLineSoFarLine = documentLine;
 		}
 
 		/*
@@ -10504,6 +10833,7 @@ fui_api fuiEditorAction fuiTextEditor(fuiContext *context, const fuiRect rect, c
 				float rowWidthWithTheMark = rowWidth + endingSize.x;
 				if(rowWidthWithTheMark > widestLineSoFar) {
 					widestLineSoFar = rowWidthWithTheMark;
+					widestLineSoFarLine = documentLine;
 				}
 			}
 		}
@@ -10544,10 +10874,12 @@ fui_api fuiEditorAction fuiTextEditor(fuiContext *context, const fuiRect rect, c
 
 		Measuring every line of the document would be a walk over the whole of it every frame, and on a
 		proportional face that walk is a glyph lookup per character - which is exactly the cost this widget
-		exists not to pay. So the range grows as the document is scrolled through, and an edit resets it.
-		That is what scintilla does, and for the same reason.
+		exists not to pay. So the range grows as the document is scrolled through, and an edit of the widest
+		line resets it. That is what scintilla does, and for the same reason. A monospace face is the exception:
+		its longest line in columns is counted ahead of the layout, see fuiEditor__UpdateLongestLine.
 	*/
 	editor->widestMeasuredLineWidth = widestLineSoFar;
+	editor->widestMeasuredLine = widestLineSoFarLine;
 
 	if(bodyInteraction.isHovered && config->toggles.isInteractive) {
 		fuiSetCursor(context, fuiCursor_Text);
