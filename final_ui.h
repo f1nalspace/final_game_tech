@@ -202,6 +202,8 @@ SOFTWARE.
 	@tableofcontents
 
 	# v0.9.8:
+	- New: fuiIconButton and fuiIconToggle, buttons with an icon above their label, and fuiIcon, one picture out of a texture they draw tinted in the theme's text color
+	- New: fuiTheme.iconButtonIconSize and fuiTheme.iconButtonFontHeight
 	- New: fuiFileBrowserEx, a file browser whose location above the rows is a text field the caller keeps. It can be typed into, copied from and pasted into, and enter in it answers the new fuiFileBrowserResult_Navigate and leaves the dialog open, for the caller to go where the field says. fuiFileBrowser shows the location as a label, as before
 	- Fixed: The click that activates the window is no longer lost
 	- New: fuiKey_Plus and fuiKey_Minus for the plus and minus keys of the main block, and fuiKey_NumPad0 to fuiKey_NumPad9, fuiKey_NumPadAdd, fuiKey_NumPadSubtract, fuiKey_NumPadMultiply, fuiKey_NumPadDivide and fuiKey_NumPadDecimal for the number pad. A shortcut on them reads "Ctrl++", "Ctrl+-" and "Ctrl+Num +"
@@ -2073,6 +2075,11 @@ typedef struct fuiTheme {
 	float tooltipScreenMargin;
 	//! How long the cursor must rest on one thing before its tooltip appears
 	float tooltipDelaySeconds;
+
+	//! Largest an icon button draws its icon, in pixels. It shrinks when the button leaves less room above the label
+	float iconButtonIconSize;
+	//! Text pixel height of an icon button's label, below fontHeight so two lines still fit under the icon
+	float iconButtonFontHeight;
 } fuiTheme;
 
 /**
@@ -3844,6 +3851,46 @@ fui_api bool fuiButtonEx(fuiContext *context, const fuiRect rect, const char *la
 *       Everything a user should not be able to hold down stays on @ref fuiButton.
 */
 fui_api bool fuiButtonRepeat(fuiContext *context, const fuiRect rect, const char *label);
+
+/**
+* @struct fuiIcon
+* @brief One picture out of a texture, which an icon button draws tinted in the theme's text color.
+* @note Draw the pictures white on transparent: the button multiplies them with the text color, muted while it is disabled, so one sheet suits every theme.
+*/
+typedef struct fuiIcon {
+	//! The texture the picture is part of, @ref FUI_TEXTURE_ID_NONE for a button with its label alone
+	fuiTextureId texture;
+	//! Top-left texture coordinate of the picture
+	fuiVec2 uvMin;
+	//! Bottom-right texture coordinate of the picture
+	fuiVec2 uvMax;
+} fuiIcon;
+
+/**
+* @brief A button with an icon above its label, the large button of a ribbon or a tool palette.
+* @param[in,out] context Reference to the context @ref fuiContext.
+* @param[in] rect The area to draw in, in pixels.
+* @param[in] label The caption under the icon, which also identifies the button. Broken at a space onto a second line when it is too wide.
+* @param[in] icon Reference to the picture @ref fuiIcon, or null for a button with its label alone.
+* @param[in] enabled Set to false to draw it muted and ignore all input, so it can never click.
+* @return Returns true on the frame the click completes.
+* @note The icon is a square of @ref fuiTheme.iconButtonIconSize at most, and smaller when the box leaves less room above the label. The label is drawn at @ref fuiTheme.iconButtonFontHeight.
+* @note A box tall enough for the full icon and two lines of label keeps the room of two lines even for a label of one, so give every button of a row that size and their icons line up, whatever their labels say.
+*/
+fui_api bool fuiIconButton(fuiContext *context, const fuiRect rect, const char *label, const fuiIcon *icon, const bool enabled);
+
+/**
+* @brief An icon button that stays lit and pushed in while the setting it stands for is on.
+* @param[in,out] context Reference to the context @ref fuiContext.
+* @param[in] rect The area to draw in, in pixels.
+* @param[in] label The caption under the icon, which also identifies the button.
+* @param[in] icon Reference to the picture @ref fuiIcon, or null for a button with its label alone.
+* @param[in] isActive Whether to draw it lit: pushed in, its icon in the accent color and an accent line along its bottom edge.
+* @param[in] enabled Set to false to draw it muted and ignore all input.
+* @return Returns true on the frame it was clicked. The caller switches its own setting.
+* @note The face stays dark while it is lit, unlike a lit @ref fuiToolStripToggle, so the label under the icon stays readable.
+*/
+fui_api bool fuiIconToggle(fuiContext *context, const fuiRect rect, const char *label, const fuiIcon *icon, const bool isActive, const bool enabled);
 
 /**
 * @brief A clickable area that draws NOTHING, for content the caller paints itself.
@@ -6251,6 +6298,9 @@ fui_api fuiTheme fuiDefaultTheme(void) {
 	result.tooltipCursorOffsetY = 18.0f;
 	result.tooltipScreenMargin = 4.0f;
 	result.tooltipDelaySeconds = 0.4f;
+
+	result.iconButtonIconSize = 32.0f;
+	result.iconButtonFontHeight = 14.0f;
 
 	return(result);
 }
@@ -10194,6 +10244,156 @@ fui_api bool fuiButtonRepeat(fuiContext *context, const fuiRect rect, const char
 	const bool enabled = true;
 	fui__DrawButton(context, rect, label, enabled, interaction);
 	return(didFire);
+}
+
+//! How many lines an icon button breaks its label onto at most
+#define FUI__ICON_BUTTON_MAX_LABEL_LINES 2
+
+//! Gap between an icon button's icon and its label, in pixels
+#define FUI__ICON_BUTTON_ICON_GAP 4.0f
+
+//! Inset of an icon button's icon and label from its edges, in pixels
+#define FUI__ICON_BUTTON_INSET 4.0f
+
+//! Thickness of the accent line along a lit icon toggle's bottom edge, as thick as the one under a tab
+#define FUI__ICON_TOGGLE_ACCENT_THICKNESS 3.0f
+
+//! An icon button's icon and label, centred as one block in its box. The icon sits on whole pixels, so a sheet drawn at that size stays sharp.
+//! A box tall enough for the full icon and two lines keeps the room of two lines whatever the label needs, so equal buttons have their icons on one line
+fui_inline void fui__DrawIconButtonContent(fuiContext *context, const fuiRect rect, const char *label, const fuiIcon *icon, const fuiColor iconColor, const fuiColor labelColor) {
+	const fuiTheme *theme = &context->theme;
+	float contentWidth = rect.w - FUI__ICON_BUTTON_INSET * 2.0f;
+	float contentHeight = rect.h - FUI__ICON_BUTTON_INSET * 2.0f;
+	if(contentWidth <= 0.0f || contentHeight <= 0.0f) {
+		return;
+	}
+
+	fuiTextLine lines[FUI__ICON_BUTTON_MAX_LABEL_LINES];
+	uint32_t lineCount = 0;
+	float labelPixelHeight = theme->iconButtonFontHeight;
+	float lineHeight = 0.0f;
+	bool hasLabel = (context->font != fui_null) && (label[0] != '\0');
+	if(hasLabel) {
+		const size_t measureToTheEnd = 0;
+		const bool wrapAtSpaces = true;
+		lineCount = fuiBreakTextLines(context, label, measureToTheEnd, labelPixelHeight, wrapAtSpaces, contentWidth, lines, FUI__ICON_BUTTON_MAX_LABEL_LINES);
+		lineHeight = fuiGetLineHeight(context, labelPixelHeight);
+	}
+	float labelHeight = (float)lineCount * lineHeight;
+	bool hasIcon = (icon != fui_null) && (icon->texture != FUI_TEXTURE_ID_NONE);
+	float reservedLabelHeight = labelHeight;
+	if(hasIcon && lineCount > 0) {
+		float tallestLabelHeight = (float)FUI__ICON_BUTTON_MAX_LABEL_LINES * lineHeight;
+		float tallestBlockHeight = theme->iconButtonIconSize + FUI__ICON_BUTTON_ICON_GAP + tallestLabelHeight;
+		if(tallestBlockHeight <= contentHeight) {
+			reservedLabelHeight = tallestLabelHeight;
+		}
+	}
+
+	float iconSide = 0.0f;
+	if(hasIcon) {
+		float labelGap = (lineCount > 0) ? FUI__ICON_BUTTON_ICON_GAP : 0.0f;
+		float roomAboveTheLabel = contentHeight - reservedLabelHeight - labelGap;
+		float largestSide = fuiMinF(roomAboveTheLabel, contentWidth);
+		float wantedSide = fuiMinF(theme->iconButtonIconSize, largestSide);
+		iconSide = fui__FloorToPixel(wantedSide);
+		hasIcon = (iconSide > 0.0f);
+	}
+	if(!hasIcon) {
+		iconSide = 0.0f;
+	}
+	if(!hasIcon) {
+		reservedLabelHeight = labelHeight;
+	}
+	float gap = (hasIcon && lineCount > 0) ? FUI__ICON_BUTTON_ICON_GAP : 0.0f;
+	float blockHeight = iconSide + gap + reservedLabelHeight;
+	float blockTop = rect.y + (rect.h - blockHeight) * 0.5f;
+
+	if(hasIcon) {
+		float iconX = fui__RoundToPixel(rect.x + (rect.w - iconSide) * 0.5f);
+		float iconY = fui__RoundToPixel(blockTop);
+		fuiRect iconRect = fuiRectMake(iconX, iconY, iconSide, iconSide);
+		fuiDrawImageEx(context, iconRect, icon->texture, icon->uvMin, icon->uvMax, iconColor, fuiImageFlags_None);
+	}
+
+	// Clipped to the box, so a label longer than two lines is cut off rather than spilling into the next button.
+	fuiPushClip(context, rect);
+	float lineY = blockTop + iconSide + gap;
+	for(uint32_t lineIndex = 0; lineIndex < lineCount; ++lineIndex) {
+		const fuiTextLine *line = &lines[lineIndex];
+		// A length of zero would measure to the terminator, and an empty line has nothing to draw anyway.
+		if(line->length > 0) {
+			fuiVec2 lineSize = fuiMeasureText(context, line->start, line->length, labelPixelHeight);
+			float lineX = rect.x + (rect.w - lineSize.x) * 0.5f;
+			fuiVec2 linePosition = fuiV2(lineX, lineY);
+			fuiDrawText(context, line->start, line->length, linePosition, labelPixelHeight, labelColor);
+		}
+		lineY += lineHeight;
+	}
+	fuiPopClip(context);
+}
+
+fui_api bool fuiIconButton(fuiContext *context, const fuiRect rect, const char *label, const fuiIcon *icon, const bool enabled) {
+	FUI_ASSERT(context != fui_null && label != fui_null);
+	if(context == fui_null || label == fui_null) {
+		return(false);
+	}
+	fuiInteraction interaction;
+	fui__ClearMemory(&interaction, sizeof(interaction));
+	if(enabled) {
+		fuiId id = fuiGetId(context, label);
+		interaction = fuiInteract(context, id, rect);
+	}
+
+	// The box a plain button has in every state, so an icon button beside one looks like its sibling.
+	const fuiTheme *theme = &context->theme;
+	fuiColor fill = enabled ? fui__WidgetFillColor(context, interaction) : theme->widgetTrackColor;
+	fuiColor contentColor = enabled ? theme->textColor : theme->textMutedColor;
+	fui__Relief relief = interaction.isHeld ? fui__Relief_Sunken : fui__Relief_Raised;
+	fui__DrawBevelBox(context, rect, fill, relief);
+	fuiRect contentRect = fui__PressedContentRect(context, rect, interaction.isHeld);
+	fui__DrawIconButtonContent(context, contentRect, label, icon, contentColor, contentColor);
+	return(interaction.wasClicked);
+}
+
+fui_api bool fuiIconToggle(fuiContext *context, const fuiRect rect, const char *label, const fuiIcon *icon, const bool isActive, const bool enabled) {
+	FUI_ASSERT(context != fui_null && label != fui_null);
+	if(context == fui_null || label == fui_null) {
+		return(false);
+	}
+	fuiInteraction interaction;
+	fui__ClearMemory(&interaction, sizeof(interaction));
+	if(enabled) {
+		fuiId id = fuiGetId(context, label);
+		interaction = fuiInteract(context, id, rect);
+	}
+
+	// Lit, it is pushed in on the face a held button has and says so with the accent on its icon and along its
+	// bottom edge, the way a tab says it is showing. A face filled with the accent would wash the label out.
+	const fuiTheme *theme = &context->theme;
+	fuiColor fill;
+	if(!enabled) {
+		fill = theme->widgetTrackColor;
+	} else if(isActive) {
+		fill = theme->widgetActiveColor;
+	} else {
+		fill = fui__WidgetFillColor(context, interaction);
+	}
+	bool isLit = enabled && isActive;
+	fuiColor labelColor = enabled ? theme->textColor : theme->textMutedColor;
+	fuiColor iconColor = isLit ? theme->accentColor : labelColor;
+	bool buttonIsPushed = isActive || interaction.isHeld;
+	fui__Relief relief = buttonIsPushed ? fui__Relief_Sunken : fui__Relief_Raised;
+	fui__DrawBevelBox(context, rect, fill, relief);
+	bool contentIsPressed = enabled && buttonIsPushed;
+	fuiRect contentRect = fui__PressedContentRect(context, rect, contentIsPressed);
+	fui__DrawIconButtonContent(context, contentRect, label, icon, iconColor, labelColor);
+	if(isLit) {
+		float accentTop = rect.y + rect.h - FUI__ICON_TOGGLE_ACCENT_THICKNESS;
+		fuiRect accentLine = fuiRectMake(rect.x, accentTop, rect.w, FUI__ICON_TOGGLE_ACCENT_THICKNESS);
+		fuiDrawRect(context, accentLine, theme->accentColor);
+	}
+	return(interaction.wasClicked);
 }
 
 fui_api bool fuiCell(fuiContext *context, const fuiRect rect, const char *id, bool *outIsHovered) {
