@@ -71,7 +71,7 @@ License:
 #define DEMO_WINDOW_WIDTH 1280
 #define DEMO_WINDOW_HEIGHT 800
 #define DEMO_FONT_PIXEL_HEIGHT 34.0f
-#define DEMO_FONT_ATLAS_SIDE 512u
+#define DEMO_FONT_ATLAS_SIDE 1024u
 
 //! Which file the demo fills its document from, relative to the repository root
 #define DEMO_SOURCE_FILE_PATH "final_ui.h"
@@ -82,6 +82,18 @@ License:
 
 //! Largest file the demo is willing to read into memory
 #define DEMO_MAX_FILE_BYTES (64 * 1024 * 1024)
+
+//! What the faces are baked with, so a western code page and a block letter logo both show where the face has the glyphs
+static const fuiStbttCodePointRange g_demoFontRanges[] = {
+	// Ascii and the latin-1 supplement
+	{ 0x20, 0xE0 },
+	// The euro sign
+	{ 0x20AC, 1 },
+	// Box drawing and block elements
+	{ 0x2500, 0xA0 },
+	// The replacement character, which a malformed byte is loaded as
+	{ 0xFFFD, 1 },
+};
 
 //! Slot of the proportional face the interface itself is drawn with
 #define DEMO_FACE_UI 0
@@ -6990,6 +7002,8 @@ int main(int argc, char **argv) {
 	bakeSettings.pixelHeight = DEMO_FONT_PIXEL_HEIGHT;
 	bakeSettings.atlasWidth = DEMO_FONT_ATLAS_SIDE;
 	bakeSettings.atlasHeight = DEMO_FONT_ATLAS_SIDE;
+	bakeSettings.ranges = g_demoFontRanges;
+	bakeSettings.rangeCount = (uint32_t)fplArrayCount(g_demoFontRanges);
 
 	const uint8_t *faceData[DEMO_FACE_COUNT];
 	faceData[DEMO_FACE_UI] = ptr_fontBitstreamVeraRegular;
