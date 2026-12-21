@@ -35,7 +35,7 @@ in one sitting and to replace with your own.
 	fuiStbttFontRelease(&bakedFont);
 
 The TrueType bytes are NOT copied and must outlive the font: kerning is asked for one pair at a time and
-is read straight out of them.
+is read straight out of them. The same holds for the bytes of a fallback font.
 
 Several ranges go into one atlas through fuiStbttBakeSettings.ranges, every other setting stays as it is:
 
@@ -43,6 +43,10 @@ Several ranges go into one atlas through fuiStbttBakeSettings.ranges, every othe
 	fuiStbttBakeSettings settings = fuiStbttDefaultBakeSettings();
 	settings.ranges = ranges;
 	settings.rangeCount = 3;
+
+What the font lacks of those ranges can come out of a second font, baked into the same atlas:
+
+	settings.fallbackTtfData = myFallbackTrueTypeBytes;
 
 --- Preprocessor overrides ---
 
@@ -57,6 +61,9 @@ Several ranges go into one atlas through fuiStbttBakeSettings.ranges, every othe
 ## v0.9.4
 - New: fuiStbttBakeSettings.ranges and rangeCount bake several codepoint ranges into one atlas
 - New: fuiStbttCodePointRange, fuiStbttFont.ranges and fuiStbttFont.rangeCount
+- New: fuiStbttBakeSettings.fallbackTtfData bakes the codepoints the font lacks from a second font
+- New: fuiStbttGlyph.isFromFallback, fuiStbttFont.fallbackFontInfo, fallbackTtfData and fallbackRawToPixels
+- New: A monospaced font stretches its fallback glyphs to its own width
 
 ## v0.9.3
 - Fixed: Kerning was read out of the font per PAIR, per character, on every measurement and every draw.
@@ -88,6 +95,8 @@ typedef struct fuiStbttGlyph {
 	int32_t indexInFont;
 	//! False when the font has no glyph for this codepoint at all
 	bool isKnown;
+	//! True when the glyph came out of the fallback font, which is what indexInFont then refers to
+	bool isFromFallback;
 } fuiStbttGlyph;
 
 //! A contiguous run of codepoints to bake
@@ -119,6 +128,8 @@ typedef struct fuiStbttBakeSettings {
 	const fuiStbttCodePointRange *ranges;
 	//! How many ranges there are
 	uint32_t rangeCount;
+	//! A second TrueType font the codepoints this one lacks are baked from, or null for none. NOT copied, it must outlive the font
+	const void *fallbackTtfData;
 } fuiStbttBakeSettings;
 
 /**
@@ -158,6 +169,12 @@ typedef struct fuiStbttFont {
 	float bakedPixelHeight;
 	//! Scale from the font's own design units to the baked pixel height
 	float rawToPixels;
+	//! The stbtt_fontinfo of the fallback font, or null when there is none
+	void *fallbackFontInfo;
+	//! The caller's TrueType bytes of the fallback font. NOT copied, and they must outlive this font
+	const unsigned char *fallbackTtfData;
+	//! Scale from the fallback font's design units to the baked pixel height
+	float fallbackRawToPixels;
 } fuiStbttFont;
 
 /**
@@ -174,7 +191,11 @@ fui_api fuiStbttBakeSettings fuiStbttDefaultBakeSettings(void);
 * @return Returns true when every range was baked.
 * @note An atlas too small to hold the ranges is a FAILURE, not a partial bake. Half an alphabet that only
 *       goes missing at run time is worse than a bake that says so.
-* @note A range with no codepoints in it is a failure as well.
+* @note A range with no codepoints in it is a failure as well, and so is a fallback that is no font.
+* @note A codepoint the font lacks is baked from the fallback when that has it. Both are scaled so their line
+*       is the pixel height, and a pair from two different fonts does not kern.
+* @note When every glyph of the font itself is equally wide, the fallback's glyphs are stretched to that width,
+*       so box drawing out of the fallback stays on a monospaced font's grid.
 * @note Release it with @ref fuiStbttFontRelease.
 */
 fui_api bool fuiStbttFontBake(fuiStbttFont *font, const void *ttfData, const fuiStbttBakeSettings *settings);
@@ -266,6 +287,15 @@ extern "C" {
 //! Glyph index a TrueType font gives a codepoint it does not have
 #define FUI__STBTT_MISSING_GLYPH_INDEX 0
 
+//! How many fonts a bake with a fallback packs from: the font itself and the fallback
+#define FUI__STBTT_FONT_AND_FALLBACK_COUNT 2u
+
+//! Which of those two is the fallback
+#define FUI__STBTT_FALLBACK_FONT_INDEX 1u
+
+//! How far two advances may differ and still count as the same, in font units
+#define FUI__STBTT_SAME_ADVANCE_TOLERANCE 0.0001f
+
 //! Largest range that gets a baked kerning table. The table is one float per PAIR, so this is the point
 //! where it would cost a megabyte and reading the font per pair is the better trade after all
 #define FUI__STBTT_MAX_KERNED_CODEPOINTS 512u
@@ -279,6 +309,7 @@ fui_api fuiStbttBakeSettings fuiStbttDefaultBakeSettings(void) {
 	result.atlasHeight = FUI__STBTT_DEFAULT_ATLAS_SIDE;
 	result.ranges = fui_null;
 	result.rangeCount = 0;
+	result.fallbackTtfData = fui_null;
 	return(result);
 }
 
@@ -337,28 +368,128 @@ static float fui__StbttGetKerning(void *userData, uint32_t leftCodePoint, uint32
 		return(0.0f);
 	}
 
-	if(font->kerningPairs != fui_null) {
-		uint32_t leftIndex = 0;
-		uint32_t rightIndex = 0;
-		bool leftIsBaked = fui__StbttFindTableIndex(font, leftCodePoint, &leftIndex);
-		bool rightIsBaked = fui__StbttFindTableIndex(font, rightCodePoint, &rightIndex);
-		if(leftIsBaked && rightIsBaked) {
-			size_t pairIndex = (size_t)leftIndex * (size_t)font->codePointCount + (size_t)rightIndex;
-			return(font->kerningPairs[pairIndex]);
-		}
+	uint32_t leftIndex = 0;
+	uint32_t rightIndex = 0;
+	bool leftIsBaked = fui__StbttFindTableIndex(font, leftCodePoint, &leftIndex);
+	bool rightIsBaked = fui__StbttFindTableIndex(font, rightCodePoint, &rightIndex);
+	if(font->kerningPairs != fui_null && leftIsBaked && rightIsBaked) {
+		size_t pairIndex = (size_t)leftIndex * (size_t)font->codePointCount + (size_t)rightIndex;
+		return(font->kerningPairs[pairIndex]);
 	}
 
-	if(font->fontInfo == fui_null) {
+	// Two glyphs out of two different fonts have no kerning to ask either font for.
+	bool leftIsFromFallback = leftIsBaked && font->glyphs[leftIndex].isFromFallback;
+	bool rightIsFromFallback = rightIsBaked && font->glyphs[rightIndex].isFromFallback;
+	if(leftIsFromFallback != rightIsFromFallback) {
 		return(0.0f);
 	}
-	stbtt_fontinfo *fontInfo = (stbtt_fontinfo *)font->fontInfo;
+	void *pairFontInfo = leftIsFromFallback ? font->fallbackFontInfo : font->fontInfo;
+	float pairRawToPixels = leftIsFromFallback ? font->fallbackRawToPixels : font->rawToPixels;
+	if(pairFontInfo == fui_null) {
+		return(0.0f);
+	}
+	stbtt_fontinfo *fontInfo = (stbtt_fontinfo *)pairFontInfo;
 	int rawKerning = stbtt_GetCodepointKernAdvance(fontInfo, (int)leftCodePoint, (int)rightCodePoint);
 	if(rawKerning == 0) {
 		return(0.0f);
 	}
-	float kerningInPixels = (float)rawKerning * font->rawToPixels;
+	float kerningInPixels = (float)rawKerning * pairRawToPixels;
 	float result = kerningInPixels / font->bakedPixelHeight;
 	return(result);
+}
+
+//! Everything a bake allocates, so ONE place frees it whichever step went wrong
+typedef struct fui__StbttBakeMemory {
+	//! The font, handed to the baked font on success
+	stbtt_fontinfo *fontInfo;
+	//! The fallback font, handed to the baked font on success
+	stbtt_fontinfo *fallbackFontInfo;
+	//! The atlas, handed to the baked font on success
+	unsigned char *atlasPixels;
+	//! The glyph table, handed to the baked font on success
+	fuiStbttGlyph *glyphs;
+	//! The copied ranges, handed to the baked font on success
+	fuiStbttCodePointRange *bakedRanges;
+	//! Where the packer put every character, only needed during the bake
+	stbtt_packedchar *packedCharacters;
+	//! What the packer is asked for, only needed during the bake
+	stbtt_pack_range *packRanges;
+	//! With a fallback: the codepoints in packing order, the font's own first
+	int *packedCodePoints;
+	//! With a fallback: which glyph table entry every packed character belongs to
+	uint32_t *tableIndexOfPacked;
+} fui__StbttBakeMemory;
+
+static void fui__StbttReleaseBakeMemory(fui__StbttBakeMemory *memory) {
+	FUI_STBTT_FREE(memory->tableIndexOfPacked);
+	FUI_STBTT_FREE(memory->packedCodePoints);
+	FUI_STBTT_FREE(memory->packRanges);
+	FUI_STBTT_FREE(memory->packedCharacters);
+	FUI_STBTT_FREE(memory->bakedRanges);
+	FUI_STBTT_FREE(memory->glyphs);
+	FUI_STBTT_FREE(memory->atlasPixels);
+	FUI_STBTT_FREE(memory->fallbackFontInfo);
+	FUI_STBTT_FREE(memory->fontInfo);
+	FUI_STBTT_MEMSET(memory, 0, sizeof(*memory));
+}
+
+//! Reads the first font out of a TrueType file, or answers null when the bytes are no font
+static stbtt_fontinfo *fui__StbttLoadFontInfo(const unsigned char *fontBytes) {
+	stbtt_fontinfo *fontInfo = (stbtt_fontinfo *)FUI_STBTT_MALLOC(sizeof(stbtt_fontinfo));
+	if(fontInfo == fui_null) {
+		return(fui_null);
+	}
+	const int firstFontInTheFile = 0;
+	int fontOffset = stbtt_GetFontOffsetForIndex(fontBytes, firstFontInTheFile);
+	if(fontOffset < 0 || !stbtt_InitFont(fontInfo, fontBytes, fontOffset)) {
+		FUI_STBTT_FREE(fontInfo);
+		return(fui_null);
+	}
+	return(fontInfo);
+}
+
+//! Fills one glyph table entry from where the packer put its character
+static void fui__StbttFillGlyph(fuiStbttGlyph *entry, const stbtt_packedchar *packedCharacters, const uint32_t packedIndex, const fuiStbttBakeSettings *resolved, const int indexInFont, const bool isFromFallback) {
+	// The pen starts at the origin, so the quad comes back as the offset from the pen to the glyph's
+	// top-left corner and the pen is left holding this glyph's advance.
+	float penX = 0.0f;
+	float penY = 0.0f;
+	stbtt_aligned_quad quad;
+	const int doNotAlignToInteger = 0;
+	stbtt_GetPackedQuad(packedCharacters, (int)resolved->atlasWidth, (int)resolved->atlasHeight, (int)packedIndex, &penX, &penY, &quad, doNotAlignToInteger);
+
+	entry->indexInFont = (int32_t)indexInFont;
+	entry->isKnown = (indexInFont != FUI__STBTT_MISSING_GLYPH_INDEX);
+	entry->isFromFallback = isFromFallback;
+	entry->glyph.offset = fuiV2(quad.x0 / resolved->pixelHeight, quad.y0 / resolved->pixelHeight);
+	entry->glyph.size = fuiV2((quad.x1 - quad.x0) / resolved->pixelHeight, (quad.y1 - quad.y0) / resolved->pixelHeight);
+	entry->glyph.uvMin = fuiV2(quad.s0, quad.t0);
+	entry->glyph.uvMax = fuiV2(quad.s1, quad.t1);
+	entry->glyph.advance = penX / resolved->pixelHeight;
+}
+
+//! Answers whether every glyph of the font itself is equally wide, and how wide, which is a monospaced font
+static bool fui__StbttFindMonospaceAdvance(const fuiStbttGlyph *glyphs, const uint32_t glyphCount, float *outAdvance) {
+	float sharedAdvance = 0.0f;
+	bool hasAdvance = false;
+	for(uint32_t glyphIndex = 0; glyphIndex < glyphCount; ++glyphIndex) {
+		const fuiStbttGlyph *entry = &glyphs[glyphIndex];
+		bool isOwnGlyph = entry->isKnown && !entry->isFromFallback;
+		if(!isOwnGlyph || entry->glyph.advance <= 0.0f) {
+			continue;
+		}
+		if(!hasAdvance) {
+			sharedAdvance = entry->glyph.advance;
+			hasAdvance = true;
+			continue;
+		}
+		float difference = entry->glyph.advance - sharedAdvance;
+		if(difference > FUI__STBTT_SAME_ADVANCE_TOLERANCE || difference < -FUI__STBTT_SAME_ADVANCE_TOLERANCE) {
+			return(false);
+		}
+	}
+	*outAdvance = sharedAdvance;
+	return(hasAdvance);
 }
 
 fui_api bool fuiStbttFontBake(fuiStbttFont *font, const void *ttfData, const fuiStbttBakeSettings *settings) {
@@ -396,52 +527,50 @@ fui_api bool fuiStbttFontBake(fuiStbttFont *font, const void *ttfData, const fui
 		return(false);
 	}
 
+	fui__StbttBakeMemory memory;
+	FUI_STBTT_MEMSET(&memory, 0, sizeof(memory));
+
 	const unsigned char *fontBytes = (const unsigned char *)ttfData;
-	stbtt_fontinfo *fontInfo = (stbtt_fontinfo *)FUI_STBTT_MALLOC(sizeof(stbtt_fontinfo));
-	if(fontInfo == fui_null) {
+	memory.fontInfo = fui__StbttLoadFontInfo(fontBytes);
+	if(memory.fontInfo == fui_null) {
+		fui__StbttReleaseBakeMemory(&memory);
 		return(false);
 	}
-	const int firstFontInTheFile = 0;
-	int fontOffset = stbtt_GetFontOffsetForIndex(fontBytes, firstFontInTheFile);
-	if(fontOffset < 0 || !stbtt_InitFont(fontInfo, fontBytes, fontOffset)) {
-		FUI_STBTT_FREE(fontInfo);
-		return(false);
+	const unsigned char *fallbackBytes = (const unsigned char *)resolved.fallbackTtfData;
+	bool hasFallback = (fallbackBytes != fui_null);
+	if(hasFallback) {
+		memory.fallbackFontInfo = fui__StbttLoadFontInfo(fallbackBytes);
+		if(memory.fallbackFontInfo == fui_null) {
+			fui__StbttReleaseBakeMemory(&memory);
+			return(false);
+		}
 	}
 
+	// With a fallback the codepoints are packed out of two fonts, one stbtt_pack_range each.
+	uint32_t packRangeCount = hasFallback ? FUI__STBTT_FONT_AND_FALLBACK_COUNT : rangeCount;
 	size_t atlasByteCount = (size_t)resolved.atlasWidth * (size_t)resolved.atlasHeight;
-	size_t rangesByteCount = (size_t)rangeCount * sizeof(fuiStbttCodePointRange);
-	size_t packRangesByteCount = (size_t)rangeCount * sizeof(stbtt_pack_range);
-	unsigned char *atlasPixels = (unsigned char *)FUI_STBTT_MALLOC(atlasByteCount);
-	fuiStbttGlyph *glyphs = (fuiStbttGlyph *)FUI_STBTT_MALLOC((size_t)totalCodePointCount * sizeof(fuiStbttGlyph));
-	stbtt_packedchar *packedCharacters = (stbtt_packedchar *)FUI_STBTT_MALLOC((size_t)totalCodePointCount * sizeof(stbtt_packedchar));
-	fuiStbttCodePointRange *bakedRanges = (fuiStbttCodePointRange *)FUI_STBTT_MALLOC(rangesByteCount);
-	stbtt_pack_range *packRanges = (stbtt_pack_range *)FUI_STBTT_MALLOC(packRangesByteCount);
-	if(atlasPixels == fui_null || glyphs == fui_null || packedCharacters == fui_null || bakedRanges == fui_null || packRanges == fui_null) {
-		FUI_STBTT_FREE(packRanges);
-		FUI_STBTT_FREE(bakedRanges);
-		FUI_STBTT_FREE(packedCharacters);
-		FUI_STBTT_FREE(glyphs);
-		FUI_STBTT_FREE(atlasPixels);
-		FUI_STBTT_FREE(fontInfo);
+	size_t glyphsByteCount = (size_t)totalCodePointCount * sizeof(fuiStbttGlyph);
+	size_t packRangesByteCount = (size_t)packRangeCount * sizeof(stbtt_pack_range);
+	memory.atlasPixels = (unsigned char *)FUI_STBTT_MALLOC(atlasByteCount);
+	memory.glyphs = (fuiStbttGlyph *)FUI_STBTT_MALLOC(glyphsByteCount);
+	memory.packedCharacters = (stbtt_packedchar *)FUI_STBTT_MALLOC((size_t)totalCodePointCount * sizeof(stbtt_packedchar));
+	memory.bakedRanges = (fuiStbttCodePointRange *)FUI_STBTT_MALLOC((size_t)rangeCount * sizeof(fuiStbttCodePointRange));
+	memory.packRanges = (stbtt_pack_range *)FUI_STBTT_MALLOC(packRangesByteCount);
+	bool hasEverything = (memory.atlasPixels != fui_null) && (memory.glyphs != fui_null) && (memory.packedCharacters != fui_null) && (memory.bakedRanges != fui_null) && (memory.packRanges != fui_null);
+	if(hasFallback) {
+		memory.packedCodePoints = (int *)FUI_STBTT_MALLOC((size_t)totalCodePointCount * sizeof(int));
+		memory.tableIndexOfPacked = (uint32_t *)FUI_STBTT_MALLOC((size_t)totalCodePointCount * sizeof(uint32_t));
+		hasEverything = hasEverything && (memory.packedCodePoints != fui_null) && (memory.tableIndexOfPacked != fui_null);
+	}
+	if(!hasEverything) {
+		fui__StbttReleaseBakeMemory(&memory);
 		return(false);
 	}
-	FUI_STBTT_MEMSET(atlasPixels, 0, atlasByteCount);
-	FUI_STBTT_MEMSET(glyphs, 0, (size_t)totalCodePointCount * sizeof(fuiStbttGlyph));
-	FUI_STBTT_MEMSET(packRanges, 0, packRangesByteCount);
-
-	// Every range packs into its own stretch of ONE packed character array, so a glyph table entry and its
-	// packed character share an index whichever range they came from.
-	uint32_t rangeStart = 0;
+	FUI_STBTT_MEMSET(memory.atlasPixels, 0, atlasByteCount);
+	FUI_STBTT_MEMSET(memory.glyphs, 0, glyphsByteCount);
+	FUI_STBTT_MEMSET(memory.packRanges, 0, packRangesByteCount);
 	for(uint32_t rangeIndex = 0; rangeIndex < rangeCount; ++rangeIndex) {
-		const fuiStbttCodePointRange *requestedRange = &requestedRanges[rangeIndex];
-		bakedRanges[rangeIndex] = *requestedRange;
-		stbtt_pack_range *packRange = &packRanges[rangeIndex];
-		packRange->font_size = resolved.pixelHeight;
-		packRange->first_unicode_codepoint_in_range = (int)requestedRange->firstCodePoint;
-		packRange->array_of_unicode_codepoints = fui_null;
-		packRange->num_chars = (int)requestedRange->codePointCount;
-		packRange->chardata_for_range = &packedCharacters[rangeStart];
-		rangeStart += requestedRange->codePointCount;
+		memory.bakedRanges[rangeIndex] = requestedRanges[rangeIndex];
 	}
 
 	// Oversampling stays at one by one on purpose. It sharpens small text by packing the glyph at a higher
@@ -449,84 +578,140 @@ fui_api bool fuiStbttFontBake(fuiStbttFont *font, const void *ttfData, const fui
 	// atlas and a uv rectangle does not know. A reference implementation must not need a secret.
 	const int noOversampling = 1;
 	const int noPaddingBetweenGlyphs = 1;
+	const int firstFontInTheFile = 0;
 	stbtt_pack_context packContext;
-	if(!stbtt_PackBegin(&packContext, atlasPixels, (int)resolved.atlasWidth, (int)resolved.atlasHeight, 0, noPaddingBetweenGlyphs, fui_null)) {
-		FUI_STBTT_FREE(packRanges);
-		FUI_STBTT_FREE(bakedRanges);
-		FUI_STBTT_FREE(packedCharacters);
-		FUI_STBTT_FREE(glyphs);
-		FUI_STBTT_FREE(atlasPixels);
-		FUI_STBTT_FREE(fontInfo);
+	if(!stbtt_PackBegin(&packContext, memory.atlasPixels, (int)resolved.atlasWidth, (int)resolved.atlasHeight, 0, noPaddingBetweenGlyphs, fui_null)) {
+		fui__StbttReleaseBakeMemory(&memory);
 		return(false);
 	}
 	stbtt_PackSetOversampling(&packContext, (unsigned int)noOversampling, (unsigned int)noOversampling);
-	int packedEveryRange = stbtt_PackFontRanges(&packContext, fontBytes, firstFontInTheFile, packRanges, (int)rangeCount);
+
+	bool packedEverything = true;
+	uint32_t ownPackedCount = 0;
+	uint32_t fallbackPackedCount = 0;
+	if(!hasFallback) {
+		// Every range packs into its own stretch of ONE packed character array, so a glyph table entry and
+		// its packed character share an index whichever range they came from.
+		uint32_t rangeStart = 0;
+		for(uint32_t rangeIndex = 0; rangeIndex < rangeCount; ++rangeIndex) {
+			const fuiStbttCodePointRange *bakedRange = &memory.bakedRanges[rangeIndex];
+			stbtt_pack_range *packRange = &memory.packRanges[rangeIndex];
+			packRange->font_size = resolved.pixelHeight;
+			packRange->first_unicode_codepoint_in_range = (int)bakedRange->firstCodePoint;
+			packRange->array_of_unicode_codepoints = fui_null;
+			packRange->num_chars = (int)bakedRange->codePointCount;
+			packRange->chardata_for_range = &memory.packedCharacters[rangeStart];
+			rangeStart += bakedRange->codePointCount;
+		}
+		int packedEveryRange = stbtt_PackFontRanges(&packContext, fontBytes, firstFontInTheFile, memory.packRanges, (int)rangeCount);
+		packedEverything = (packedEveryRange != 0);
+	} else {
+		// The font's own codepoints first, then what only the fallback has. A codepoint neither font has is
+		// not packed at all and stays a table entry that answers missing.
+		uint32_t packedCount = 0;
+		for(uint32_t fontIndex = 0; fontIndex < FUI__STBTT_FONT_AND_FALLBACK_COUNT; ++fontIndex) {
+			bool fromFallback = (fontIndex == FUI__STBTT_FALLBACK_FONT_INDEX);
+			uint32_t tableIndex = 0;
+			for(uint32_t rangeIndex = 0; rangeIndex < rangeCount; ++rangeIndex) {
+				const fuiStbttCodePointRange *bakedRange = &memory.bakedRanges[rangeIndex];
+				for(uint32_t indexInRange = 0; indexInRange < bakedRange->codePointCount; ++indexInRange, ++tableIndex) {
+					int codePoint = (int)(bakedRange->firstCodePoint + indexInRange);
+					int ownGlyph = stbtt_FindGlyphIndex(memory.fontInfo, codePoint);
+					bool fontHasIt = (ownGlyph != FUI__STBTT_MISSING_GLYPH_INDEX);
+					bool belongsHere = fontHasIt;
+					if(fromFallback) {
+						int fallbackGlyph = stbtt_FindGlyphIndex(memory.fallbackFontInfo, codePoint);
+						belongsHere = !fontHasIt && (fallbackGlyph != FUI__STBTT_MISSING_GLYPH_INDEX);
+					}
+					if(belongsHere) {
+						memory.packedCodePoints[packedCount] = codePoint;
+						memory.tableIndexOfPacked[packedCount] = tableIndex;
+						packedCount += 1;
+					}
+				}
+			}
+			if(!fromFallback) {
+				ownPackedCount = packedCount;
+			}
+		}
+		fallbackPackedCount = packedCount - ownPackedCount;
+
+		const unsigned char *packedFontBytes[FUI__STBTT_FONT_AND_FALLBACK_COUNT] = { fontBytes, fallbackBytes };
+		uint32_t packedCounts[FUI__STBTT_FONT_AND_FALLBACK_COUNT] = { ownPackedCount, fallbackPackedCount };
+		uint32_t packedStarts[FUI__STBTT_FONT_AND_FALLBACK_COUNT] = { 0, ownPackedCount };
+		for(uint32_t fontIndex = 0; fontIndex < FUI__STBTT_FONT_AND_FALLBACK_COUNT; ++fontIndex) {
+			if(packedCounts[fontIndex] == 0) {
+				continue;
+			}
+			stbtt_pack_range *packRange = &memory.packRanges[fontIndex];
+			packRange->font_size = resolved.pixelHeight;
+			packRange->first_unicode_codepoint_in_range = 0;
+			packRange->array_of_unicode_codepoints = &memory.packedCodePoints[packedStarts[fontIndex]];
+			packRange->num_chars = (int)packedCounts[fontIndex];
+			packRange->chardata_for_range = &memory.packedCharacters[packedStarts[fontIndex]];
+			const int oneRange = 1;
+			int packedThisFont = stbtt_PackFontRanges(&packContext, packedFontBytes[fontIndex], firstFontInTheFile, packRange, oneRange);
+			if(!packedThisFont) {
+				packedEverything = false;
+			}
+		}
+	}
 	stbtt_PackEnd(&packContext);
-	FUI_STBTT_FREE(packRanges);
-	if(!packedEveryRange) {
-		FUI_STBTT_FREE(bakedRanges);
-		FUI_STBTT_FREE(packedCharacters);
-		FUI_STBTT_FREE(glyphs);
-		FUI_STBTT_FREE(atlasPixels);
-		FUI_STBTT_FREE(fontInfo);
+	if(!packedEverything) {
+		fui__StbttReleaseBakeMemory(&memory);
 		return(false);
 	}
 
 	// stbtt_ScaleForPixelHeight is what PackFontRange used, and it maps ascent minus descent onto exactly
 	// the pixel height asked for. Dividing by that height again is what puts everything into font units
 	// where the nominal size is 1.0, which is the convention fuiFont is defined in.
-	float scaleToPixels = stbtt_ScaleForPixelHeight(fontInfo, resolved.pixelHeight);
+	float scaleToPixels = stbtt_ScaleForPixelHeight(memory.fontInfo, resolved.pixelHeight);
+	float fallbackScaleToPixels = hasFallback ? stbtt_ScaleForPixelHeight(memory.fallbackFontInfo, resolved.pixelHeight) : 0.0f;
 	int rawAscent = 0;
 	int rawDescent = 0;
 	int rawLineGap = 0;
-	stbtt_GetFontVMetrics(fontInfo, &rawAscent, &rawDescent, &rawLineGap);
+	stbtt_GetFontVMetrics(memory.fontInfo, &rawAscent, &rawDescent, &rawLineGap);
 	float rawToFontUnits = scaleToPixels / resolved.pixelHeight;
 
-	font->atlasPixels = atlasPixels;
-	font->atlasWidth = resolved.atlasWidth;
-	font->atlasHeight = resolved.atlasHeight;
-	font->glyphs = glyphs;
-	font->firstCodePoint = bakedRanges[0].firstCodePoint;
-	font->codePointCount = totalCodePointCount;
-	font->ranges = bakedRanges;
-	font->rangeCount = rangeCount;
-	font->fontInfo = fontInfo;
-	font->ttfData = fontBytes;
-	font->bakedPixelHeight = resolved.pixelHeight;
-	font->rawToPixels = scaleToPixels;
+	fuiStbttGlyph *glyphs = memory.glyphs;
+	if(!hasFallback) {
+		uint32_t glyphIndex = 0;
+		for(uint32_t rangeIndex = 0; rangeIndex < rangeCount; ++rangeIndex) {
+			const fuiStbttCodePointRange *bakedRange = &memory.bakedRanges[rangeIndex];
+			for(uint32_t indexInRange = 0; indexInRange < bakedRange->codePointCount; ++indexInRange, ++glyphIndex) {
+				int codePoint = (int)(bakedRange->firstCodePoint + indexInRange);
+				int indexInFont = stbtt_FindGlyphIndex(memory.fontInfo, codePoint);
+				const bool fromTheFontItself = false;
+				fui__StbttFillGlyph(&glyphs[glyphIndex], memory.packedCharacters, glyphIndex, &resolved, indexInFont, fromTheFontItself);
+			}
+		}
+	} else {
+		uint32_t packedCount = ownPackedCount + fallbackPackedCount;
+		for(uint32_t packedIndex = 0; packedIndex < packedCount; ++packedIndex) {
+			bool isFromFallback = (packedIndex >= ownPackedCount);
+			stbtt_fontinfo *packedFontInfo = isFromFallback ? memory.fallbackFontInfo : memory.fontInfo;
+			int indexInFont = stbtt_FindGlyphIndex(packedFontInfo, memory.packedCodePoints[packedIndex]);
+			uint32_t tableIndex = memory.tableIndexOfPacked[packedIndex];
+			fui__StbttFillGlyph(&glyphs[tableIndex], memory.packedCharacters, packedIndex, &resolved, indexInFont, isFromFallback);
+		}
 
-	// A descent points DOWN from the baseline and TrueType writes it as a negative number, while final_ui.h
-	// wants both halves of the line as positive distances.
-	font->metrics.ascent = (float)rawAscent * rawToFontUnits;
-	font->metrics.descent = (float)(-rawDescent) * rawToFontUnits;
-	font->metrics.lineHeight = (float)(rawAscent - rawDescent + rawLineGap) * rawToFontUnits;
-
-	uint32_t glyphIndex = 0;
-	for(uint32_t rangeIndex = 0; rangeIndex < rangeCount; ++rangeIndex) {
-		const fuiStbttCodePointRange *bakedRange = &bakedRanges[rangeIndex];
-		for(uint32_t indexInRange = 0; indexInRange < bakedRange->codePointCount; ++indexInRange, ++glyphIndex) {
-			uint32_t codePoint = bakedRange->firstCodePoint + indexInRange;
-
-			// The pen starts at the origin, so the quad comes back as the offset from the pen to the glyph's
-			// top-left corner and the pen is left holding this glyph's advance.
-			float penX = 0.0f;
-			float penY = 0.0f;
-			stbtt_aligned_quad quad;
-			const int doNotAlignToInteger = 0;
-			stbtt_GetPackedQuad(packedCharacters, (int)resolved.atlasWidth, (int)resolved.atlasHeight, (int)glyphIndex, &penX, &penY, &quad, doNotAlignToInteger);
-
-			fuiStbttGlyph *entry = &glyphs[glyphIndex];
-			int indexInFont = stbtt_FindGlyphIndex(fontInfo, (int)codePoint);
-			entry->indexInFont = (int32_t)indexInFont;
-			entry->isKnown = (indexInFont != FUI__STBTT_MISSING_GLYPH_INDEX);
-			entry->glyph.offset = fuiV2(quad.x0 / resolved.pixelHeight, quad.y0 / resolved.pixelHeight);
-			entry->glyph.size = fuiV2((quad.x1 - quad.x0) / resolved.pixelHeight, (quad.y1 - quad.y0) / resolved.pixelHeight);
-			entry->glyph.uvMin = fuiV2(quad.s0, quad.t0);
-			entry->glyph.uvMax = fuiV2(quad.s1, quad.t1);
-			entry->glyph.advance = penX / resolved.pixelHeight;
+		// A monospaced font keeps its grid: the fallback's glyphs take its one width, stretched sideways to fill it.
+		float monospaceAdvance = 0.0f;
+		bool isMonospaced = fui__StbttFindMonospaceAdvance(glyphs, totalCodePointCount, &monospaceAdvance);
+		if(isMonospaced) {
+			for(uint32_t glyphIndex = 0; glyphIndex < totalCodePointCount; ++glyphIndex) {
+				fuiStbttGlyph *entry = &glyphs[glyphIndex];
+				bool isFallbackGlyph = entry->isKnown && entry->isFromFallback;
+				if(!isFallbackGlyph || entry->glyph.advance <= 0.0f) {
+					continue;
+				}
+				float stretch = monospaceAdvance / entry->glyph.advance;
+				entry->glyph.offset.x *= stretch;
+				entry->glyph.size.x *= stretch;
+				entry->glyph.advance = monospaceAdvance;
+			}
 		}
 	}
-	FUI_STBTT_FREE(packedCharacters);
 
 	/*
 		The kerning table.
@@ -538,46 +723,80 @@ fui_api bool fuiStbttFontBake(fuiStbttFont *font, const void *ttfData, const fui
 		Ranges too large to table are left alone: the callback falls back to reading the font per pair,
 		which is what this used to do for everything.
 	*/
-	font->kerningPairs = fui_null;
-	font->hasAnyKerning = false;
+	float *kerningPairs = fui_null;
+	bool hasAnyKerning = false;
 	if(totalCodePointCount <= FUI__STBTT_MAX_KERNED_CODEPOINTS) {
 		size_t pairCount = (size_t)totalCodePointCount * (size_t)totalCodePointCount;
-		float *kerningPairs = (float *)FUI_STBTT_MALLOC(pairCount * sizeof(float));
+		kerningPairs = (float *)FUI_STBTT_MALLOC(pairCount * sizeof(float));
 		if(kerningPairs != fui_null) {
 			for(uint32_t leftIndex = 0; leftIndex < totalCodePointCount; ++leftIndex) {
 				int leftGlyph = (int)glyphs[leftIndex].indexInFont;
+				bool leftIsFromFallback = glyphs[leftIndex].isFromFallback;
 				size_t rowBase = (size_t)leftIndex * (size_t)totalCodePointCount;
 				for(uint32_t rightIndex = 0; rightIndex < totalCodePointCount; ++rightIndex) {
 					int rightGlyph = (int)glyphs[rightIndex].indexInFont;
+					bool isTheSameFont = (glyphs[rightIndex].isFromFallback == leftIsFromFallback);
 					int rawKerning = 0;
 					// A pair the font has no glyph for on either side cannot kern, and asking would walk
-					// the kerning table for an answer that is always zero.
-					if(leftGlyph != FUI__STBTT_MISSING_GLYPH_INDEX && rightGlyph != FUI__STBTT_MISSING_GLYPH_INDEX) {
-						rawKerning = stbtt_GetGlyphKernAdvance(fontInfo, leftGlyph, rightGlyph);
+					// the kerning table for an answer that is always zero. Two fonts have no kerning between them.
+					if(leftGlyph != FUI__STBTT_MISSING_GLYPH_INDEX && rightGlyph != FUI__STBTT_MISSING_GLYPH_INDEX && isTheSameFont) {
+						const stbtt_fontinfo *pairFontInfo = leftIsFromFallback ? memory.fallbackFontInfo : memory.fontInfo;
+						rawKerning = stbtt_GetGlyphKernAdvance(pairFontInfo, leftGlyph, rightGlyph);
 					}
 					float kerningInFontUnits = 0.0f;
 					if(rawKerning != 0) {
-						float kerningInPixels = (float)rawKerning * scaleToPixels;
+						float pairScaleToPixels = leftIsFromFallback ? fallbackScaleToPixels : scaleToPixels;
+						float kerningInPixels = (float)rawKerning * pairScaleToPixels;
 						kerningInFontUnits = kerningInPixels / resolved.pixelHeight;
-						font->hasAnyKerning = true;
+						hasAnyKerning = true;
 					}
 					kerningPairs[rowBase + rightIndex] = kerningInFontUnits;
 				}
 			}
-			font->kerningPairs = kerningPairs;
 		}
 	} else {
 		// Nothing is known about pairs that were not tabled, so the callback has to stay wired up.
-		font->hasAnyKerning = true;
+		hasAnyKerning = true;
 	}
 
 	// The space is asked for by name rather than looked up per character, because it is what a codepoint
 	// with no glyph falls back to and that lookup has already failed by then.
 	int rawSpaceAdvance = 0;
 	int rawSpaceLeftSideBearing = 0;
-	stbtt_GetCodepointHMetrics(fontInfo, (int)' ', &rawSpaceAdvance, &rawSpaceLeftSideBearing);
+	stbtt_GetCodepointHMetrics(memory.fontInfo, (int)' ', &rawSpaceAdvance, &rawSpaceLeftSideBearing);
+
+	font->atlasPixels = memory.atlasPixels;
+	font->atlasWidth = resolved.atlasWidth;
+	font->atlasHeight = resolved.atlasHeight;
+	font->glyphs = memory.glyphs;
+	font->firstCodePoint = memory.bakedRanges[0].firstCodePoint;
+	font->codePointCount = totalCodePointCount;
+	font->ranges = memory.bakedRanges;
+	font->rangeCount = rangeCount;
+	font->kerningPairs = kerningPairs;
+	font->hasAnyKerning = hasAnyKerning;
+	font->fontInfo = memory.fontInfo;
+	font->ttfData = fontBytes;
+	font->bakedPixelHeight = resolved.pixelHeight;
+	font->rawToPixels = scaleToPixels;
+	font->fallbackFontInfo = memory.fallbackFontInfo;
+	font->fallbackTtfData = fallbackBytes;
+	font->fallbackRawToPixels = fallbackScaleToPixels;
+
+	// A descent points DOWN from the baseline and TrueType writes it as a negative number, while final_ui.h
+	// wants both halves of the line as positive distances.
+	font->metrics.ascent = (float)rawAscent * rawToFontUnits;
+	font->metrics.descent = (float)(-rawDescent) * rawToFontUnits;
+	font->metrics.lineHeight = (float)(rawAscent - rawDescent + rawLineGap) * rawToFontUnits;
 	font->metrics.spaceAdvance = (float)rawSpaceAdvance * rawToFontUnits;
 
+	// What the font holds now is no longer the bake's to free, everything else is.
+	memory.atlasPixels = fui_null;
+	memory.glyphs = fui_null;
+	memory.bakedRanges = fui_null;
+	memory.fontInfo = fui_null;
+	memory.fallbackFontInfo = fui_null;
+	fui__StbttReleaseBakeMemory(&memory);
 	return(true);
 }
 
@@ -591,6 +810,7 @@ fui_api void fuiStbttFontRelease(fuiStbttFont *font) {
 	FUI_STBTT_FREE(font->kerningPairs);
 	FUI_STBTT_FREE(font->atlasPixels);
 	FUI_STBTT_FREE(font->fontInfo);
+	FUI_STBTT_FREE(font->fallbackFontInfo);
 	FUI_STBTT_MEMSET(font, 0, sizeof(*font));
 }
 
