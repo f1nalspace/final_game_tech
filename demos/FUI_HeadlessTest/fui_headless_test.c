@@ -916,6 +916,303 @@ static void TestClickWithoutActiveInputDoesNothing(TestResult *result) {
 }
 
 // ----------------------------------------------------------------------------
+// > Icon buttons
+// ----------------------------------------------------------------------------
+
+static const fuiRect testIconButtonRect = { 10.0f, 10.0f, 72.0f, 72.0f };
+
+//! The texture the fake icon is drawn from, nothing samples it
+static const fuiTextureId testIconTexture = (fuiTextureId)7;
+
+//! Where the mouse rests when it is over nothing
+static const fuiVec2 testMouseOverNothing = { 300.0f, 150.0f };
+
+//! What one icon button frame builds
+typedef struct TestIconButton {
+	const char *label;
+	bool hasIcon;
+	bool isToggle;
+	bool isActive;
+	bool enabled;
+	fuiRect rect;
+} TestIconButton;
+
+static TestIconButton TestIconButtonDefault(const char *label) {
+	TestIconButton result;
+	memset(&result, 0, sizeof(result));
+	result.label = label;
+	result.hasIcon = true;
+	result.enabled = true;
+	result.rect = testIconButtonRect;
+	return(result);
+}
+
+//! One frame with one icon button or toggle, counting its clicks
+static void TestRunIconButtonFrame(TestHost *host, const TestFrame *frame, const TestIconButton *button, int32_t *clickCount) {
+	fuiIcon icon;
+	memset(&icon, 0, sizeof(icon));
+	icon.texture = testIconTexture;
+	icon.uvMax = fuiV2(0.5f, 0.5f);
+	const fuiIcon *iconOrNone = button->hasIcon ? &icon : fui_null;
+
+	fuiInput input = TestBuildInput(host, frame);
+	fuiBeginFrame(&host->ui, &input, fuiPass_Both);
+	bool wasClicked = false;
+	if(button->isToggle) {
+		wasClicked = fuiIconToggle(&host->ui, button->rect, button->label, iconOrNone, button->isActive, button->enabled);
+	} else {
+		wasClicked = fuiIconButton(&host->ui, button->rect, button->label, iconOrNone, button->enabled);
+	}
+	fuiEndFrame(&host->ui);
+	if(wasClicked) {
+		*clickCount += 1;
+	}
+}
+
+//! Builds one frame with the mouse away from the button, so the draw data shows it at rest
+static const fuiDrawData *TestDrawIconButtonAtRest(TestHost *host, const TestIconButton *button) {
+	TestFrame frame;
+	memset(&frame, 0, sizeof(frame));
+	frame.mousePosition = testMouseOverNothing;
+	int32_t ignoredClicks = 0;
+	TestRunIconButtonFrame(host, &frame, button, &ignoredClicks);
+	const fuiDrawData *result = fuiGetDrawData(&host->ui);
+	return(result);
+}
+
+//! The image command of the fake icon, or null when none was drawn
+static const fuiDrawCommand *TestFindIconCommand(const fuiDrawData *drawData) {
+	for(uint32_t commandIndex = 0; commandIndex < drawData->commandCount; ++commandIndex) {
+		const fuiDrawCommand *command = &drawData->commands[commandIndex];
+		if(command->kind == fuiDrawKind_Image && command->texture == testIconTexture) {
+			return(command);
+		}
+	}
+	return(fui_null);
+}
+
+//! How many text commands were drawn, and the first and the last of them
+static uint32_t TestFindTextCommands(const fuiDrawData *drawData, const fuiDrawCommand **outFirst, const fuiDrawCommand **outLast) {
+	uint32_t result = 0;
+	*outFirst = fui_null;
+	*outLast = fui_null;
+	for(uint32_t commandIndex = 0; commandIndex < drawData->commandCount; ++commandIndex) {
+		const fuiDrawCommand *command = &drawData->commands[commandIndex];
+		if(command->kind != fuiDrawKind_Text) {
+			continue;
+		}
+		if(result == 0) {
+			*outFirst = command;
+		}
+		*outLast = command;
+		result += 1;
+	}
+	return(result);
+}
+
+static bool TestColorsMatch(const fuiColor left, const fuiColor right) {
+	bool result = (left.r == right.r) && (left.g == right.g) && (left.b == right.b) && (left.a == right.a);
+	return(result);
+}
+
+static bool TestIsWholePixel(const float value) {
+	float truncated = (float)(int32_t)value;
+	bool result = (truncated == value);
+	return(result);
+}
+
+//! Rests over the button for a frame, presses in the next and releases in the one after
+static int32_t TestClickIconButton(TestHost *host, const TestIconButton *button) {
+	fuiVec2 buttonCenter = fuiRectCenter(button->rect);
+	int32_t clickCount = 0;
+	TestFrame frame;
+	memset(&frame, 0, sizeof(frame));
+	frame.mousePosition = buttonCenter;
+	TestRunIconButtonFrame(host, &frame, button, &clickCount);
+	frame.leftIsDown = true;
+	TestRunIconButtonFrame(host, &frame, button, &clickCount);
+	frame.leftIsDown = false;
+	TestRunIconButtonFrame(host, &frame, button, &clickCount);
+	TestRunIconButtonFrame(host, &frame, button, &clickCount);
+	return(clickCount);
+}
+
+//! A click clicks an icon button once, and a disabled one never
+static void TestIconButtonClicks(TestResult *result) {
+	TestHost host;
+	bool hostIsReady = TestHostInit(&host, TestPasses_One);
+	TestExpect(result, hostIsReady, "expected the context to come up");
+	if(!hostIsReady) {
+		return;
+	}
+	TestIconButton button = TestIconButtonDefault("Open");
+	int32_t enabledClicks = TestClickIconButton(&host, &button);
+	TestExpect(result, enabledClicks == 1, "expected one click, it clicked %d times", enabledClicks);
+	button.enabled = false;
+	int32_t disabledClicks = TestClickIconButton(&host, &button);
+	TestExpect(result, disabledClicks == 0, "expected a disabled icon button never to click, it clicked %d times", disabledClicks);
+	TestHostRelease(&host);
+}
+
+//! The icon is a whole pixel square of the theme's size, tinted in the text color, and the label sits under it in the label height
+static void TestIconButtonDrawsIconAndLabel(TestResult *result) {
+	TestHost host;
+	bool hostIsReady = TestHostInit(&host, TestPasses_One);
+	TestExpect(result, hostIsReady, "expected the context to come up");
+	if(!hostIsReady) {
+		return;
+	}
+	const fuiTheme *theme = fuiGetTheme(&host.ui);
+	TestIconButton button = TestIconButtonDefault("Open");
+	const fuiDrawData *drawData = TestDrawIconButtonAtRest(&host, &button);
+	const fuiDrawCommand *iconCommand = TestFindIconCommand(drawData);
+	TestExpect(result, iconCommand != fui_null, "expected the icon to be drawn");
+	if(iconCommand != fui_null) {
+		fuiRect iconRect = iconCommand->payload.image.rect;
+		bool isSquare = (iconRect.w == iconRect.h);
+		TestExpect(result, isSquare && iconRect.w == theme->iconButtonIconSize, "expected a square of %.1f, it is %.1f x %.1f", (double)theme->iconButtonIconSize, (double)iconRect.w, (double)iconRect.h);
+		bool isOnWholePixels = TestIsWholePixel(iconRect.x) && TestIsWholePixel(iconRect.y);
+		TestExpect(result, isOnWholePixels, "expected the icon on whole pixels, it is at %.2f, %.2f", (double)iconRect.x, (double)iconRect.y);
+		bool isInside = (iconRect.x >= button.rect.x) && (iconRect.y >= button.rect.y) && (iconRect.x + iconRect.w <= button.rect.x + button.rect.w) && (iconRect.y + iconRect.h <= button.rect.y + button.rect.h);
+		TestExpect(result, isInside, "expected the icon inside the button");
+		bool isTinted = TestColorsMatch(iconCommand->payload.image.color, theme->textColor);
+		TestExpect(result, isTinted, "expected the icon tinted in the text color");
+	}
+
+	const fuiDrawCommand *firstText = fui_null;
+	const fuiDrawCommand *lastText = fui_null;
+	uint32_t textCount = TestFindTextCommands(drawData, &firstText, &lastText);
+	TestExpect(result, textCount == 1, "expected one line of label, there are %u", (unsigned)textCount);
+	if(firstText != fui_null && iconCommand != fui_null) {
+		float iconBottom = iconCommand->payload.image.rect.y + iconCommand->payload.image.rect.h;
+		TestExpect(result, firstText->payload.text.position.y >= iconBottom, "expected the label under the icon");
+		TestExpect(result, firstText->payload.text.pixelHeight == theme->iconButtonFontHeight, "expected the label in the icon button label height");
+	}
+
+	// Disabled, the icon and the label take the muted color.
+	button.enabled = false;
+	drawData = TestDrawIconButtonAtRest(&host, &button);
+	iconCommand = TestFindIconCommand(drawData);
+	textCount = TestFindTextCommands(drawData, &firstText, &lastText);
+	bool iconIsMuted = (iconCommand != fui_null) && TestColorsMatch(iconCommand->payload.image.color, theme->textMutedColor);
+	bool labelIsMuted = (firstText != fui_null) && TestColorsMatch(firstText->payload.text.color, theme->textMutedColor);
+	TestExpect(result, iconIsMuted && labelIsMuted, "expected a disabled icon button to draw icon and label muted");
+	TestHostRelease(&host);
+}
+
+//! A label too wide for one line is broken onto two at a space, and the icon shrinks to leave them room
+static void TestIconButtonBreaksALongLabel(TestResult *result) {
+	TestHost host;
+	bool hostIsReady = TestHostInit(&host, TestPasses_One);
+	TestExpect(result, hostIsReady, "expected the context to come up");
+	if(!hostIsReady) {
+		return;
+	}
+	const fuiTheme *theme = fuiGetTheme(&host.ui);
+	TestIconButton button = TestIconButtonDefault("Save as UTF-8");
+	const fuiDrawData *drawData = TestDrawIconButtonAtRest(&host, &button);
+	const fuiDrawCommand *firstText = fui_null;
+	const fuiDrawCommand *lastText = fui_null;
+	uint32_t textCount = TestFindTextCommands(drawData, &firstText, &lastText);
+	TestExpect(result, textCount == 2, "expected the label on two lines, it is on %u", (unsigned)textCount);
+	const fuiDrawCommand *iconCommand = TestFindIconCommand(drawData);
+	TestExpect(result, iconCommand != fui_null, "expected the icon to be drawn");
+	if(textCount == 2 && iconCommand != fui_null) {
+		fuiRect iconRect = iconCommand->payload.image.rect;
+		TestExpect(result, iconRect.w < theme->iconButtonIconSize, "expected the icon to shrink below %.1f, it is %.1f", (double)theme->iconButtonIconSize, (double)iconRect.w);
+		bool linesFollow = (lastText->payload.text.position.y > firstText->payload.text.position.y) && (firstText->payload.text.position.y >= iconRect.y + iconRect.h);
+		TestExpect(result, linesFollow, "expected the two lines under the icon, one below the other");
+		float lineBottom = lastText->payload.text.position.y + theme->iconButtonFontHeight;
+		TestExpect(result, lineBottom <= button.rect.y + button.rect.h, "expected the second line inside the button");
+	}
+	TestHostRelease(&host);
+}
+
+//! Without an icon the button draws its label alone and no image at all
+static void TestIconButtonWithoutAnIcon(TestResult *result) {
+	TestHost host;
+	bool hostIsReady = TestHostInit(&host, TestPasses_One);
+	TestExpect(result, hostIsReady, "expected the context to come up");
+	if(!hostIsReady) {
+		return;
+	}
+	TestIconButton button = TestIconButtonDefault("Open");
+	button.hasIcon = false;
+	const fuiDrawData *drawData = TestDrawIconButtonAtRest(&host, &button);
+	const fuiDrawCommand *iconCommand = TestFindIconCommand(drawData);
+	TestExpect(result, iconCommand == fui_null, "expected no image without an icon");
+	const fuiDrawCommand *firstText = fui_null;
+	const fuiDrawCommand *lastText = fui_null;
+	uint32_t textCount = TestFindTextCommands(drawData, &firstText, &lastText);
+	TestExpect(result, textCount == 1, "expected the label, there are %u lines", (unsigned)textCount);
+	TestHostRelease(&host);
+}
+
+//! Two equal buttons tall enough for two lines draw their icons alike, whether the label needs one line or two
+static void TestIconButtonsLineUpTheirIcons(TestResult *result) {
+	TestHost host;
+	bool hostIsReady = TestHostInit(&host, TestPasses_One);
+	TestExpect(result, hostIsReady, "expected the context to come up");
+	if(!hostIsReady) {
+		return;
+	}
+	const fuiTheme *theme = fuiGetTheme(&host.ui);
+	const float tallEnough = 120.0f;
+	TestIconButton shortLabel = TestIconButtonDefault("Open");
+	shortLabel.rect.h = tallEnough;
+	TestIconButton longLabel = TestIconButtonDefault("Save as UTF-8");
+	longLabel.rect.h = tallEnough;
+
+	const fuiDrawData *drawData = TestDrawIconButtonAtRest(&host, &shortLabel);
+	const fuiDrawCommand *iconCommand = TestFindIconCommand(drawData);
+	fuiRect shortIconRect = (iconCommand != fui_null) ? iconCommand->payload.image.rect : fuiRectMake(0.0f, 0.0f, 0.0f, 0.0f);
+	drawData = TestDrawIconButtonAtRest(&host, &longLabel);
+	iconCommand = TestFindIconCommand(drawData);
+	fuiRect longIconRect = (iconCommand != fui_null) ? iconCommand->payload.image.rect : fuiRectMake(0.0f, 0.0f, 0.0f, 0.0f);
+
+	bool linesUp = (shortIconRect.y == longIconRect.y) && (shortIconRect.w == longIconRect.w) && (shortIconRect.w == theme->iconButtonIconSize);
+	TestExpect(result, linesUp, "expected both icons at %.1f in full size, they are at %.1f (%.1f) and %.1f (%.1f)", (double)shortIconRect.y, (double)shortIconRect.y, (double)shortIconRect.w, (double)longIconRect.y, (double)longIconRect.w);
+	TestHostRelease(&host);
+}
+
+//! A lit toggle is drawn pushed in with its icon in the accent color, and a click reports itself without switching anything
+static void TestIconToggleIsLitWhileActive(TestResult *result) {
+	TestHost host;
+	bool hostIsReady = TestHostInit(&host, TestPasses_One);
+	TestExpect(result, hostIsReady, "expected the context to come up");
+	if(!hostIsReady) {
+		return;
+	}
+	const fuiTheme *theme = fuiGetTheme(&host.ui);
+	TestIconButton toggle = TestIconButtonDefault("Word wrap");
+	toggle.isToggle = true;
+	const fuiDrawData *drawData = TestDrawIconButtonAtRest(&host, &toggle);
+	const fuiDrawCommand *iconCommand = TestFindIconCommand(drawData);
+	fuiRect restingIconRect = (iconCommand != fui_null) ? iconCommand->payload.image.rect : fuiRectMake(0.0f, 0.0f, 0.0f, 0.0f);
+	toggle.isActive = true;
+	drawData = TestDrawIconButtonAtRest(&host, &toggle);
+	iconCommand = TestFindIconCommand(drawData);
+	TestExpect(result, iconCommand != fui_null, "expected the icon to be drawn");
+	if(iconCommand != fui_null) {
+		fuiRect litIconRect = iconCommand->payload.image.rect;
+		float shiftX = litIconRect.x - restingIconRect.x;
+		float shiftY = litIconRect.y - restingIconRect.y;
+		bool isPushedIn = (shiftX > 0.0f) && (shiftY > 0.0f) && (shiftX <= theme->widgetPressOffset + 1.0f);
+		TestExpect(result, isPushedIn, "expected a lit toggle pushed in, its icon moved by %.2f, %.2f", (double)shiftX, (double)shiftY);
+		bool iconIsLit = TestColorsMatch(iconCommand->payload.image.color, theme->accentColor);
+		TestExpect(result, iconIsLit, "expected the icon of a lit toggle in the accent color");
+	}
+	const fuiDrawCommand *firstText = fui_null;
+	const fuiDrawCommand *lastText = fui_null;
+	(void)TestFindTextCommands(drawData, &firstText, &lastText);
+	bool labelStaysReadable = (firstText != fui_null) && TestColorsMatch(firstText->payload.text.color, theme->textColor);
+	TestExpect(result, labelStaysReadable, "expected the label of a lit toggle in the text color");
+	int32_t clickCount = TestClickIconButton(&host, &toggle);
+	TestExpect(result, clickCount == 1 && toggle.isActive, "expected one click reported and the setting left to the caller, it clicked %d times", clickCount);
+	TestHostRelease(&host);
+}
+
+// ----------------------------------------------------------------------------
 // > Main
 // ----------------------------------------------------------------------------
 
@@ -958,6 +1255,12 @@ static const TestEntry testEntries[] = {
 	{ "activation/click-that-activates-presses-the-button-two-passes", TestClickThatActivatesTwoPasses },
 	{ "activation/short-click-that-activates-presses-the-button", TestShortClickThatActivatesPressesTheButton },
 	{ "activation/click-without-active-input-does-nothing", TestClickWithoutActiveInputDoesNothing },
+	{ "icon-button/clicks", TestIconButtonClicks },
+	{ "icon-button/draws-icon-and-label", TestIconButtonDrawsIconAndLabel },
+	{ "icon-button/breaks-a-long-label", TestIconButtonBreaksALongLabel },
+	{ "icon-button/without-an-icon", TestIconButtonWithoutAnIcon },
+	{ "icon-button/lines-up-its-icons", TestIconButtonsLineUpTheirIcons },
+	{ "icon-toggle/is-lit-while-active", TestIconToggleIsLitWhileActive },
 };
 
 int main(int argc, char **argv) {
