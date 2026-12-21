@@ -80,12 +80,6 @@ License:
 #define DEMO_FONT_PIXEL_HEIGHT 34.0f
 #define DEMO_FONT_ATLAS_SIDE 1024u
 
-//! First codepoint the faces are baked from, the blank
-#define DEMO_FONT_FIRST_CODEPOINT 32u
-
-//! How many codepoints are baked: ascii and the latin-1 supplement, so a file in a western code page shows its umlauts
-#define DEMO_FONT_CODEPOINT_COUNT 224u
-
 //! Which file the demo fills its document from, relative to the repository root
 #define DEMO_SOURCE_FILE_PATH "final_ui.h"
 
@@ -95,6 +89,18 @@ License:
 
 //! Largest file the demo is willing to read into memory
 #define DEMO_MAX_FILE_BYTES (64 * 1024 * 1024)
+
+//! What the faces are baked with, so a western code page and a block letter logo both show where the face has the glyphs
+static const fuiStbttCodePointRange g_demoFontRanges[] = {
+	// Ascii and the latin-1 supplement
+	{ 0x20, 0xE0 },
+	// The euro sign
+	{ 0x20AC, 1 },
+	// Box drawing and block elements
+	{ 0x2500, 0xA0 },
+	// The replacement character, which a malformed byte is loaded as
+	{ 0xFFFD, 1 },
+};
 
 //! Slot of the proportional face the interface itself is drawn with
 #define DEMO_FACE_UI 0
@@ -8503,13 +8509,19 @@ int main(int argc, char **argv) {
 	bakeSettings.pixelHeight = DEMO_FONT_PIXEL_HEIGHT;
 	bakeSettings.atlasWidth = DEMO_FONT_ATLAS_SIDE;
 	bakeSettings.atlasHeight = DEMO_FONT_ATLAS_SIDE;
-	bakeSettings.firstCodePoint = DEMO_FONT_FIRST_CODEPOINT;
-	bakeSettings.codePointCount = DEMO_FONT_CODEPOINT_COUNT;
+	bakeSettings.ranges = g_demoFontRanges;
+	bakeSettings.rangeCount = (uint32_t)fplArrayCount(g_demoFontRanges);
 
 	const uint8_t *faceData[DEMO_FACE_COUNT];
 	faceData[DEMO_FACE_UI] = ptr_fontBitstreamVeraRegular;
 	faceData[DEMO_FACE_VERA_MONO] = ptr_fontBitstreamVeraMonoRegular;
 	faceData[DEMO_FACE_FIRA_CODE] = ptr_fontFiraCodeRegular;
+
+	// The Vera faces have no box drawing and no block elements, so they take those out of Fira Code.
+	const void *fallbackData[DEMO_FACE_COUNT];
+	fallbackData[DEMO_FACE_UI] = ptr_fontFiraCodeRegular;
+	fallbackData[DEMO_FACE_VERA_MONO] = ptr_fontFiraCodeRegular;
+	fallbackData[DEMO_FACE_FIRA_CODE] = fpl_null;
 
 	fuiStbttFont bakedFonts[DEMO_FACE_COUNT];
 	uint32_t atlasTextures[DEMO_FACE_COUNT];
@@ -8518,6 +8530,7 @@ int main(int argc, char **argv) {
 	bool everyFaceIsReady = true;
 	for(int faceIndex = 0; faceIndex < DEMO_FACE_COUNT; ++faceIndex) {
 		atlasTextures[faceIndex] = 0;
+		bakeSettings.fallbackTtfData = fallbackData[faceIndex];
 		if(!fuiStbttFontBake(&bakedFonts[faceIndex], faceData[faceIndex], &bakeSettings)) {
 			fprintf(stderr, "failed to bake font %d\n", faceIndex);
 			everyFaceIsReady = false;
