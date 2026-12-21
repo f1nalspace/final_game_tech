@@ -41202,10 +41202,10 @@ fpl_internal void fpl__X11UpdateRawMediaKeys(fpl__PlatformAppState *appState) {
 	fpl__X11WindowState *windowState = &appState->window.x11;
 	const fpl__X11RelativeMouseState *relativeMouse = &windowState->relativeMouse;
 	const int grabbedRawKeysMinorVersion = 1;
-#if defined(FPL__ENABLE_INPUT)
+#if defined(FPL__ENABLE_INPUT_X11)
 	bool isWanted = appState->window.hasFocus && fpl__X11IsXInput2Available(appState) && relativeMouse->xinput2MinorVersion >= grabbedRawKeysMinorVersion;
 #else
-	// Without the input system no key event reaches the application, like on Win32
+	// Without the input system or its X11 keyboard backend no key event reaches the application, like on Win32
 	FPL__UNUSED(grabbedRawKeysMinorVersion);
 	bool isWanted = false;
 #endif
@@ -41218,7 +41218,7 @@ fpl_internal void fpl__X11UpdateRawMediaKeys(fpl__PlatformAppState *appState) {
 
 // XI_RawKeyPress, XI_RawKeyRelease: only media keys are taken from them, every other key comes as a core event to the focused window
 fpl_internal void fpl__X11HandleRawKey(fpl__PlatformAppState *appState, const fpl__X11_XIRawEvent *rawEvent, const bool isPress) {
-#if defined(FPL__ENABLE_INPUT)
+#if defined(FPL__ENABLE_INPUT_X11)
 	fpl__PlatformWindowState *winState = &appState->window;
 	if (!winState->hasFocus) {
 		return;
@@ -41241,7 +41241,7 @@ fpl_internal void fpl__X11HandleRawKey(fpl__PlatformAppState *appState, const fp
 	bool isForced = !isPress;
 	fpl__HandleKeyboardButtonEvent(winState, (uint64_t)rawEvent->time, keySlot, keyCode, scanCode, fplKeyboardModifierFlags_None, buttonState, isForced);
 #else
-	// Without the input system the raw keys are never selected, see fpl__X11UpdateRawMediaKeys()
+	// Without the input system or its X11 keyboard backend the raw keys are never selected, see fpl__X11UpdateRawMediaKeys()
 	FPL__UNUSED(appState);
 	FPL__UNUSED(rawEvent);
 	FPL__UNUSED(isPress);
