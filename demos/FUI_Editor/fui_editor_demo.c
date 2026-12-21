@@ -17,6 +17,9 @@ Description:
 	It fills itself from final_ui.h, because at over fourteen thousand lines that is the largest file to
 	hand and the one the add-on has to hold up against.
 
+	The window is a ribbon over the editor: Edit, View, Options, Document (encoding and line endings) and
+	Test, which holds the checks the demo runs against the editor.
+
 	Run it with --selftest to get the headless one: no window, no OpenGL, one exit code. That is the mode
 	all of this is developed against - a gap buffer is exactly the kind of thing that looks right on screen
 	while being wrong across the hole, and a line index is exactly the kind of thing that is off by one
@@ -64,6 +67,7 @@ License:
 #define FUI_INPUT_FPL_IMPLEMENTATION
 #include <fui_input_fpl.h>
 
+#include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -5961,43 +5965,85 @@ static fuiEditorEncoding DemoGetEncoding(const int32_t encodingIndex) {
 //! How many of them there are
 #define DEMO_ENCODING_COUNT 7
 
-//! Which line endings the demo can write, in the order the button walks them
+//! Which line endings the demo can write, in the order the combo box lists them
 static const fuiEditorEol DemoEolChoices[4] = { fuiEditorEol_Lf, fuiEditorEol_CrLf, fuiEditorEol_Cr, fuiEditorEol_Mixed };
+
+//! How many of them there are
+#define DEMO_EOL_COUNT 4
+
+//! The tabs of the ribbon, in the order their headers are drawn
+typedef enum DemoRibbonTab {
+	//! Undo, the clipboard, whole lines and searching
+	DemoRibbonTab_Edit = 0,
+	//! What the editor draws besides the text
+	DemoRibbonTab_View,
+	//! How the editor behaves while it is typed into
+	DemoRibbonTab_Options,
+	//! How the document is written out
+	DemoRibbonTab_Document,
+	//! What the demo checks the editor with
+	DemoRibbonTab_Test,
+	//! How many tabs there are
+	DemoRibbonTab_Count,
+} DemoRibbonTab;
+
+static const char *g_demoRibbonTabNames[DemoRibbonTab_Count] = { "Edit", "View", "Options", "Document", "Test" };
+
+//! Identifies the editor widget, at the root of the interface
+#define DEMO_EDITOR_ID "source"
+
+//! Tab width the demo starts with, written into the configuration so the field shows a number
+#define DEMO_DEFAULT_TAB_SIZE 4
+
+//! Smallest tab width the field accepts
+#define DEMO_SMALLEST_TAB_SIZE 1
+
+//! Largest tab width the field accepts
+#define DEMO_LARGEST_TAB_SIZE 16
+
+//! How many lines the big jumps of the Test tab move the caret
+#define DEMO_BIG_JUMP_LINES 1000
 
 typedef struct EditorDemoState {
 	//! The document, which is all there is of the editor so far
 	fuiEditor editor;
-	//! Where the document was read from, or a note saying it was not found
-	char sourceDescription[256];
+	//! Which file the document was filled from, or a note saying none was found
+	char documentName[256];
 	//! The proportional face the interface itself is drawn with
 	const fuiFont *uiFont;
 	//! The monospace faces, and what to call them
 	const fuiFont *monoFonts[EditorDemoMonoFace_Count];
 	const char *monoFontNames[EditorDemoMonoFace_Count];
-	//! Which one the document is shown in
-	EditorDemoMonoFace activeMonoFace;
-	//! What the editor is configured with, edited in place by the toolbar and pushed on every change
+	//! Which one the document is shown in, as an index into the two arrays above
+	int32_t activeMonoFace;
+	//! What the editor is configured with, edited in place by the ribbon and pushed on every change
 	fuiEditorConfig editorConfig;
-	//! What the last copy came to, since what reaches the SYSTEM clipboard is up to the platform
-	char copyDescription[192];
+	//! Whether the ribbon changed the configuration this frame
+	bool configurationChanged;
+	//! Whether a ribbon button acted on the document this frame and the keyboard goes back to it
+	bool wantsEditorFocus;
+	//! Which tab of the ribbon is showing
+	int32_t activeRibbonTab;
+	//! What the status bar says, the answer of whatever was done last
+	char statusMessage[256];
 	//! What the last change to the document was, as onChange reported it
 	char editDescription[192];
-	//! What the last save came to, and whether what was written read back identical
-	char saveDescription[256];
 	//! Which of the encodings above the document is written out in
 	int32_t activeEncodingIndex;
+	//! What the encodings are called, for the combo box
+	const char *encodingNames[DEMO_ENCODING_COUNT];
 	//! Which of the line endings above saving spells, as an index into DemoEolChoices
 	int32_t activeEolIndex;
+	//! What the line endings are called, for the combo box
+	const char *eolNames[DEMO_EOL_COUNT];
 	//! Whether saving puts a byte order mark in front, mirrored onto the editor whenever it is clicked
 	bool wantsByteOrderMark;
-	//! What the last search came to, worked out over the baseline the same way grep would
-	char searchDescription[192];
 	//! Whether the C lexer is installed
 	bool useLexer;
 	//! Whether the changed lines are handed over as decorations
 	bool showChangedLines;
 
-	//! The file exactly as it was read, which is what a changed line is changed AGAINST
+	//! The document exactly as it was loaded, which is what a changed line is changed AGAINST
 	uint8_t *baselineData;
 	//! How long it is
 	int32_t baselineLength;
@@ -6014,6 +6060,14 @@ typedef struct EditorDemoState {
 	//! Whether the loop keeps going
 	bool isRunning;
 } EditorDemoState;
+
+//! Writes what the status bar says
+static void DemoSay(EditorDemoState *demo, const char *format, ...) {
+	va_list argList;
+	va_start(argList, format);
+	fplStringFormatArgs(demo->statusMessage, fplArrayCount(demo->statusMessage), format, argList);
+	va_end(argList);
+}
 
 // ----------------------------------------------------------------------------
 // > Changed lines
@@ -6210,17 +6264,26 @@ static bool DemoReadWholeFile(const char *filePath, uint8_t **outData, int32_t *
 static void DemoOnEditorChange(fuiEditor *editor, const fuiEditorChange *change, void *userData);
 
 /*
-	Puts the three encoding buttons on what the document actually arrived with.
+	Puts the encoding choices on what the document actually arrived with.
 
-	The load is what decides these, not the toolbar - so a document that came in as windows text with a
-	mark in front of it has to have the buttons SAYING so before anybody presses save.
+	The load is what decides these, not the ribbon - so a document that came in as windows text with a
+	mark in front of it has to have the choices SAYING so before anybody presses save.
 */
 static void DemoSyncEncodingChoices(EditorDemoState *demo) {
 	demo->wantsByteOrderMark = fuiEditorHasByteOrderMark(&demo->editor);
 
+	const fuiEditorEncoding *documentEncoding = fuiEditorGetEncoding(&demo->editor);
+	if(documentEncoding != fpl_null && documentEncoding->name != fpl_null) {
+		for(int32_t encodingIndex = 0; encodingIndex < DEMO_ENCODING_COUNT; ++encodingIndex) {
+			if(fplIsStringEqual(demo->encodingNames[encodingIndex], documentEncoding->name)) {
+				demo->activeEncodingIndex = encodingIndex;
+				break;
+			}
+		}
+	}
+
 	fuiEditorEol documentEol = fuiEditorGetEol(&demo->editor);
-	int32_t choiceCount = (int32_t)fplArrayCount(DemoEolChoices);
-	for(int32_t choiceIndex = 0; choiceIndex < choiceCount; ++choiceIndex) {
+	for(int32_t choiceIndex = 0; choiceIndex < DEMO_EOL_COUNT; ++choiceIndex) {
 		if(DemoEolChoices[choiceIndex] == documentEol) {
 			demo->activeEolIndex = choiceIndex;
 			break;
@@ -6228,65 +6291,39 @@ static void DemoSyncEncodingChoices(EditorDemoState *demo) {
 	}
 }
 
-/*
-	The three hints under the editor, spelled out of the shortcut TABLE rather than typed out by hand.
-
-	The keys are the caller's since iteration 8, so a hint that says "Ctrl+Z" because somebody wrote
-	"Ctrl+Z" is a hint that goes wrong the moment anybody moves one. fuiShortcutToText writes a keystroke
-	the way every desktop writes one, and that is the only thing on screen that can be trusted to match
-	what the editor really answers to.
-*/
-static void DemoWriteShortcutHints(EditorDemoState *demo) {
-	const fuiEditorShortcuts *shortcuts = &demo->editorConfig.shortcuts;
-	char selectAllText[FUI_MAX_SHORTCUT_TEXT];
-	char undoText[FUI_MAX_SHORTCUT_TEXT];
-	char indentText[FUI_MAX_SHORTCUT_TEXT];
-	char moveLinesText[FUI_MAX_SHORTCUT_TEXT];
-	char findText[FUI_MAX_SHORTCUT_TEXT];
-	char replaceText[FUI_MAX_SHORTCUT_TEXT];
-	char goToLineText[FUI_MAX_SHORTCUT_TEXT];
-	char findNextText[FUI_MAX_SHORTCUT_TEXT];
-
-	const char *selectAllName = fuiShortcutToText(shortcuts->selectAll, selectAllText, sizeof(selectAllText));
-	const char *undoName = fuiShortcutToText(shortcuts->undo, undoText, sizeof(undoText));
-	const char *indentName = fuiShortcutToText(shortcuts->indent, indentText, sizeof(indentText));
-	const char *moveLinesName = fuiShortcutToText(shortcuts->moveLinesUp, moveLinesText, sizeof(moveLinesText));
-	const char *findName = fuiShortcutToText(shortcuts->find, findText, sizeof(findText));
-	const char *replaceName = fuiShortcutToText(shortcuts->replace, replaceText, sizeof(replaceText));
-	const char *goToLineName = fuiShortcutToText(shortcuts->goToLine, goToLineText, sizeof(goToLineText));
-	const char *findNextName = fuiShortcutToText(shortcuts->findNext, findNextText, sizeof(findNextText));
-
-	// Copy and paste are NOT in the table and are written out here, which is what saying they are fixed
-	// looks like from the outside.
-	fplStringFormat(demo->copyDescription, fplArrayCount(demo->copyDescription), "Click, drag, double click, arrows, %s, Ctrl+C", selectAllName);
-	fplStringFormat(demo->editDescription, fplArrayCount(demo->editDescription), "Type into it - %s takes it back, %s moves a highlighted block, %s moves lines", undoName, indentName, moveLinesName);
-	fplStringFormat(demo->searchDescription, fplArrayCount(demo->searchDescription), "%s to find, %s to replace, %s to go to a line, %s for the next hit", findName, replaceName, goToLineName, findNextName);
-}
-
 static void DemoInit(EditorDemoState *demo) {
 	fplClearStruct(demo);
 	demo->isRunning = true;
 	fuiEditorInit(&demo->editor, fpl_null);
 
-	// Started from the defaults and then edited by the toolbar, which is what a caller who wants to change
+	// Started from the defaults and then edited by the ribbon, which is what a caller who wants to change
 	// one thing does: take the defaults, change the one field, hand the whole thing back.
 	demo->editorConfig = fuiEditorDefaultConfig();
 
 	// A zeroed toggles struct is the PLAINEST editor there is, so this one is turned on here rather than
 	// in the defaults - a caller who wants an editor for prose would not thank anybody for it.
 	demo->editorConfig.toggles.autoIndent = true;
+	demo->editorConfig.metrics.tabSize = DEMO_DEFAULT_TAB_SIZE;
 	demo->editorConfig.callbacks.onChange = DemoOnEditorChange;
 	demo->editorConfig.callbacks.userData = demo;
 	fuiEditorSetConfig(&demo->editor, &demo->editorConfig);
 
+	for(int32_t encodingIndex = 0; encodingIndex < DEMO_ENCODING_COUNT; ++encodingIndex) {
+		fuiEditorEncoding encoding = DemoGetEncoding(encodingIndex);
+		demo->encodingNames[encodingIndex] = encoding.name;
+	}
+	for(int32_t choiceIndex = 0; choiceIndex < DEMO_EOL_COUNT; ++choiceIndex) {
+		demo->eolNames[choiceIndex] = fuiEditorEolGetName(DemoEolChoices[choiceIndex]);
+	}
+
 	DemoBuildCStyleTable();
 	demo->useLexer = true;
 	demo->decoratedVersion = -1;
-	fplCopyString("Not saved yet", demo->saveDescription, fplArrayCount(demo->saveDescription));
-	DemoWriteShortcutHints(demo);
+	demo->activeRibbonTab = DemoRibbonTab_Edit;
+	fplCopyString("Nothing changed yet", demo->editDescription, fplArrayCount(demo->editDescription));
 
-	// The bar opens looking for what the editor is written in, so the count on screen has something to say
-	// the moment the demo starts rather than only after somebody types into it.
+	// The bar opens looking for what the editor is written in, so the count has something to say the
+	// moment the demo starts rather than only after somebody types into it.
 	fuiEditorSetSearchText(&demo->editor, "fui__", 0);
 	fuiEditorSetReplaceText(&demo->editor, "fuiXX__", 0);
 
@@ -6311,14 +6348,16 @@ static void DemoInit(EditorDemoState *demo) {
 			DemoSyncEncodingChoices(demo);
 			DemoTakeBaseline(demo, fileData, fileLength);
 			free(fileData);
-			fplStringFormat(demo->sourceDescription, fplArrayCount(demo->sourceDescription), "Loaded %s (%d bytes)", candidatePath, (int)fileLength);
+			fplCopyString(candidatePath, demo->documentName, fplArrayCount(demo->documentName));
+			DemoSay(demo, "Loaded %s (%d bytes)", candidatePath, (int)fileLength);
 			return;
 		}
 		candidateIndex += 1;
 	}
 
 	fuiEditorSetText(&demo->editor, "Nothing was loaded.\n\nRun the demo from the repository root so it finds " DEMO_SOURCE_FILE_PATH ".\n", 0);
-	fplCopyString("Not found: " DEMO_SOURCE_FILE_PATH, demo->sourceDescription, fplArrayCount(demo->sourceDescription));
+	fplCopyString("Untitled", demo->documentName, fplArrayCount(demo->documentName));
+	DemoSay(demo, "Not found: %s", DEMO_SOURCE_FILE_PATH);
 }
 
 static void DemoRelease(EditorDemoState *demo) {
@@ -6351,6 +6390,7 @@ static void DemoChangeAnEarlyLine(EditorDemoState *demo) {
 	const int32_t theLineToChange = 2;
 	int32_t lineCount = fuiEditorGetLineCount(&demo->editor);
 	if(lineCount <= theLineToChange) {
+		DemoSay(demo, "The document has no line %d", (int)(theLineToChange + 1));
 		return;
 	}
 
@@ -6364,6 +6404,7 @@ static void DemoChangeAnEarlyLine(EditorDemoState *demo) {
 	int32_t lineEnd = fuiEditorGetLineEnd(&demo->editor, theLineToChange);
 	(void)fuiEditorInsert(&demo->editor, lineEnd, marker, 0);
 	demo->showChangedLines = true;
+	DemoSay(demo, "Line %d changed, the changed lines are marked now", (int)(theLineToChange + 1));
 }
 
 /*
@@ -6373,7 +6414,7 @@ static void DemoChangeAnEarlyLine(EditorDemoState *demo) {
 	caller that keeps something ALONGSIDE the document, a baseline or an outline or a diff, can bring it up
 	to date without walking the document to find out what happened. The demo only writes a sentence with it,
 	but a sentence is enough to show that everything which changes the document arrives here: a key, a
-	paste, the middle mouse button and the toolbar's own fuiEditorInsert alike.
+	paste, the middle mouse button and the ribbon's own fuiEditorInsert alike.
 */
 static void DemoOnEditorChange(fuiEditor *editor, const fuiEditorChange *change, void *userData) {
 	EditorDemoState *demo = (EditorDemoState *)userData;
@@ -6392,7 +6433,7 @@ static bool DemoWriteWholeFile(const char *filePath, const void *data, const int
 }
 
 /*
-	The acceptance criterion of this iteration, as a button.
+	The acceptance criterion of the encoding iteration, as a button.
 
 	"It saved" and "what came out is what was in there" are two different claims, and only the second one is
 	worth making - so what was written is read straight back in, compared byte for byte against what the
@@ -6402,12 +6443,12 @@ static bool DemoWriteWholeFile(const char *filePath, const void *data, const int
 
 	It goes to a file of its OWN rather than back over the source: the document on screen is this
 	repository's own final_ui.h, and a demo that overwrites the file it is showing is a demo nobody runs
-	twice.
+	twice. Which is also why it leaves the modified flag alone - the document itself was not saved.
 */
 static void DemoSaveAndVerify(EditorDemoState *demo) {
 	int32_t documentLength = fuiEditorGetTextLength(&demo->editor);
 	if(documentLength <= 0) {
-		fplCopyString("Nothing to save - the document is empty", demo->saveDescription, fplArrayCount(demo->saveDescription));
+		DemoSay(demo, "Nothing to save - the document is empty");
 		return;
 	}
 
@@ -6415,20 +6456,20 @@ static void DemoSaveAndVerify(EditorDemoState *demo) {
 	const int32_t noCapacity = 0;
 	int32_t encodedLength = fuiEditorSaveToMemory(&demo->editor, noDestination, noCapacity);
 	if(encodedLength <= 0) {
-		fplCopyString("The encoding wrote nothing at all", demo->saveDescription, fplArrayCount(demo->saveDescription));
+		DemoSay(demo, "The encoding wrote nothing at all");
 		return;
 	}
 
 	uint8_t *encodedBytes = (uint8_t *)malloc((size_t)encodedLength);
 	if(encodedBytes == fpl_null) {
-		fplCopyString("Out of memory while encoding", demo->saveDescription, fplArrayCount(demo->saveDescription));
+		DemoSay(demo, "Out of memory while encoding");
 		return;
 	}
 	(void)fuiEditorSaveToMemory(&demo->editor, encodedBytes, encodedLength);
 
 	const char *encodedText = (const char *)encodedBytes;
 	if(!DemoWriteWholeFile(DEMO_SAVE_FILE_PATH, encodedText, encodedLength)) {
-		fplStringFormat(demo->saveDescription, fplArrayCount(demo->saveDescription), "Could not write %s", DEMO_SAVE_FILE_PATH);
+		DemoSay(demo, "Could not write %s", DEMO_SAVE_FILE_PATH);
 		free(encodedBytes);
 		return;
 	}
@@ -6436,7 +6477,7 @@ static void DemoSaveAndVerify(EditorDemoState *demo) {
 	uint8_t *savedData = fpl_null;
 	int32_t savedLength = 0;
 	if(!DemoReadWholeFile(DEMO_SAVE_FILE_PATH, &savedData, &savedLength)) {
-		fplStringFormat(demo->saveDescription, fplArrayCount(demo->saveDescription), "Wrote %s but could not read it back", DEMO_SAVE_FILE_PATH);
+		DemoSay(demo, "Wrote %s but could not read it back", DEMO_SAVE_FILE_PATH);
 		free(encodedBytes);
 		return;
 	}
@@ -6450,7 +6491,7 @@ static void DemoSaveAndVerify(EditorDemoState *demo) {
 	free(encodedBytes);
 
 	if(!lengthsMatch || !bytesMatch) {
-		fplStringFormat(demo->saveDescription, fplArrayCount(demo->saveDescription), "MISMATCH: wrote %d bytes, read back %d", (int)encodedLength, (int)savedLength);
+		DemoSay(demo, "MISMATCH: wrote %d bytes, read back %d", (int)encodedLength, (int)savedLength);
 		free(savedData);
 		return;
 	}
@@ -6479,15 +6520,14 @@ static void DemoSaveAndVerify(EditorDemoState *demo) {
 	}
 
 	if(!documentsMatch) {
-		fplStringFormat(demo->saveDescription, fplArrayCount(demo->saveDescription), "Wrote %d bytes, but reading them back gave %d characters instead of %d", (int)encodedLength, (int)readBackLength, (int)documentLength);
+		DemoSay(demo, "Wrote %d bytes, but reading them back gave %d characters instead of %d", (int)encodedLength, (int)readBackLength, (int)documentLength);
 		return;
 	}
 
-	fuiEditorClearModified(&demo->editor);
 	const char *encodingName = encoding.name;
 	fuiEditorEol documentEol = fuiEditorGetEol(&demo->editor);
 	const char *eolName = fuiEditorEolGetName(documentEol);
-	fplStringFormat(demo->saveDescription, fplArrayCount(demo->saveDescription), "Saved %d characters as %d bytes of %s with %s endings, and read them back identical", (int)documentLength, (int)encodedLength, encodingName, eolName);
+	DemoSay(demo, "Saved %d characters as %d bytes of %s with %s endings to %s, and read them back identical", (int)documentLength, (int)encodedLength, encodingName, eolName, DEMO_SAVE_FILE_PATH);
 }
 
 /*
@@ -6502,14 +6542,13 @@ static bool DemoSetClipboardText(void *userData, const char *text, size_t textLe
 	EditorDemoState *demo = (EditorDemoState *)userData;
 	bool didSet = fplClipboardSetTextLen(text, textLength);
 	if(didSet) {
-		fplStringFormat(demo->copyDescription, fplArrayCount(demo->copyDescription), "Copied %d bytes", (int)textLength);
+		DemoSay(demo, "Copied %d bytes", (int)textLength);
 	} else {
-		fplStringFormat(demo->copyDescription, fplArrayCount(demo->copyDescription), "The platform refused %d bytes", (int)textLength);
+		DemoSay(demo, "The platform refused %d bytes", (int)textLength);
 	}
 	return(didSet);
 }
 
-//! Hands the selection to that hook, which is the same thing ctrl+c inside the editor does
 /*
 	Counts what the find bar is looking for a SECOND time, over the file exactly as it was read.
 
@@ -6522,11 +6561,11 @@ static void DemoCountAgainstTheBaseline(EditorDemoState *demo) {
 	const char *needle = fuiEditorGetSearchText(&demo->editor);
 	size_t needleLength = fplGetStringLength(needle);
 	if(needleLength == 0) {
-		fplCopyString("Nothing to look for", demo->searchDescription, fplArrayCount(demo->searchDescription));
+		DemoSay(demo, "Nothing to look for");
 		return;
 	}
 	if(demo->baselineData == fpl_null) {
-		fplCopyString("No file to count against", demo->searchDescription, fplArrayCount(demo->searchDescription));
+		DemoSay(demo, "No file to count against");
 		return;
 	}
 
@@ -6537,403 +6576,809 @@ static void DemoCountAgainstTheBaseline(EditorDemoState *demo) {
 	// The flat walk knows nothing about whole words, so it is only comparable while that is off.
 	bool wholeWord = ((flags & (uint32_t)fuiEditorFindFlags_WholeWord) != 0);
 	if(wholeWord) {
-		fplStringFormat(demo->searchDescription, fplArrayCount(demo->searchDescription), "\"%s\": %d in the document (whole words, nothing to hold it against)", needle, (int)editorCount);
+		DemoSay(demo, "\"%s\": %d in the document (whole words, nothing to hold it against)", needle, (int)editorCount);
 		return;
 	}
 
 	int32_t baselineCount = CountMatchesInBuffer(demo->baselineData, demo->baselineLength, needle, matchCase);
 	bool documentIsUnchanged = !fuiEditorIsModified(&demo->editor);
 	if(!documentIsUnchanged) {
-		fplStringFormat(demo->searchDescription, fplArrayCount(demo->searchDescription), "\"%s\": %d in the document, %d in the file as it was read", needle, (int)editorCount, (int)baselineCount);
+		DemoSay(demo, "\"%s\": %d in the document, %d in the file as it was read", needle, (int)editorCount, (int)baselineCount);
 		return;
 	}
 	const char *verdict = (editorCount == baselineCount) ? "agrees with a flat walk over the file" : "DISAGREES with a flat walk over the file";
-	fplStringFormat(demo->searchDescription, fplArrayCount(demo->searchDescription), "\"%s\": %d, %s (%d)", needle, (int)editorCount, verdict, (int)baselineCount);
+	DemoSay(demo, "\"%s\": %d, %s (%d)", needle, (int)editorCount, verdict, (int)baselineCount);
 }
 
-static void DemoCopySelection(fuiContext *ui, EditorDemoState *demo) {
+//! Hands the selection to the clipboard hook, which is the same thing ctrl+c inside the editor does
+static bool DemoCopySelection(fuiContext *ui, EditorDemoState *demo) {
 	char *noBuffer = fpl_null;
 	const int32_t noCapacity = 0;
 	int32_t selectionLength = fuiEditorCopySelection(&demo->editor, noBuffer, noCapacity);
 	if(selectionLength <= 0) {
-		fplCopyString("Nothing selected", demo->copyDescription, fplArrayCount(demo->copyDescription));
-		return;
+		DemoSay(demo, "Nothing selected");
+		return(false);
 	}
 
 	int32_t bufferLength = selectionLength + 1;
 	char *copiedText = (char *)malloc((size_t)bufferLength);
 	if(copiedText == fpl_null) {
-		fplCopyString("Out of memory", demo->copyDescription, fplArrayCount(demo->copyDescription));
-		return;
+		DemoSay(demo, "Out of memory");
+		return(false);
 	}
 	(void)fuiEditorCopySelection(&demo->editor, copiedText, bufferLength);
-	(void)fuiSetClipboardTextLen(ui, copiedText, (size_t)selectionLength);
+	bool didSet = fuiSetClipboardTextLen(ui, copiedText, (size_t)selectionLength);
 	free(copiedText);
+	return(didSet);
 }
 
-/*
-	What there is to show at this iteration.
+//! The selection goes to the clipboard and out of the document, and stays in the document when the clipboard refused it
+static void DemoCutSelection(fuiContext *ui, EditorDemoState *demo) {
+	bool didCopy = DemoCopySelection(ui, demo);
+	if(!didCopy) {
+		return;
+	}
+	(void)fuiEditorDeleteSelection(&demo->editor);
+}
 
-	The editor is read only so far - it draws, it scrolls, the caret moves and the selection can be copied
-	out, and nothing types into it yet. So the panel is a toolbar over one fuiTextEditor: the toolbar is
-	there to prove that the configuration really is the whole of what a caller decides about an editor, and
-	the editor below it is there to be read through final_ui.h, which is the largest file to hand and the
-	one this add-on has to hold up against.
-*/
-static void BuildUserInterface(fuiContext *ui, EditorDemoState *demo) {
-	const float panelPadding = 16.0f;
-	const float rowHeight = 30.0f;
-	const float rowSpacing = 6.0f;
-	const float buttonWidth = 96.0f;
-	const float wideButtonWidth = 340.0f;
-	const float toggleWidth = 150.0f;
-	const int32_t bigJumpLines = 1000;
-	const int32_t smallestTabSize = 1;
-	const int32_t largestTabSize = 16;
-
-	const fuiDrawData *drawData = fuiGetDrawData(ui);
-	float windowWidth = (float)drawData->windowSize.x;
-	float windowHeight = (float)drawData->windowSize.y;
-	float panelWidth = windowWidth - panelPadding * 2.0f;
-	float panelHeight = windowHeight - panelPadding * 2.0f;
-
-	if(!fuiBeginPanel(ui, "Document", fuiDock_None, panelPadding, panelPadding, panelWidth, panelHeight)) {
+//! Writes the clipboard where the caret is, the same way ctrl+v inside the editor does
+static void DemoPasteFromClipboard(fuiContext *ui, EditorDemoState *demo) {
+	char *noBuffer = fpl_null;
+	const size_t noCapacity = 0;
+	size_t clipboardLength = fuiGetClipboardText(ui, noBuffer, noCapacity);
+	if(clipboardLength == 0) {
+		DemoSay(demo, "The clipboard holds no text");
 		return;
 	}
 
-	fuiRect sourceRow = fuiLayoutSlot(ui, rowHeight);
-	fuiLabel(ui, sourceRow, demo->sourceDescription);
+	// Everything inside the editor counts bytes in an int32_t.
+	const size_t largestPasteLength = (size_t)DEMO_MAX_FILE_BYTES;
+	if(clipboardLength > largestPasteLength) {
+		DemoSay(demo, "The clipboard holds more than %d bytes, too many to paste", (int)DEMO_MAX_FILE_BYTES);
+		return;
+	}
 
-	bool configurationChanged = false;
-	int32_t documentLineCount = fuiEditorGetLineCount(&demo->editor);
-	int32_t caretLine = fuiEditorGetCaretLine(&demo->editor);
-
-	// One row of buttons: which face the code is set in, and where in the document to look.
-	fuiRect navigationRow = fuiLayoutSlot(ui, rowHeight);
-	fuiBeginStackAt(ui, "navigation", fuiAxis_Horizontal, navigationRow, rowSpacing);
-	{
-		const char *activeMonoName = demo->monoFontNames[demo->activeMonoFace];
-		char faceButtonLabel[128];
-		fplStringFormat(faceButtonLabel, fplArrayCount(faceButtonLabel), "Monospace face: %s", activeMonoName);
-
-		fuiRect faceButtonRect = fuiLayoutSlot(ui, wideButtonWidth);
-		if(fuiButton(ui, faceButtonRect, faceButtonLabel)) {
-			int32_t nextFace = ((int32_t)demo->activeMonoFace + 1) % (int32_t)EditorDemoMonoFace_Count;
-			demo->activeMonoFace = (EditorDemoMonoFace)nextFace;
-		}
-
-		fuiRect topButtonRect = fuiLayoutSlot(ui, buttonWidth);
-		if(fuiButton(ui, topButtonRect, "Top")) {
-			const int32_t firstLine = 0;
-			fuiEditorSetCaretLine(&demo->editor, firstLine);
-			fuiEditorScrollToLine(&demo->editor, firstLine);
-		}
-
-		fuiRect backButtonRect = fuiLayoutSlot(ui, buttonWidth);
-		if(fuiButtonRepeat(ui, backButtonRect, "-1000")) {
-			int32_t wantedLine = caretLine - bigJumpLines;
-			fuiEditorSetCaretLine(&demo->editor, wantedLine);
-			fuiEditorScrollToLine(&demo->editor, wantedLine);
-		}
-
-		fuiRect forwardButtonRect = fuiLayoutSlot(ui, buttonWidth);
-		if(fuiButtonRepeat(ui, forwardButtonRect, "+1000")) {
-			int32_t wantedLine = caretLine + bigJumpLines;
-			fuiEditorSetCaretLine(&demo->editor, wantedLine);
-			fuiEditorScrollToLine(&demo->editor, wantedLine);
-		}
-
-		fuiRect bottomButtonRect = fuiLayoutSlot(ui, buttonWidth);
-		if(fuiButton(ui, bottomButtonRect, "Bottom")) {
-			int32_t lastLine = documentLineCount - 1;
-			fuiEditorSetCaretLine(&demo->editor, lastLine);
-			fuiEditorScrollToLine(&demo->editor, lastLine);
+	size_t bufferLength = clipboardLength + 1;
+	char *pastedText = (char *)malloc(bufferLength);
+	if(pastedText == fpl_null) {
+		DemoSay(demo, "Out of memory");
+		return;
+	}
+	size_t pastedLength = fuiGetClipboardText(ui, pastedText, bufferLength);
+	if(pastedLength > 0) {
+		bool didPaste = fuiEditorInsertAtCaret(&demo->editor, pastedText, (int32_t)pastedLength);
+		if(didPaste) {
+			DemoSay(demo, "Pasted %d bytes", (int)pastedLength);
+		} else {
+			DemoSay(demo, "The document took nothing, it is read only");
 		}
 	}
-	fuiEndStack(ui);
+	free(pastedText);
+}
 
-	// And one row of what the configuration can be asked for. Every one of these writes into the caller's
-	// own fuiEditorConfig and hands the whole struct back, which is the only way an editor is configured.
-	fuiRect toggleRow = fuiLayoutSlot(ui, rowHeight);
-	fuiBeginStackAt(ui, "toggles", fuiAxis_Horizontal, toggleRow, rowSpacing);
-	{
-		fuiRect lineNumbersRect = fuiLayoutSlot(ui, toggleWidth);
-		if(fuiCheckbox(ui, lineNumbersRect, "Line numbers", &demo->editorConfig.toggles.showLineNumbers)) {
-			configurationChanged = true;
-		}
+//! Puts the caret on a line and scrolls there, which is what every jump of the Test tab does
+static void DemoJumpToLine(EditorDemoState *demo, const int32_t wantedLine) {
+	fuiEditorSetCaretLine(&demo->editor, wantedLine);
+	fuiEditorScrollToLine(&demo->editor, wantedLine);
+	demo->wantsEditorFocus = true;
+}
 
-		fuiRect statusBarRect = fuiLayoutSlot(ui, toggleWidth);
-		if(fuiCheckbox(ui, statusBarRect, "Status bar", &demo->editorConfig.toggles.showStatusBar)) {
-			configurationChanged = true;
-		}
+// ----------------------------------------------------------------------------
+// > Ribbon
+// ----------------------------------------------------------------------------
 
-		fuiRect currentLineRect = fuiLayoutSlot(ui, toggleWidth);
-		if(fuiCheckbox(ui, currentLineRect, "Current line", &demo->editorConfig.toggles.highlightCurrentLine)) {
-			configurationChanged = true;
-		}
+// A tab control over a band of groups, each group DEMO_RIBBON_ROW_COUNT rows of controls sized to their labels, with a caption under it.
+// A button does something, a check box switches a setting, a combo box picks one of several. Tooltips spell the shortcut from the table.
 
-		fuiRect wordWrapRect = fuiLayoutSlot(ui, toggleWidth);
-		if(fuiCheckbox(ui, wordWrapRect, "Word wrap", &demo->editorConfig.toggles.wordWrap)) {
-			configurationChanged = true;
-		}
+//! Height of the strip the tab headers sit in, the gap above them included
+#define DEMO_RIBBON_TAB_HEIGHT 34.0f
 
-		int32_t shownTabSize = (demo->editorConfig.metrics.tabSize > 0) ? demo->editorConfig.metrics.tabSize : 4;
-		char tabButtonLabel[64];
-		fplStringFormat(tabButtonLabel, fplArrayCount(tabButtonLabel), "Tab width: %d", (int)shownTabSize);
+//! Gap above the tab headers
+#define DEMO_RIBBON_TAB_INSET_TOP 4.0f
 
-		fuiRect tabDownRect = fuiLayoutSlot(ui, buttonWidth);
-		if(fuiButtonRepeat(ui, tabDownRect, "Tab -")) {
-			int32_t wantedTabSize = shownTabSize - 1;
-			if(wantedTabSize >= smallestTabSize) {
-				demo->editorConfig.metrics.tabSize = wantedTabSize;
-				configurationChanged = true;
-			}
-		}
+//! Height of one row of controls in a group
+#define DEMO_RIBBON_ROW_HEIGHT 28.0f
 
-		fuiRect tabLabelRect = fuiLayoutSlot(ui, toggleWidth);
-		fuiLabel(ui, tabLabelRect, tabButtonLabel);
+//! How many rows of controls every group has
+#define DEMO_RIBBON_ROW_COUNT 2
 
-		fuiRect tabUpRect = fuiLayoutSlot(ui, buttonWidth);
-		if(fuiButtonRepeat(ui, tabUpRect, "Tab +")) {
-			int32_t wantedTabSize = shownTabSize + 1;
-			if(wantedTabSize <= largestTabSize) {
-				demo->editorConfig.metrics.tabSize = wantedTabSize;
-				configurationChanged = true;
-			}
+//! Gap between two rows, and between two controls of one row
+#define DEMO_RIBBON_ITEM_SPACING 6.0f
+
+//! Inset of the rows from the top and of the captions from the bottom of the band
+#define DEMO_RIBBON_BAND_PADDING_Y 6.0f
+
+//! Inset of a group's controls from the lines either side of it
+#define DEMO_RIBBON_GROUP_PADDING_X 10.0f
+
+//! Text height of a group's caption, relative to the theme's font height
+#define DEMO_RIBBON_CAPTION_SCALE 0.8f
+
+//! Inset of a button's label from its left and right edges
+#define DEMO_RIBBON_BUTTON_PADDING_X 12.0f
+
+//! Narrowest a button gets, so a short label still makes a button worth aiming at
+#define DEMO_RIBBON_MIN_BUTTON_WIDTH 64.0f
+
+//! Gap between a check box and its label, the one final_ui.h draws with
+#define DEMO_RIBBON_CHECKBOX_LABEL_GAP 6.0f
+
+//! Width of the number field the tab width is typed into, its step buttons included
+#define DEMO_RIBBON_NUMBER_FIELD_WIDTH 120.0f
+
+//! Asks DemoRibbonLabel for a label exactly as wide as its text
+#define DEMO_RIBBON_FIT_TO_TEXT 0.0f
+
+//! What one press of a step button of the tab width field is worth
+#define DEMO_TAB_WIDTH_STEP 1
+
+//! Thickness of the lines between the groups and under the band
+#define DEMO_RIBBON_LINE_THICKNESS 1.0f
+
+//! Inset of the editor from the ribbon, the status bar and the window edges
+#define DEMO_EDITOR_MARGIN 6.0f
+
+//! Room for one tooltip with its shortcut
+#define DEMO_TOOLTIP_CAPACITY 192
+
+typedef struct DemoRibbon {
+	//! The context the ribbon is built in
+	fuiContext *ui;
+	//! The band below the tab headers the groups fill from the left
+	fuiRect band;
+	//! Where the next group starts
+	float nextGroupX;
+	//! Left edge of the controls of the open group
+	float groupX;
+	//! Right-most edge a control of the open group reached
+	float groupRight;
+	//! Where the next control of the open row goes
+	float cursorX;
+	//! Which row of the open group controls go into
+	int32_t rowIndex;
+	//! What the open group is called
+	const char *caption;
+} DemoRibbon;
+
+static float DemoRibbonCaptionPixelHeight(fuiContext *ui) {
+	const fuiTheme *theme = fuiGetTheme(ui);
+	float result = theme->fontHeight * DEMO_RIBBON_CAPTION_SCALE;
+	return(result);
+}
+
+static float DemoRibbonBandHeight(fuiContext *ui) {
+	const float rowCount = (float)DEMO_RIBBON_ROW_COUNT;
+	float rowsHeight = rowCount * DEMO_RIBBON_ROW_HEIGHT + (rowCount - 1.0f) * DEMO_RIBBON_ITEM_SPACING;
+	float captionPixelHeight = DemoRibbonCaptionPixelHeight(ui);
+	float captionHeight = fuiGetLineHeight(ui, captionPixelHeight);
+	float result = DEMO_RIBBON_BAND_PADDING_Y + rowsHeight + DEMO_RIBBON_ITEM_SPACING + captionHeight + DEMO_RIBBON_BAND_PADDING_Y;
+	return(result);
+}
+
+static float DemoMeasureTextWidth(fuiContext *ui, const char *text, const float pixelHeight) {
+	size_t textLength = fplGetStringLength(text);
+	fuiVec2 textSize = fuiMeasureText(ui, text, textLength, pixelHeight);
+	return(textSize.x);
+}
+
+//! Writes what a tooltip says, with the shortcut behind it when there is one
+static const char *DemoWriteTooltip(char *buffer, const size_t bufferCapacity, const char *text, const fuiShortcut shortcut) {
+	char shortcutText[FUI_MAX_SHORTCUT_TEXT];
+	const char *shortcutName = fuiShortcutToText(shortcut, shortcutText, sizeof(shortcutText));
+	if(shortcutName[0] == '\0') {
+		fplCopyString(text, buffer, bufferCapacity);
+	} else {
+		fplStringFormat(buffer, bufferCapacity, "%s (%s)", text, shortcutName);
+	}
+	return(buffer);
+}
+
+static void DemoRibbonBegin(DemoRibbon *ribbon, fuiContext *ui, const fuiRect band) {
+	fplClearStruct(ribbon);
+	ribbon->ui = ui;
+	ribbon->band = band;
+	ribbon->nextGroupX = band.x;
+
+	const fuiTheme *theme = fuiGetTheme(ui);
+	fuiDrawRect(ui, band, theme->panelBackgroundColor);
+	float bottomY = band.y + band.h - DEMO_RIBBON_LINE_THICKNESS;
+	fuiVec2 lineStart = fuiV2(band.x, bottomY);
+	fuiVec2 lineEnd = fuiV2(band.x + band.w, bottomY);
+	fuiDrawLine(ui, lineStart, lineEnd, theme->panelBorderColor, DEMO_RIBBON_LINE_THICKNESS);
+}
+
+static void DemoRibbonBeginGroup(DemoRibbon *ribbon, const char *caption) {
+	ribbon->caption = caption;
+	ribbon->groupX = ribbon->nextGroupX + DEMO_RIBBON_GROUP_PADDING_X;
+	ribbon->groupRight = ribbon->groupX;
+	ribbon->cursorX = ribbon->groupX;
+	ribbon->rowIndex = 0;
+	fuiPushId(ribbon->ui, caption);
+}
+
+static void DemoRibbonNextRow(DemoRibbon *ribbon) {
+	if(ribbon->rowIndex < (DEMO_RIBBON_ROW_COUNT - 1)) {
+		ribbon->rowIndex += 1;
+	}
+	ribbon->cursorX = ribbon->groupX;
+}
+
+//! Hands out the next slot of the open row
+static fuiRect DemoRibbonSlot(DemoRibbon *ribbon, const float width) {
+	float rowStride = DEMO_RIBBON_ROW_HEIGHT + DEMO_RIBBON_ITEM_SPACING;
+	float rowY = ribbon->band.y + DEMO_RIBBON_BAND_PADDING_Y + (float)ribbon->rowIndex * rowStride;
+	fuiRect result = fuiRectMake(ribbon->cursorX, rowY, width, DEMO_RIBBON_ROW_HEIGHT);
+	ribbon->cursorX += width + DEMO_RIBBON_ITEM_SPACING;
+	float slotRight = result.x + result.w;
+	if(slotRight > ribbon->groupRight) {
+		ribbon->groupRight = slotRight;
+	}
+	return(result);
+}
+
+//! Writes the caption under the open group and the line on its right, now that its width is known
+static void DemoRibbonEndGroup(DemoRibbon *ribbon) {
+	fuiContext *ui = ribbon->ui;
+	const fuiTheme *theme = fuiGetTheme(ui);
+	float captionPixelHeight = DemoRibbonCaptionPixelHeight(ui);
+	float captionWidth = DemoMeasureTextWidth(ui, ribbon->caption, captionPixelHeight);
+	float captionHeight = fuiGetLineHeight(ui, captionPixelHeight);
+	float contentWidth = ribbon->groupRight - ribbon->groupX;
+	float groupWidth = (captionWidth > contentWidth) ? captionWidth : contentWidth;
+
+	float captionX = ribbon->groupX + (groupWidth - captionWidth) * 0.5f;
+	float captionY = ribbon->band.y + ribbon->band.h - DEMO_RIBBON_BAND_PADDING_Y - captionHeight;
+	fuiVec2 captionPosition = fuiV2(captionX, captionY);
+	fuiDrawText(ui, ribbon->caption, 0, captionPosition, captionPixelHeight, theme->textMutedColor);
+
+	float lineX = ribbon->groupX + groupWidth + DEMO_RIBBON_GROUP_PADDING_X;
+	float lineTop = ribbon->band.y + DEMO_RIBBON_BAND_PADDING_Y;
+	float lineBottom = ribbon->band.y + ribbon->band.h - DEMO_RIBBON_BAND_PADDING_Y;
+	fuiVec2 lineStart = fuiV2(lineX, lineTop);
+	fuiVec2 lineEnd = fuiV2(lineX, lineBottom);
+	fuiDrawLine(ui, lineStart, lineEnd, theme->panelBorderColor, DEMO_RIBBON_LINE_THICKNESS);
+
+	ribbon->nextGroupX = lineX;
+	fuiPopId(ui);
+}
+
+//! What is left of the band right of the groups built so far, for a group that fills it with text
+static float DemoRibbonRemainingWidth(const DemoRibbon *ribbon) {
+	float bandRight = ribbon->band.x + ribbon->band.w;
+	float result = bandRight - ribbon->nextGroupX - DEMO_RIBBON_GROUP_PADDING_X * 2.0f;
+	if(result < 0.0f) {
+		result = 0.0f;
+	}
+	return(result);
+}
+
+//! A button is as wide as its label plus padding, and never narrower than the smallest one
+static float DemoRibbonButtonWidth(DemoRibbon *ribbon, const char *label) {
+	const fuiTheme *theme = fuiGetTheme(ribbon->ui);
+	float labelWidth = DemoMeasureTextWidth(ribbon->ui, label, theme->fontHeight);
+	float result = labelWidth + DEMO_RIBBON_BUTTON_PADDING_X * 2.0f;
+	if(result < DEMO_RIBBON_MIN_BUTTON_WIDTH) {
+		result = DEMO_RIBBON_MIN_BUTTON_WIDTH;
+	}
+	return(result);
+}
+
+static bool DemoRibbonButton(DemoRibbon *ribbon, const char *label, const bool enabled, const char *tooltip) {
+	float buttonWidth = DemoRibbonButtonWidth(ribbon, label);
+	fuiRect buttonRect = DemoRibbonSlot(ribbon, buttonWidth);
+	bool result = fuiButtonEx(ribbon->ui, buttonRect, label, enabled);
+	fuiTooltip(ribbon->ui, buttonRect, tooltip);
+	return(result);
+}
+
+//! A button that repeats while it is held, for the jumps that are pressed over and over
+static bool DemoRibbonRepeatButton(DemoRibbon *ribbon, const char *label, const char *tooltip) {
+	float buttonWidth = DemoRibbonButtonWidth(ribbon, label);
+	fuiRect buttonRect = DemoRibbonSlot(ribbon, buttonWidth);
+	bool result = fuiButtonRepeat(ribbon->ui, buttonRect, label);
+	fuiTooltip(ribbon->ui, buttonRect, tooltip);
+	return(result);
+}
+
+static bool DemoRibbonCheckbox(DemoRibbon *ribbon, const char *label, bool *value, const char *tooltip) {
+	const fuiTheme *theme = fuiGetTheme(ribbon->ui);
+	float labelWidth = DemoMeasureTextWidth(ribbon->ui, label, theme->fontHeight);
+	float checkboxWidth = theme->widgetPaddingX + theme->fontHeight + DEMO_RIBBON_CHECKBOX_LABEL_GAP + labelWidth + theme->widgetPaddingX;
+	fuiRect checkboxRect = DemoRibbonSlot(ribbon, checkboxWidth);
+	bool result = fuiCheckbox(ribbon->ui, checkboxRect, label, value);
+	fuiTooltip(ribbon->ui, checkboxRect, tooltip);
+	return(result);
+}
+
+//! A combo box as wide as its longest entry plus the arrow
+static bool DemoRibbonCombo(DemoRibbon *ribbon, const char *id, const char *const *items, const int32_t itemCount, int32_t *selectedIndex, const char *tooltip) {
+	const fuiTheme *theme = fuiGetTheme(ribbon->ui);
+	float widestItemWidth = 0.0f;
+	for(int32_t itemIndex = 0; itemIndex < itemCount; ++itemIndex) {
+		float itemWidth = DemoMeasureTextWidth(ribbon->ui, items[itemIndex], theme->fontHeight);
+		if(itemWidth > widestItemWidth) {
+			widestItemWidth = itemWidth;
 		}
 	}
-	fuiEndStack(ui);
+	float arrowWidth = theme->fontHeight + theme->widgetPaddingX;
+	float comboWidth = theme->widgetPaddingX * 2.0f + widestItemWidth + arrowWidth;
+	fuiRect comboRect = DemoRibbonSlot(ribbon, comboWidth);
+	bool result = fuiComboBox(ribbon->ui, comboRect, id, items, itemCount, selectedIndex);
+	fuiTooltip(ribbon->ui, comboRect, tooltip);
+	return(result);
+}
 
-	fuiRect selectionRow = fuiLayoutSlot(ui, rowHeight);
-	fuiBeginStackAt(ui, "selection", fuiAxis_Horizontal, selectionRow, rowSpacing);
-	{
-		fuiRect interactiveRect = fuiLayoutSlot(ui, toggleWidth);
-		if(fuiCheckbox(ui, interactiveRect, "Interactive", &demo->editorConfig.toggles.isInteractive)) {
-			configurationChanged = true;
-		}
-
-		fuiRect selectAllRect = fuiLayoutSlot(ui, buttonWidth + buttonWidth / 2.0f);
-		if(fuiButton(ui, selectAllRect, "Select all")) {
-			fuiEditorSelectAll(&demo->editor);
-		}
-
-		fuiRect copyRect = fuiLayoutSlot(ui, buttonWidth);
-		if(fuiButton(ui, copyRect, "Copy")) {
-			DemoCopySelection(ui, demo);
-		}
-
-		fuiRect noteRect = fuiLayoutRemaining(ui);
-		fuiLabel(ui, noteRect, demo->copyDescription);
+//! A label as wide as its text, or as wide as asked for when width is above zero
+static void DemoRibbonLabel(DemoRibbon *ribbon, const char *text, const float width) {
+	const fuiTheme *theme = fuiGetTheme(ribbon->ui);
+	float labelWidth = width;
+	if(labelWidth <= DEMO_RIBBON_FIT_TO_TEXT) {
+		float textWidth = DemoMeasureTextWidth(ribbon->ui, text, theme->fontHeight);
+		labelWidth = textWidth + theme->widgetPaddingX * 2.0f;
 	}
-	fuiEndStack(ui);
+	fuiRect labelRect = DemoRibbonSlot(ribbon, labelWidth);
+	fuiLabel(ribbon->ui, labelRect, text);
+}
 
-	// What this iteration added: the document can be written to now. Read only is a CONFIGURATION toggle
-	// like every other one here, and it is the one gate every writing branch in the editor goes through.
-	fuiRect editingRow = fuiLayoutSlot(ui, rowHeight);
-	fuiBeginStackAt(ui, "editing", fuiAxis_Horizontal, editingRow, rowSpacing);
+// ----------------------------------------------------------------------------
+// > Ribbon tabs
+// ----------------------------------------------------------------------------
+
+static void BuildEditTab(DemoRibbon *ribbon, EditorDemoState *demo) {
+	fuiContext *ui = ribbon->ui;
+	fuiEditor *editor = &demo->editor;
+	const fuiEditorShortcuts *shortcuts = &demo->editorConfig.shortcuts;
+	char tooltip[DEMO_TOOLTIP_CAPACITY];
+	bool isWritable = !demo->editorConfig.toggles.isReadOnly;
+	bool hasSelection = fuiEditorHasSelection(editor);
+
+	DemoRibbonBeginGroup(ribbon, "History");
 	{
-		fuiRect readOnlyRect = fuiLayoutSlot(ui, toggleWidth);
-		if(fuiCheckbox(ui, readOnlyRect, "Read only", &demo->editorConfig.toggles.isReadOnly)) {
-			configurationChanged = true;
+		bool canUndo = fuiEditorCanUndo(editor);
+		DemoWriteTooltip(tooltip, sizeof(tooltip), "Take the last change back", shortcuts->undo);
+		if(DemoRibbonButton(ribbon, "Undo", canUndo, tooltip)) {
+			(void)fuiEditorUndo(editor);
+			demo->wantsEditorFocus = true;
 		}
 
-		fuiRect saveRect = fuiLayoutSlot(ui, wideButtonWidth / 2.0f);
-		if(fuiButton(ui, saveRect, "Save & verify")) {
-			DemoSaveAndVerify(demo);
+		bool canRedo = fuiEditorCanRedo(editor);
+		DemoWriteTooltip(tooltip, sizeof(tooltip), "Bring the change back that was taken back", shortcuts->redo);
+		if(DemoRibbonButton(ribbon, "Redo", canRedo, tooltip)) {
+			(void)fuiEditorRedo(editor);
+			demo->wantsEditorFocus = true;
 		}
 
-		fuiRect saveNoteRect = fuiLayoutRemaining(ui);
-		fuiLabel(ui, saveNoteRect, demo->saveDescription);
-	}
-	fuiEndStack(ui);
-
-	// What THIS iteration added: the document is utf-8 whatever is picked here, and these three say only
-	// what SAVING writes - which is why none of them touches the text on screen.
-	fuiRect encodingRow = fuiLayoutSlot(ui, rowHeight);
-	fuiBeginStackAt(ui, "encoding", fuiAxis_Horizontal, encodingRow, rowSpacing);
-	{
-		fuiEditorEncoding activeEncoding = DemoGetEncoding(demo->activeEncodingIndex);
-		char encodingButtonLabel[128];
-		fplStringFormat(encodingButtonLabel, fplArrayCount(encodingButtonLabel), "Save as: %s", activeEncoding.name);
-
-		fuiRect encodingRect = fuiLayoutSlot(ui, wideButtonWidth / 1.5f);
-		if(fuiButton(ui, encodingRect, encodingButtonLabel)) {
-			demo->activeEncodingIndex = (demo->activeEncodingIndex + 1) % DEMO_ENCODING_COUNT;
-			fuiEditorEncoding pickedEncoding = DemoGetEncoding(demo->activeEncodingIndex);
-			fuiEditorSetEncoding(&demo->editor, &pickedEncoding);
-		}
-
-		fuiEditorEol activeEol = DemoEolChoices[demo->activeEolIndex];
-		const char *activeEolName = fuiEditorEolGetName(activeEol);
-		char eolButtonLabel[128];
-		fplStringFormat(eolButtonLabel, fplArrayCount(eolButtonLabel), "Line endings: %s", activeEolName);
-
-		fuiRect eolRect = fuiLayoutSlot(ui, wideButtonWidth / 1.5f);
-		if(fuiButton(ui, eolRect, eolButtonLabel)) {
-			int32_t choiceCount = (int32_t)fplArrayCount(DemoEolChoices);
-			demo->activeEolIndex = (demo->activeEolIndex + 1) % choiceCount;
-			fuiEditorSetEol(&demo->editor, DemoEolChoices[demo->activeEolIndex]);
-		}
-
-		fuiRect markRect = fuiLayoutSlot(ui, toggleWidth + rowSpacing);
-		if(fuiCheckbox(ui, markRect, "Byte order mark", &demo->wantsByteOrderMark)) {
-			fuiEditorSetByteOrderMark(&demo->editor, demo->wantsByteOrderMark);
-		}
-
-		fuiRect encodingNoteRect = fuiLayoutRemaining(ui);
-		fuiLabel(ui, encodingNoteRect, "The document stays utf-8 - only what is written out changes");
-	}
-	fuiEndStack(ui);
-
-	// What THIS iteration added: a way back out of everything the row above can do.
-	fuiRect historyRow = fuiLayoutSlot(ui, rowHeight);
-	fuiBeginStackAt(ui, "history", fuiAxis_Horizontal, historyRow, rowSpacing);
-	{
-		fuiRect undoRect = fuiLayoutSlot(ui, buttonWidth);
-		bool canUndo = fuiEditorCanUndo(&demo->editor);
-		if(fuiButtonEx(ui, undoRect, "Undo", canUndo)) {
-			(void)fuiEditorUndo(&demo->editor);
-		}
-
-		fuiRect redoRect = fuiLayoutSlot(ui, buttonWidth);
-		bool canRedo = fuiEditorCanRedo(&demo->editor);
-		if(fuiButtonEx(ui, redoRect, "Redo", canRedo)) {
-			(void)fuiEditorRedo(&demo->editor);
-		}
-
-		fuiRect stepsRect = fuiLayoutSlot(ui, toggleWidth + toggleWidth / 2.0f);
+		DemoRibbonNextRow(ribbon);
+		int32_t undoStepCount = fuiEditorGetUndoStepCount(editor);
+		int32_t redoStepCount = fuiEditorGetRedoStepCount(editor);
 		char stepsText[96];
-		int32_t undoStepCount = fuiEditorGetUndoStepCount(&demo->editor);
-		int32_t redoStepCount = fuiEditorGetRedoStepCount(&demo->editor);
 		fplStringFormat(stepsText, fplArrayCount(stepsText), "%d back, %d forward", (int)undoStepCount, (int)redoStepCount);
-		fuiLabel(ui, stepsRect, stepsText);
+		DemoRibbonLabel(ribbon, stepsText, DEMO_RIBBON_FIT_TO_TEXT);
+	}
+	DemoRibbonEndGroup(ribbon);
 
-		fuiRect autoIndentRect = fuiLayoutSlot(ui, toggleWidth);
-		if(fuiCheckbox(ui, autoIndentRect, "Auto indent", &demo->editorConfig.toggles.autoIndent)) {
-			configurationChanged = true;
+	DemoRibbonBeginGroup(ribbon, "Clipboard");
+	{
+		bool canCut = hasSelection && isWritable;
+		DemoWriteTooltip(tooltip, sizeof(tooltip), "Move the selection to the clipboard", shortcuts->cut);
+		if(DemoRibbonButton(ribbon, "Cut", canCut, tooltip)) {
+			DemoCutSelection(ui, demo);
+			demo->wantsEditorFocus = true;
 		}
 
-		fuiRect spacesRect = fuiLayoutSlot(ui, toggleWidth + toggleWidth / 4.0f);
-		if(fuiCheckbox(ui, spacesRect, "Indent with blanks", &demo->editorConfig.toggles.usesSpacesForIndent)) {
-			configurationChanged = true;
+		const fuiShortcut copyShortcut = { fuiKey_C, (uint32_t)fuiModifier_Control };
+		DemoWriteTooltip(tooltip, sizeof(tooltip), "Copy the selection to the clipboard", copyShortcut);
+		if(DemoRibbonButton(ribbon, "Copy", hasSelection, tooltip)) {
+			(void)DemoCopySelection(ui, demo);
+			demo->wantsEditorFocus = true;
 		}
 
-		fuiRect duplicateRect = fuiLayoutRemaining(ui);
-		if(fuiButton(ui, duplicateRect, "Duplicate the caret's line")) {
-			(void)fuiEditorDuplicate(&demo->editor);
+		const fuiShortcut pasteShortcut = { fuiKey_V, (uint32_t)fuiModifier_Control };
+		DemoWriteTooltip(tooltip, sizeof(tooltip), "Write the clipboard where the caret is", pasteShortcut);
+		if(DemoRibbonButton(ribbon, "Paste", isWritable, tooltip)) {
+			DemoPasteFromClipboard(ui, demo);
+			demo->wantsEditorFocus = true;
+		}
+
+		DemoRibbonNextRow(ribbon);
+		DemoWriteTooltip(tooltip, sizeof(tooltip), "Select the whole document", shortcuts->selectAll);
+		if(DemoRibbonButton(ribbon, "Select all", true, tooltip)) {
+			fuiEditorSelectAll(editor);
+			demo->wantsEditorFocus = true;
 		}
 	}
-	fuiEndStack(ui);
+	DemoRibbonEndGroup(ribbon);
 
-	fuiRect changeRow = fuiLayoutSlot(ui, rowHeight);
-	fuiLabel(ui, changeRow, demo->editDescription);
-
-	// What THIS iteration added. The bar itself lives INSIDE the editor and is opened with a key; these are
-	// the same three calls that key makes, so that the buttons and the shortcuts cannot drift apart.
-	fuiRect searchRow = fuiLayoutSlot(ui, rowHeight);
-	fuiBeginStackAt(ui, "search", fuiAxis_Horizontal, searchRow, rowSpacing);
+	DemoRibbonBeginGroup(ribbon, "Lines");
 	{
-		fuiRect findRect = fuiLayoutSlot(ui, buttonWidth);
-		if(fuiButton(ui, findRect, "Find")) {
+		DemoWriteTooltip(tooltip, sizeof(tooltip), "Duplicate the selection, or the caret's line", shortcuts->duplicate);
+		if(DemoRibbonButton(ribbon, "Duplicate", isWritable, tooltip)) {
+			(void)fuiEditorDuplicate(editor);
+			demo->wantsEditorFocus = true;
+		}
+
+		DemoWriteTooltip(tooltip, sizeof(tooltip), "Delete the caret's line", shortcuts->deleteLine);
+		if(DemoRibbonButton(ribbon, "Delete", isWritable, tooltip)) {
+			int32_t caretLine = fuiEditorGetCaretLine(editor);
+			(void)fuiEditorDeleteLine(editor, caretLine);
+			demo->wantsEditorFocus = true;
+		}
+
+		DemoRibbonNextRow(ribbon);
+		DemoWriteTooltip(tooltip, sizeof(tooltip), "Move the selected lines up", shortcuts->moveLinesUp);
+		if(DemoRibbonButton(ribbon, "Move up", isWritable, tooltip)) {
+			(void)fuiEditorMoveLinesUp(editor);
+			demo->wantsEditorFocus = true;
+		}
+
+		DemoWriteTooltip(tooltip, sizeof(tooltip), "Move the selected lines down", shortcuts->moveLinesDown);
+		if(DemoRibbonButton(ribbon, "Move down", isWritable, tooltip)) {
+			(void)fuiEditorMoveLinesDown(editor);
+			demo->wantsEditorFocus = true;
+		}
+	}
+	DemoRibbonEndGroup(ribbon);
+
+	DemoRibbonBeginGroup(ribbon, "Indent");
+	{
+		DemoWriteTooltip(tooltip, sizeof(tooltip), "Indent the selected lines", shortcuts->indent);
+		if(DemoRibbonButton(ribbon, "Indent", isWritable, tooltip)) {
+			(void)fuiEditorIndentSelection(editor);
+			demo->wantsEditorFocus = true;
+		}
+
+		DemoRibbonNextRow(ribbon);
+		DemoWriteTooltip(tooltip, sizeof(tooltip), "Unindent the selected lines", shortcuts->unindent);
+		if(DemoRibbonButton(ribbon, "Unindent", isWritable, tooltip)) {
+			(void)fuiEditorUnindentSelection(editor);
+			demo->wantsEditorFocus = true;
+		}
+	}
+	DemoRibbonEndGroup(ribbon);
+
+	// The bar itself lives INSIDE the editor and is opened with a key; these make the same calls that key
+	// makes, so the buttons and the shortcuts cannot drift apart. The bar takes the keyboard itself.
+	DemoRibbonBeginGroup(ribbon, "Search");
+	{
+		bool canFind = demo->editorConfig.toggles.canFind;
+		bool canReplace = canFind && demo->editorConfig.toggles.canReplace && isWritable;
+		bool canGoToLine = demo->editorConfig.toggles.canGoToLine;
+
+		DemoWriteTooltip(tooltip, sizeof(tooltip), "Open the find bar", shortcuts->find);
+		if(DemoRibbonButton(ribbon, "Find", canFind, tooltip)) {
 			const bool withoutTheReplaceRow = false;
-			fuiEditorOpenFind(&demo->editor, withoutTheReplaceRow);
+			fuiEditorOpenFind(editor, withoutTheReplaceRow);
 		}
 
-		fuiRect replaceRect = fuiLayoutSlot(ui, buttonWidth);
-		if(fuiButton(ui, replaceRect, "Replace")) {
+		DemoWriteTooltip(tooltip, sizeof(tooltip), "Open the find bar with its replace row", shortcuts->replace);
+		if(DemoRibbonButton(ribbon, "Replace", canReplace, tooltip)) {
 			const bool withTheReplaceRow = true;
-			fuiEditorOpenFind(&demo->editor, withTheReplaceRow);
+			fuiEditorOpenFind(editor, withTheReplaceRow);
 		}
 
-		fuiRect goToLineRect = fuiLayoutSlot(ui, buttonWidth + buttonWidth / 4.0f);
-		if(fuiButton(ui, goToLineRect, "Go to line")) {
-			fuiEditorOpenGoToLine(&demo->editor);
+		DemoRibbonNextRow(ribbon);
+		DemoWriteTooltip(tooltip, sizeof(tooltip), "Jump to the next match", shortcuts->findNext);
+		if(DemoRibbonButton(ribbon, "Find next", canFind, tooltip)) {
+			(void)fuiEditorFindNext(editor);
+			demo->wantsEditorFocus = true;
 		}
 
-		fuiRect countRect = fuiLayoutSlot(ui, wideButtonWidth / 2.0f);
-		if(fuiButton(ui, countRect, "Count against the file")) {
-			DemoCountAgainstTheBaseline(demo);
-		}
-
-		/*
-			The three switches in front of the bar, which is what a host that is not a text editor needs.
-
-			Turn "Allow replace" off and ctrl+h stops answering and the second row of the bar stops being
-			drawn - a read-only diff dialog wants a way to search what it is showing and no way to change
-			it. "Read only" alone does the same to the row, which is why the two are next to each other.
-		*/
-		fuiRect allowFindRect = fuiLayoutSlot(ui, toggleWidth);
-		if(fuiCheckbox(ui, allowFindRect, "Allow find", &demo->editorConfig.toggles.canFind)) {
-			configurationChanged = true;
-		}
-
-		fuiRect allowReplaceRect = fuiLayoutSlot(ui, toggleWidth);
-		if(fuiCheckbox(ui, allowReplaceRect, "Allow replace", &demo->editorConfig.toggles.canReplace)) {
-			configurationChanged = true;
-		}
-
-		fuiRect allowGoToLineRect = fuiLayoutSlot(ui, toggleWidth);
-		if(fuiCheckbox(ui, allowGoToLineRect, "Allow go to line", &demo->editorConfig.toggles.canGoToLine)) {
-			configurationChanged = true;
+		DemoWriteTooltip(tooltip, sizeof(tooltip), "Open the go to line bar", shortcuts->goToLine);
+		if(DemoRibbonButton(ribbon, "Go to line", canGoToLine, tooltip)) {
+			fuiEditorOpenGoToLine(editor);
 		}
 	}
-	fuiEndStack(ui);
+	DemoRibbonEndGroup(ribbon);
+}
 
-	fuiRect searchNoteRow = fuiLayoutSlot(ui, rowHeight);
-	fuiLabel(ui, searchNoteRow, demo->searchDescription);
+static void BuildViewTab(DemoRibbon *ribbon, EditorDemoState *demo) {
+	fuiEditorToggles *toggles = &demo->editorConfig.toggles;
 
-	fuiRect colouringRow = fuiLayoutSlot(ui, rowHeight);
-	fuiBeginStackAt(ui, "colouring", fuiAxis_Horizontal, colouringRow, rowSpacing);
+	DemoRibbonBeginGroup(ribbon, "Show");
 	{
-		fuiRect lexerRect = fuiLayoutSlot(ui, toggleWidth);
-		if(fuiCheckbox(ui, lexerRect, "C lexer", &demo->useLexer)) {
+		if(DemoRibbonCheckbox(ribbon, "Line numbers", &toggles->showLineNumbers, "The gutter with the line numbers")) {
+			demo->configurationChanged = true;
+		}
+		if(DemoRibbonCheckbox(ribbon, "Status bar", &toggles->showStatusBar, "The editor's own status line along its bottom")) {
+			demo->configurationChanged = true;
+		}
+		DemoRibbonNextRow(ribbon);
+		if(DemoRibbonCheckbox(ribbon, "Current line", &toggles->highlightCurrentLine, "Wash the line the caret is on")) {
+			demo->configurationChanged = true;
+		}
+	}
+	DemoRibbonEndGroup(ribbon);
+
+	DemoRibbonBeginGroup(ribbon, "Marks");
+	{
+		if(DemoRibbonCheckbox(ribbon, "Whitespace", &toggles->showWhitespace, "A dot in every blank and an arrow across every tab")) {
+			demo->configurationChanged = true;
+		}
+		DemoRibbonNextRow(ribbon);
+		if(DemoRibbonCheckbox(ribbon, "Line endings", &toggles->showLineEndings, "CR, LF or CRLF at the end of every line")) {
+			demo->configurationChanged = true;
+		}
+	}
+	DemoRibbonEndGroup(ribbon);
+
+	DemoRibbonBeginGroup(ribbon, "Layout");
+	{
+		if(DemoRibbonCheckbox(ribbon, "Word wrap", &toggles->wordWrap, "Break a line that does not fit at the edge of the view")) {
+			demo->configurationChanged = true;
+		}
+	}
+	DemoRibbonEndGroup(ribbon);
+
+	// final_ui.h holds ONE font per context, so the editor swaps its face in for the length of its own build.
+	DemoRibbonBeginGroup(ribbon, "Font");
+	{
+		(void)DemoRibbonCombo(ribbon, "Face", demo->monoFontNames, EditorDemoMonoFace_Count, &demo->activeMonoFace, "The monospace face the document is set in");
+	}
+	DemoRibbonEndGroup(ribbon);
+
+	DemoRibbonBeginGroup(ribbon, "Colouring");
+	{
+		if(DemoRibbonCheckbox(ribbon, "C lexer", &demo->useLexer, "Colour the document as C")) {
 			DemoApplyLexer(demo);
 		}
+	}
+	DemoRibbonEndGroup(ribbon);
+}
 
-		fuiRect whitespaceRect = fuiLayoutSlot(ui, toggleWidth);
-		if(fuiCheckbox(ui, whitespaceRect, "Whitespace", &demo->editorConfig.toggles.showWhitespace)) {
-			configurationChanged = true;
+static void BuildOptionsTab(DemoRibbon *ribbon, EditorDemoState *demo) {
+	fuiEditorToggles *toggles = &demo->editorConfig.toggles;
+	const fuiEditorShortcuts *shortcuts = &demo->editorConfig.shortcuts;
+	char tooltip[DEMO_TOOLTIP_CAPACITY];
+
+	// Read only is a CONFIGURATION toggle like every other one here, and it is the one gate every writing
+	// branch in the editor goes through.
+	DemoRibbonBeginGroup(ribbon, "Mode");
+	{
+		if(DemoRibbonCheckbox(ribbon, "Read only", &toggles->isReadOnly, "Refuse every change a user could make")) {
+			demo->configurationChanged = true;
 		}
-
-		fuiRect endingsRect = fuiLayoutSlot(ui, toggleWidth);
-		if(fuiCheckbox(ui, endingsRect, "Line endings", &demo->editorConfig.toggles.showLineEndings)) {
-			configurationChanged = true;
+		if(DemoRibbonCheckbox(ribbon, "Interactive", &toggles->isInteractive, "Let the keyboard and the mouse move the caret")) {
+			demo->configurationChanged = true;
 		}
-
-		fuiRect changedRect = fuiLayoutSlot(ui, toggleWidth + toggleWidth / 4.0f);
-		(void)fuiCheckbox(ui, changedRect, "Changed lines", &demo->showChangedLines);
-
-		fuiRect editRect = fuiLayoutSlot(ui, wideButtonWidth / 2.0f);
-		if(fuiButton(ui, editRect, "Change line 3")) {
-			DemoChangeAnEarlyLine(demo);
+		DemoRibbonNextRow(ribbon);
+		bool isOverwriting = fuiEditorIsOverwriting(&demo->editor);
+		DemoWriteTooltip(tooltip, sizeof(tooltip), "Type over what is there rather than in front of it", shortcuts->toggleOverwrite);
+		if(DemoRibbonCheckbox(ribbon, "Overwrite", &isOverwriting, tooltip)) {
+			fuiEditorSetOverwriting(&demo->editor, isOverwriting);
+			demo->wantsEditorFocus = true;
 		}
+	}
+	DemoRibbonEndGroup(ribbon);
 
-		fuiRect countRect = fuiLayoutRemaining(ui);
+	DemoRibbonBeginGroup(ribbon, "Indent");
+	{
+		if(DemoRibbonCheckbox(ribbon, "Auto indent", &toggles->autoIndent, "Give a new line the blanks of the line it was split off")) {
+			demo->configurationChanged = true;
+		}
+		if(DemoRibbonCheckbox(ribbon, "Indent with blanks", &toggles->usesSpacesForIndent, "Make an indent out of blanks rather than one tab")) {
+			demo->configurationChanged = true;
+		}
+		DemoRibbonNextRow(ribbon);
+		DemoRibbonLabel(ribbon, "Tab width", DEMO_RIBBON_FIT_TO_TEXT);
+		fuiRect tabWidthRect = DemoRibbonSlot(ribbon, DEMO_RIBBON_NUMBER_FIELD_WIDTH);
+		if(fuiInputInt(ribbon->ui, tabWidthRect, "Tab width", &demo->editorConfig.metrics.tabSize, DEMO_SMALLEST_TAB_SIZE, DEMO_LARGEST_TAB_SIZE, DEMO_TAB_WIDTH_STEP)) {
+			demo->configurationChanged = true;
+		}
+	}
+	DemoRibbonEndGroup(ribbon);
+
+	// Switching these off is what a host that is not a text editor needs: a read-only diff dialog wants a
+	// way to search what it is showing and no way to change it. Read only alone hides the replace row too.
+	DemoRibbonBeginGroup(ribbon, "Find bar");
+	{
+		if(DemoRibbonCheckbox(ribbon, "Allow find", &toggles->canFind, "Let the find bar be opened at all")) {
+			demo->configurationChanged = true;
+		}
+		if(DemoRibbonCheckbox(ribbon, "Allow replace", &toggles->canReplace, "Show the replace row of the find bar")) {
+			demo->configurationChanged = true;
+		}
+		DemoRibbonNextRow(ribbon);
+		if(DemoRibbonCheckbox(ribbon, "Allow go to line", &toggles->canGoToLine, "Let the go to line bar be opened")) {
+			demo->configurationChanged = true;
+		}
+	}
+	DemoRibbonEndGroup(ribbon);
+}
+
+static void BuildDocumentTab(DemoRibbon *ribbon, EditorDemoState *demo) {
+	// The document is utf-8 whatever is picked here, and these say only what SAVING writes - which is why
+	// none of them touches the text on screen.
+	DemoRibbonBeginGroup(ribbon, "Encoding");
+	{
+		if(DemoRibbonCombo(ribbon, "Encoding", demo->encodingNames, DEMO_ENCODING_COUNT, &demo->activeEncodingIndex, "What saving writes - the document itself stays utf-8")) {
+			fuiEditorEncoding pickedEncoding = DemoGetEncoding(demo->activeEncodingIndex);
+			fuiEditorSetEncoding(&demo->editor, &pickedEncoding);
+			DemoSay(demo, "Saving writes %s now", pickedEncoding.name);
+		}
+		DemoRibbonNextRow(ribbon);
+		if(DemoRibbonCheckbox(ribbon, "Byte order mark", &demo->wantsByteOrderMark, "Write a byte order mark in front, where the encoding has one")) {
+			fuiEditorSetByteOrderMark(&demo->editor, demo->wantsByteOrderMark);
+		}
+	}
+	DemoRibbonEndGroup(ribbon);
+
+	DemoRibbonBeginGroup(ribbon, "Line endings");
+	{
+		if(DemoRibbonCombo(ribbon, "Line endings", demo->eolNames, DEMO_EOL_COUNT, &demo->activeEolIndex, "How saving spells the end of a line - Mixed writes them as they stand")) {
+			fuiEditorEol pickedEol = DemoEolChoices[demo->activeEolIndex];
+			fuiEditorSetEol(&demo->editor, pickedEol);
+			DemoSay(demo, "Saving writes %s endings now", demo->eolNames[demo->activeEolIndex]);
+		}
+	}
+	DemoRibbonEndGroup(ribbon);
+
+	DemoRibbonBeginGroup(ribbon, "Statistics");
+	{
+		int32_t lineCount = fuiEditorGetLineCount(&demo->editor);
+		int32_t byteCount = fuiEditorGetTextLength(&demo->editor);
+		char countText[96];
+		fplStringFormat(countText, fplArrayCount(countText), "%d lines, %d bytes", (int)lineCount, (int)byteCount);
+		DemoRibbonLabel(ribbon, countText, DEMO_RIBBON_FIT_TO_TEXT);
+		DemoRibbonNextRow(ribbon);
+		bool isModified = fuiEditorIsModified(&demo->editor);
+		const char *modifiedText = isModified ? "Modified since it was loaded" : "Unchanged since it was loaded";
+		DemoRibbonLabel(ribbon, modifiedText, DEMO_RIBBON_FIT_TO_TEXT);
+	}
+	DemoRibbonEndGroup(ribbon);
+}
+
+static void BuildTestTab(DemoRibbon *ribbon, EditorDemoState *demo) {
+	DemoRibbonBeginGroup(ribbon, "Round trip");
+	{
+		if(DemoRibbonButton(ribbon, "Save & verify", true, "Write " DEMO_SAVE_FILE_PATH ", read it back and load it into a second editor")) {
+			DemoSaveAndVerify(demo);
+		}
+		DemoRibbonNextRow(ribbon);
+		if(DemoRibbonButton(ribbon, "Count matches", true, "Count the find bar's text in the editor and in a flat walk over the file")) {
+			DemoCountAgainstTheBaseline(demo);
+		}
+	}
+	DemoRibbonEndGroup(ribbon);
+
+	DemoRibbonBeginGroup(ribbon, "Changed lines");
+	{
+		(void)DemoRibbonCheckbox(ribbon, "Mark them", &demo->showChangedLines, "Mark every line that differs from the file as it was read");
 		char changedText[96];
 		fplStringFormat(changedText, fplArrayCount(changedText), "%d changed", (int)demo->changedLineCount);
-		fuiLabel(ui, countRect, changedText);
+		DemoRibbonLabel(ribbon, changedText, DEMO_RIBBON_FIT_TO_TEXT);
+		DemoRibbonNextRow(ribbon);
+		if(DemoRibbonButton(ribbon, "Change line 3", true, "Change a line near the top, which the incremental colouring has to cope with")) {
+			DemoChangeAnEarlyLine(demo);
+		}
 	}
-	fuiEndStack(ui);
+	DemoRibbonEndGroup(ribbon);
 
-	if(configurationChanged) {
+	DemoRibbonBeginGroup(ribbon, "Navigate");
+	{
+		int32_t documentLineCount = fuiEditorGetLineCount(&demo->editor);
+		int32_t caretLine = fuiEditorGetCaretLine(&demo->editor);
+		if(DemoRibbonButton(ribbon, "Top", true, "Put the caret on the first line")) {
+			const int32_t firstLine = 0;
+			DemoJumpToLine(demo, firstLine);
+		}
+		if(DemoRibbonButton(ribbon, "Bottom", true, "Put the caret on the last line")) {
+			int32_t lastLine = documentLineCount - 1;
+			DemoJumpToLine(demo, lastLine);
+		}
+		DemoRibbonNextRow(ribbon);
+		if(DemoRibbonRepeatButton(ribbon, "-1000", "Jump a thousand lines up, repeats while held")) {
+			int32_t wantedLine = caretLine - DEMO_BIG_JUMP_LINES;
+			DemoJumpToLine(demo, wantedLine);
+		}
+		if(DemoRibbonRepeatButton(ribbon, "+1000", "Jump a thousand lines down, repeats while held")) {
+			int32_t wantedLine = caretLine + DEMO_BIG_JUMP_LINES;
+			DemoJumpToLine(demo, wantedLine);
+		}
+	}
+	DemoRibbonEndGroup(ribbon);
+
+	// Everything that changes the document arrives in onChange: a key, a paste, the middle mouse button and
+	// the ribbon's own fuiEditorInsert alike.
+	DemoRibbonBeginGroup(ribbon, "Last change (onChange)");
+	{
+		float remainingWidth = DemoRibbonRemainingWidth(ribbon);
+		DemoRibbonLabel(ribbon, demo->editDescription, remainingWidth);
+	}
+	DemoRibbonEndGroup(ribbon);
+}
+
+// ----------------------------------------------------------------------------
+// > Interface
+// ----------------------------------------------------------------------------
+
+//! Room the status bar keeps between the message and the document on its right
+#define DEMO_STATUS_GAP 32.0f
+
+static void BuildStatusBar(fuiContext *ui, EditorDemoState *demo, const fuiRect statusRect) {
+	bool isModified = fuiEditorIsModified(&demo->editor);
+	const char *modifiedMark = isModified ? " (modified)" : "";
+	char documentText[320];
+	fplStringFormat(documentText, fplArrayCount(documentText), "%s%s", demo->documentName, modifiedMark);
+
+	// The bar does not keep its two ends apart, so the message is shortened to what the document leaves.
+	const fuiTheme *theme = fuiGetTheme(ui);
+	float documentWidth = DemoMeasureTextWidth(ui, documentText, theme->fontHeight);
+	float messageWidth = statusRect.w - documentWidth - DEMO_STATUS_GAP;
+	char messageText[fplArrayCount(demo->statusMessage)];
+	const size_t measureToTheEnd = 0;
+	(void)fuiTruncateTextToWidth(ui, demo->statusMessage, measureToTheEnd, messageWidth, theme->fontHeight, messageText, sizeof(messageText));
+
+	fuiBeginStatusBar(ui, "statusbar", statusRect);
+	fuiStatusText(ui, messageText);
+	fuiStatusTextRight(ui, documentText);
+	fuiEndStatusBar(ui);
+}
+
+//! A ribbon along the top, a status bar along the bottom, and the editor in what is left
+static void BuildUserInterface(fuiContext *ui, EditorDemoState *demo) {
+	fuiRect tabStripRect = fuiLayoutDock(ui, fuiDock_Top, DEMO_RIBBON_TAB_HEIGHT);
+	float bandHeight = DemoRibbonBandHeight(ui);
+	fuiRect bandRect = fuiLayoutDock(ui, fuiDock_Top, bandHeight);
+	float statusBarHeight = fuiStatusBarHeight(ui);
+	fuiRect statusBarRect = fuiLayoutDock(ui, fuiDock_Bottom, statusBarHeight);
+
+	fuiRect tabHeadersRect = fuiRectMake(tabStripRect.x + DEMO_RIBBON_GROUP_PADDING_X, tabStripRect.y + DEMO_RIBBON_TAB_INSET_TOP, tabStripRect.w - DEMO_RIBBON_GROUP_PADDING_X * 2.0f, tabStripRect.h - DEMO_RIBBON_TAB_INSET_TOP);
+	(void)fuiTabControlEx(ui, tabHeadersRect, "ribbon", g_demoRibbonTabNames, DemoRibbonTab_Count, &demo->activeRibbonTab);
+
+	DemoRibbon ribbon;
+	DemoRibbonBegin(&ribbon, ui, bandRect);
+	switch(demo->activeRibbonTab) {
+		case DemoRibbonTab_Edit:
+		{
+			BuildEditTab(&ribbon, demo);
+		} break;
+		case DemoRibbonTab_View:
+		{
+			BuildViewTab(&ribbon, demo);
+		} break;
+		case DemoRibbonTab_Options:
+		{
+			BuildOptionsTab(&ribbon, demo);
+		} break;
+		case DemoRibbonTab_Document:
+		{
+			BuildDocumentTab(&ribbon, demo);
+		} break;
+		case DemoRibbonTab_Test:
+		{
+			BuildTestTab(&ribbon, demo);
+		} break;
+		default:
+			break;
+	}
+
+	// Every toggle writes into the caller's own fuiEditorConfig and the whole struct is handed back, which is
+	// the only way an editor is configured.
+	if(demo->configurationChanged) {
 		fuiEditorSetConfig(&demo->editor, &demo->editorConfig);
+		demo->configurationChanged = false;
 	}
 	DemoApplyDecorations(demo);
 
-	fuiRect separatorRow = fuiLayoutSlot(ui, rowHeight);
-	fuiSeparator(ui, separatorRow);
+	// A click on a ribbon button took the keyboard from the document, and an action on the document gives it
+	// back. Asked here, at the root, because that is the scope the editor's identifier is hashed in.
+	if(demo->wantsEditorFocus) {
+		fuiId editorId = fuiGetId(ui, DEMO_EDITOR_ID);
+		fuiSetFocusedId(ui, editorId);
+		demo->wantsEditorFocus = false;
+	}
 
 	// final_ui.h holds ONE font per context, so a widget that wants a different face swaps it in for the
-	// length of its own build and puts the old one back. Code wants a monospace face; the panel around it
-	// does not.
-	fuiRect editorRect = fuiLayoutRemaining(ui);
+	// length of its own build and puts the old one back. Code wants a monospace face; the ribbon does not.
+	fuiRect remainingRect = fuiLayoutRemaining(ui);
+	fuiRect editorRect = fuiRectMake(remainingRect.x + DEMO_EDITOR_MARGIN, remainingRect.y + DEMO_EDITOR_MARGIN, remainingRect.w - DEMO_EDITOR_MARGIN * 2.0f, remainingRect.h - DEMO_EDITOR_MARGIN * 2.0f);
 	const fuiFont *monoFont = demo->monoFonts[demo->activeMonoFace];
 	fuiSetFont(ui, monoFont);
-	fuiEditorAction action = fuiTextEditor(ui, editorRect, "source", &demo->editor);
+	fuiEditorAction action = fuiTextEditor(ui, editorRect, DEMO_EDITOR_ID, &demo->editor);
 	fuiSetFont(ui, demo->uiFont);
 	(void)action;
 
-	fuiEndPanel(ui);
+	BuildStatusBar(ui, demo, statusBarRect);
 }
 
 // ----------------------------------------------------------------------------
