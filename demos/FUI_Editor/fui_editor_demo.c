@@ -17,8 +17,9 @@ Description:
 	It fills itself from final_ui.h, because at over fourteen thousand lines that is the largest file to
 	hand and the one the add-on has to hold up against.
 
-	The window is a ribbon over the editor: Edit, View, Options, Document (encoding and line endings) and
-	Test, which holds the checks the demo runs against the editor.
+	The window is a ribbon over the editor: File (new, open, reload, save, save as, save as utf-8), Edit,
+	View, Options, Document (encoding and line endings) and Test, which holds the checks the demo runs
+	against the editor. A file given on the command line is opened instead of the sample.
 
 	Run it with --selftest to get the headless one: no window, no OpenGL, one exit code. That is the mode
 	all of this is developed against - a gap buffer is exactly the kind of thing that looks right on screen
@@ -32,6 +33,7 @@ Requirements:
 Build (from the repository root):
 	gcc -std=c99 demos/FUI_Editor/fui_editor_demo.c -I . -I demos/additions -I demos/dependencies -o fui_editor -lm -ldl
 	./fui_editor --selftest
+	./fui_editor [file]
 
 	Or with cmake:  cmake -S demos/FUI_Editor -B build/fui_editor && cmake --build build/fui_editor
 
@@ -69,13 +71,20 @@ License:
 
 #include <stdarg.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #define DEMO_WINDOW_TITLE "final_ui_texteditor.h demo (FPL + OpenGL)"
 #define DEMO_WINDOW_WIDTH 1280
 #define DEMO_WINDOW_HEIGHT 800
 #define DEMO_FONT_PIXEL_HEIGHT 34.0f
-#define DEMO_FONT_ATLAS_SIDE 512u
+#define DEMO_FONT_ATLAS_SIDE 1024u
+
+//! First codepoint the faces are baked from, the blank
+#define DEMO_FONT_FIRST_CODEPOINT 32u
+
+//! How many codepoints are baked: ascii and the latin-1 supplement, so a file in a western code page shows its umlauts
+#define DEMO_FONT_CODEPOINT_COUNT 224u
 
 //! Which file the demo fills its document from, relative to the repository root
 #define DEMO_SOURCE_FILE_PATH "final_ui.h"
@@ -5973,8 +5982,10 @@ static const fuiEditorEol DemoEolChoices[4] = { fuiEditorEol_Lf, fuiEditorEol_Cr
 
 //! The tabs of the ribbon, in the order their headers are drawn
 typedef enum DemoRibbonTab {
+	//! New, open, reload and save
+	DemoRibbonTab_File = 0,
 	//! Undo, the clipboard, whole lines and searching
-	DemoRibbonTab_Edit = 0,
+	DemoRibbonTab_Edit,
 	//! What the editor draws besides the text
 	DemoRibbonTab_View,
 	//! How the editor behaves while it is typed into
@@ -5987,7 +5998,7 @@ typedef enum DemoRibbonTab {
 	DemoRibbonTab_Count,
 } DemoRibbonTab;
 
-static const char *g_demoRibbonTabNames[DemoRibbonTab_Count] = { "Edit", "View", "Options", "Document", "Test" };
+static const char *g_demoRibbonTabNames[DemoRibbonTab_Count] = { "File", "Edit", "View", "Options", "Document", "Test" };
 
 //! Identifies the editor widget, at the root of the interface
 #define DEMO_EDITOR_ID "source"
@@ -6004,11 +6015,137 @@ static const char *g_demoRibbonTabNames[DemoRibbonTab_Count] = { "Edit", "View",
 //! How many lines the big jumps of the Test tab move the caret
 #define DEMO_BIG_JUMP_LINES 1000
 
+//! What a document that was never saved is called
+#define DEMO_UNTITLED_NAME "Untitled"
+
+//! What a saving browser suggests for a document that was never saved
+#define DEMO_UNTITLED_FILE_NAME "untitled.txt"
+
+//! What the window title says behind the document's name
+#define DEMO_APPLICATION_NAME "final_ui_texteditor.h demo"
+
+//! Encoding index that lets the file decide: its byte order mark, then whether it is utf-8 at all
+#define DEMO_DETECT_ENCODING -1
+
+//! Index of utf-8 in DemoGetEncoding
+#define DEMO_UTF8_ENCODING_INDEX 0
+
+//! Identifies the file browser dialog
+#define DEMO_DIALOG_BROWSE "browse"
+
+//! Identifies the question about unsaved changes
+#define DEMO_DIALOG_UNSAVED "unsaved"
+
+//! Identifies the question whether a file is overwritten
+#define DEMO_DIALOG_OVERWRITE "overwrite"
+
+//! Identifies the dialog that says what went wrong
+#define DEMO_DIALOG_ERROR "error"
+
+//! Name of the browser row that leads to the folder above
+#define DEMO_BROWSER_PARENT_NAME ".."
+
+//! How many rows the browser makes room for at first
+#define DEMO_BROWSER_INITIAL_CAPACITY 64
+
+//! The browser row that stands for none
+#define DEMO_BROWSER_NO_ROW -1
+
+//! How many paths a folder and a name inside it are combined from
+#define DEMO_FOLDER_AND_NAME 2
+
+//! Room for what a dialog says
+#define DEMO_DIALOG_TEXT_CAPACITY 1024
+
+//! What waits for the question about unsaved changes, or runs once the save it asked for went through
+typedef enum DemoFileAction {
+	//! Nothing
+	DemoFileAction_None = 0,
+	//! Start an empty document
+	DemoFileAction_New,
+	//! Open the browser to pick a file
+	DemoFileAction_Open,
+	//! Read the file again and let it decide its encoding
+	DemoFileAction_Reload,
+	//! Read the file again in the encoding the Document tab names
+	DemoFileAction_ReloadWithEncoding,
+	//! End the demo
+	DemoFileAction_Exit,
+} DemoFileAction;
+
+//! What the file browser was opened for
+typedef enum DemoBrowserPurpose {
+	//! Pick a file to open
+	DemoBrowserPurpose_Open = 0,
+	//! Name a file to save to, in the encoding the document has
+	DemoBrowserPurpose_SaveAs,
+	//! Name a file to save to as utf-8 without a byte order mark
+	DemoBrowserPurpose_SaveAsUtf8,
+} DemoBrowserPurpose;
+
+//! One row of the file browser
+typedef struct DemoBrowserEntry {
+	//! What the row is called on disk
+	char name[FPL_MAX_FILENAME_LENGTH];
+	//! What the row says: the name, with a separator behind it for a folder
+	char label[FPL_MAX_FILENAME_LENGTH + 1];
+	//! Whether the row may be descended into
+	bool isFolder;
+} DemoBrowserEntry;
+
+//! The file browser's own state, the rows of the folder it shows included
+typedef struct DemoBrowser {
+	//! What the browser is open for
+	DemoBrowserPurpose purpose;
+	//! The folder the rows were listed from
+	char folder[FPL_MAX_PATH_LENGTH];
+	//! The location field, which is only where the rows are once it was listed
+	char location[FPL_MAX_PATH_LENGTH];
+	//! The typed name of a saving browser
+	char name[FPL_MAX_FILENAME_LENGTH];
+	//! The file an overwrite question is about
+	char targetPath[FPL_MAX_PATH_LENGTH];
+	//! The folders and files, folders first, without the row leading up
+	DemoBrowserEntry *entries;
+	//! How many entries are filled in
+	int32_t entryCount;
+	//! How many entries there is room for
+	int32_t entryCapacity;
+	//! What the rows say, the way the browser takes them, the row leading up first when there is one
+	const char **rowLabels;
+	//! Which rows may be descended into
+	bool *rowIsFolder;
+	//! Whether the first row leads to the folder above
+	bool hasParentRow;
+	//! Which row is selected, minus one for none
+	int32_t selection;
+} DemoBrowser;
+
 typedef struct EditorDemoState {
 	//! The document, which is all there is of the editor so far
 	fuiEditor editor;
-	//! Which file the document was filled from, or a note saying none was found
-	char documentName[256];
+	//! The context the interface is built in, for the commands that open dialogs
+	fuiContext *ui;
+	//! Where the document is saved to, empty while it has no file of its own
+	char filePath[FPL_MAX_PATH_LENGTH];
+	//! What the document is called: its file name, or what it was filled from
+	char documentName[FPL_MAX_FILENAME_LENGTH];
+	//! The window title last handed to the platform, so it is only set when it changes
+	char windowTitle[FPL_MAX_PATH_LENGTH];
+	//! What the error dialog says
+	char errorText[DEMO_DIALOG_TEXT_CAPACITY];
+	//! Whether the error dialog opens on the next build
+	bool hasErrorToShow;
+	//! What the question about unsaved changes says
+	char unsavedQuestion[DEMO_DIALOG_TEXT_CAPACITY];
+	//! What the overwrite question says
+	char overwriteQuestion[DEMO_DIALOG_TEXT_CAPACITY];
+	//! What waits for the question about unsaved changes
+	DemoFileAction pendingAction;
+	//! What runs once a save the question about unsaved changes asked for went through
+	DemoFileAction actionAfterSave;
+	//! The file browser behind Open and the Save As commands
+	DemoBrowser browser;
 	//! The proportional face the interface itself is drawn with
 	const fuiFont *uiFont;
 	//! The monospace faces, and what to call them
@@ -6109,12 +6246,17 @@ static void DemoReleaseBaseline(EditorDemoState *demo) {
 //! Keeps the file as it was read, plus where every one of its lines begins
 static void DemoTakeBaseline(EditorDemoState *demo, const uint8_t *fileData, const int32_t fileLength) {
 	DemoReleaseBaseline(demo);
+	demo->decoratedVersion = -1;
 
-	demo->baselineData = (uint8_t *)malloc((size_t)fileLength);
+	// One byte at least, so an empty document still has a baseline to be changed against.
+	size_t baselineCapacity = (fileLength > 0) ? (size_t)fileLength : 1;
+	demo->baselineData = (uint8_t *)malloc(baselineCapacity);
 	if(demo->baselineData == fpl_null) {
 		return;
 	}
-	memcpy(demo->baselineData, fileData, (size_t)fileLength);
+	if(fileLength > 0) {
+		memcpy(demo->baselineData, fileData, (size_t)fileLength);
+	}
 	demo->baselineLength = fileLength;
 
 	int32_t lineCount = 1;
@@ -6138,6 +6280,20 @@ static void DemoTakeBaseline(EditorDemoState *demo, const uint8_t *fileData, con
 	}
 	demo->baselineLineCount = lineCount;
 	demo->changedLines = (fuiEditorLineDecoration *)malloc((size_t)DEMO_MAX_CHANGED_LINES * sizeof(fuiEditorLineDecoration));
+}
+
+//! Keeps the document as it stands now, which is what loading and saving make the new baseline
+static void DemoTakeBaselineFromDocument(EditorDemoState *demo) {
+	int32_t documentLength = fuiEditorGetTextLength(&demo->editor);
+	const char *documentText = fuiEditorGetContiguousText(&demo->editor);
+	if(documentText == fpl_null) {
+		const uint8_t *noBytes = fpl_null;
+		const int32_t noLength = 0;
+		DemoTakeBaseline(demo, noBytes, noLength);
+		return;
+	}
+	const uint8_t *documentBytes = (const uint8_t *)documentText;
+	DemoTakeBaseline(demo, documentBytes, documentLength);
 }
 
 //! One baseline line, without its ending, the way fuiEditorGetLineEnd answers for the document
@@ -6319,7 +6475,7 @@ static void DemoInit(EditorDemoState *demo) {
 	DemoBuildCStyleTable();
 	demo->useLexer = true;
 	demo->decoratedVersion = -1;
-	demo->activeRibbonTab = DemoRibbonTab_Edit;
+	demo->activeRibbonTab = DemoRibbonTab_File;
 	fplCopyString("Nothing changed yet", demo->editDescription, fplArrayCount(demo->editDescription));
 
 	// The bar opens looking for what the editor is written in, so the count has something to say the
@@ -6348,21 +6504,26 @@ static void DemoInit(EditorDemoState *demo) {
 			DemoSyncEncodingChoices(demo);
 			DemoTakeBaseline(demo, fileData, fileLength);
 			free(fileData);
-			fplCopyString(candidatePath, demo->documentName, fplArrayCount(demo->documentName));
-			DemoSay(demo, "Loaded %s (%d bytes)", candidatePath, (int)fileLength);
+			// A sample without a path of its own, so Save asks for a name instead of writing over the repository's final_ui.h.
+			fplCopyString(DEMO_SOURCE_FILE_PATH, demo->documentName, fplArrayCount(demo->documentName));
+			DemoSay(demo, "Loaded %s (%d bytes) as a sample - Save asks for a name of its own", candidatePath, (int)fileLength);
 			return;
 		}
 		candidateIndex += 1;
 	}
 
 	fuiEditorSetText(&demo->editor, "Nothing was loaded.\n\nRun the demo from the repository root so it finds " DEMO_SOURCE_FILE_PATH ".\n", 0);
-	fplCopyString("Untitled", demo->documentName, fplArrayCount(demo->documentName));
+	fplCopyString(DEMO_UNTITLED_NAME, demo->documentName, fplArrayCount(demo->documentName));
 	DemoSay(demo, "Not found: %s", DEMO_SOURCE_FILE_PATH);
 }
+
+//! Defined below, with the rest of the file browser
+static void DemoBrowserRelease(DemoBrowser *browser);
 
 static void DemoRelease(EditorDemoState *demo) {
 	fuiEditorRelease(&demo->editor);
 	DemoReleaseBaseline(demo);
+	DemoBrowserRelease(&demo->browser);
 }
 
 //! Installs the C lexer, or takes it away again
@@ -6427,7 +6588,11 @@ static bool DemoWriteWholeFile(const char *filePath, const void *data, const int
 	if(!fplFileCreateBinary(filePath, &fileHandle)) {
 		return(false);
 	}
-	uint32_t writtenCount = fplFileWriteBlock32(&fileHandle, data, (uint32_t)dataLength);
+	// FPL refuses a block of zero bytes, so an empty file is only created.
+	uint32_t writtenCount = 0;
+	if(dataLength > 0) {
+		writtenCount = fplFileWriteBlock32(&fileHandle, data, (uint32_t)dataLength);
+	}
 	fplFileClose(&fileHandle);
 	return(writtenCount == (uint32_t)dataLength);
 }
@@ -6662,6 +6827,701 @@ static void DemoJumpToLine(EditorDemoState *demo, const int32_t wantedLine) {
 	fuiEditorScrollToLine(&demo->editor, wantedLine);
 	demo->wantsEditorFocus = true;
 }
+
+// ----------------------------------------------------------------------------
+// > Files
+// ----------------------------------------------------------------------------
+
+// The editor only sees memory, so files, folders, guessing an encoding and unsaved changes are all the caller's.
+
+//! One form a utf-8 sequence of more than one byte can take
+typedef struct DemoUtf8Form {
+	//! Which bits of the lead byte say how long the sequence is
+	uint8_t leadMask;
+	//! What those bits are for this length
+	uint8_t leadMarker;
+	//! How many continuation bytes follow
+	int32_t continuationCount;
+	//! The smallest codepoint this length may spell, anything below is an overlong form
+	uint32_t smallestCodepoint;
+} DemoUtf8Form;
+
+static const DemoUtf8Form g_demoUtf8Forms[] = {
+	{ 0xE0, 0xC0, 1, 0x80 },
+	{ 0xF0, 0xE0, 2, 0x800 },
+	{ 0xF8, 0xF0, 3, 0x10000 },
+};
+
+//! Which bits of a continuation byte say that it is one
+#define DEMO_UTF8_CONTINUATION_MASK 0xC0
+
+//! What those bits are in a continuation byte
+#define DEMO_UTF8_CONTINUATION_MARKER 0x80
+
+//! How many payload bits a continuation byte carries
+#define DEMO_UTF8_CONTINUATION_BITS 6
+
+//! The payload bits of a continuation byte
+#define DEMO_UTF8_CONTINUATION_PAYLOAD 0x3F
+
+//! Every byte below this is ascii and a sequence of its own
+#define DEMO_UTF8_FIRST_MULTI_BYTE 0x80
+
+//! The largest codepoint there is
+#define DEMO_LARGEST_CODEPOINT 0x10FFFF
+
+//! The surrogate halves, which utf-16 needs and utf-8 must never spell
+#define DEMO_FIRST_SURROGATE 0xD800
+#define DEMO_LAST_SURROGATE 0xDFFF
+
+//! Whether bytes are well formed utf-8: no stray continuation byte, no overlong form, no surrogate, nothing past the last codepoint
+static bool DemoIsValidUtf8(const uint8_t *data, const int32_t dataLength) {
+	const int32_t formCount = (int32_t)fplArrayCount(g_demoUtf8Forms);
+	int32_t byteIndex = 0;
+	while(byteIndex < dataLength) {
+		uint8_t leadByte = data[byteIndex];
+		if(leadByte < DEMO_UTF8_FIRST_MULTI_BYTE) {
+			byteIndex += 1;
+			continue;
+		}
+
+		const DemoUtf8Form *form = fpl_null;
+		for(int32_t formIndex = 0; formIndex < formCount; ++formIndex) {
+			const DemoUtf8Form *candidate = &g_demoUtf8Forms[formIndex];
+			if((leadByte & candidate->leadMask) == candidate->leadMarker) {
+				form = candidate;
+				break;
+			}
+		}
+		if(form == fpl_null) {
+			return(false);
+		}
+
+		int32_t lastByteIndex = byteIndex + form->continuationCount;
+		if(lastByteIndex >= dataLength) {
+			return(false);
+		}
+
+		uint8_t leadPayloadMask = (uint8_t)~form->leadMask;
+		uint32_t codepoint = (uint32_t)(leadByte & leadPayloadMask);
+		for(int32_t continuationIndex = 1; continuationIndex <= form->continuationCount; ++continuationIndex) {
+			uint8_t continuationByte = data[byteIndex + continuationIndex];
+			if((continuationByte & DEMO_UTF8_CONTINUATION_MASK) != DEMO_UTF8_CONTINUATION_MARKER) {
+				return(false);
+			}
+			uint32_t payload = (uint32_t)(continuationByte & DEMO_UTF8_CONTINUATION_PAYLOAD);
+			codepoint = (codepoint << DEMO_UTF8_CONTINUATION_BITS) | payload;
+		}
+
+		bool isOverlong = (codepoint < form->smallestCodepoint);
+		bool isTooLarge = (codepoint > DEMO_LARGEST_CODEPOINT);
+		bool isSurrogate = (codepoint >= DEMO_FIRST_SURROGATE && codepoint <= DEMO_LAST_SURROGATE);
+		if(isOverlong || isTooLarge || isSurrogate) {
+			return(false);
+		}
+		byteIndex = lastByteIndex + 1;
+	}
+	return(true);
+}
+
+//! Lower case for ascii letters, everything else stays
+static char DemoAsciiToLower(const char character) {
+	bool isUpperCase = (character >= 'A' && character <= 'Z');
+	if(isUpperCase) {
+		char result = (char)(character - 'A' + 'a');
+		return(result);
+	}
+	return(character);
+}
+
+//! Compares two strings without telling ascii upper and lower case apart, the way qsort wants it
+static int DemoCompareIgnoringCase(const char *left, const char *right) {
+	size_t charIndex = 0;
+	for(;;) {
+		char leftChar = DemoAsciiToLower(left[charIndex]);
+		char rightChar = DemoAsciiToLower(right[charIndex]);
+		if(leftChar != rightChar || leftChar == '\0') {
+			int result = (int)(unsigned char)leftChar - (int)(unsigned char)rightChar;
+			return(result);
+		}
+		charIndex += 1;
+	}
+}
+
+//! The extensions the C lexer is switched on for when a file is opened
+static const char *g_demoCSourceExtensions[] = { ".c", ".h", ".cpp", ".hpp", ".cc", ".cxx", ".hxx", ".inl" };
+
+static bool DemoIsCSourcePath(const char *filePath) {
+	const char *extension = fplExtractFileExtension(filePath);
+	if(extension == fpl_null) {
+		return(false);
+	}
+	const int32_t extensionCount = (int32_t)fplArrayCount(g_demoCSourceExtensions);
+	for(int32_t extensionIndex = 0; extensionIndex < extensionCount; ++extensionIndex) {
+		int comparison = DemoCompareIgnoringCase(extension, g_demoCSourceExtensions[extensionIndex]);
+		if(comparison == 0) {
+			return(true);
+		}
+	}
+	return(false);
+}
+
+//! Says what went wrong in the status bar, and in a dialog that opens on the next build
+static void DemoShowError(EditorDemoState *demo, const char *format, ...) {
+	va_list argList;
+	va_start(argList, format);
+	fplStringFormatArgs(demo->errorText, fplArrayCount(demo->errorText), format, argList);
+	va_end(argList);
+	fplCopyString(demo->errorText, demo->statusMessage, fplArrayCount(demo->statusMessage));
+	demo->hasErrorToShow = true;
+}
+
+//! Remembers where the document is saved to, and calls it by that file's name
+static void DemoSetFilePath(EditorDemoState *demo, const char *filePath) {
+	fplCopyString(filePath, demo->filePath, fplArrayCount(demo->filePath));
+	const char *fileName = fplExtractFileName(filePath);
+	fplCopyString(fileName, demo->documentName, fplArrayCount(demo->documentName));
+}
+
+//! Hands the platform a new window title when the document's name or its modified mark changed
+static void DemoUpdateWindowTitle(EditorDemoState *demo) {
+	bool isModified = fuiEditorIsModified(&demo->editor);
+	const char *modifiedMark = isModified ? "*" : "";
+	char title[FPL_MAX_PATH_LENGTH];
+	fplStringFormat(title, fplArrayCount(title), "%s%s - %s", demo->documentName, modifiedMark, DEMO_APPLICATION_NAME);
+	bool isTheSameTitle = fplIsStringEqual(title, demo->windowTitle);
+	if(isTheSameTitle) {
+		return;
+	}
+	fplSetWindowTitle(title);
+	fplCopyString(title, demo->windowTitle, fplArrayCount(demo->windowTitle));
+}
+
+//! Reads a whole file to edit it, an empty one included, which the self test's reader refuses
+static bool DemoReadFileForEditing(const char *filePath, uint8_t **outData, int32_t *outLength) {
+	*outData = fpl_null;
+	*outLength = 0;
+
+	fplFileHandle fileHandle;
+	if(!fplFileOpenBinary(filePath, &fileHandle)) {
+		return(false);
+	}
+
+	uint64_t fileSize = fplFileGetSizeFromHandle64(&fileHandle);
+	if(fileSize > (uint64_t)DEMO_MAX_FILE_BYTES) {
+		fplFileClose(&fileHandle);
+		return(false);
+	}
+
+	// One byte at least, so an empty file comes back as an empty buffer rather than as no buffer at all.
+	uint32_t byteCount = (uint32_t)fileSize;
+	size_t bufferCapacity = (byteCount > 0) ? (size_t)byteCount : 1;
+	uint8_t *fileData = (uint8_t *)malloc(bufferCapacity);
+	if(fileData == fpl_null) {
+		fplFileClose(&fileHandle);
+		return(false);
+	}
+
+	if(byteCount > 0) {
+		uint32_t readCount = fplFileReadBlock32(&fileHandle, byteCount, fileData, byteCount);
+		if(readCount != byteCount) {
+			fplFileClose(&fileHandle);
+			free(fileData);
+			return(false);
+		}
+	}
+	fplFileClose(&fileHandle);
+
+	*outData = fileData;
+	*outLength = (int32_t)byteCount;
+	return(true);
+}
+
+//! Fills the document from a file. Without an encoding asked for, a byte order mark decides, then valid utf-8, and anything else is read as windows-1252, which loses no byte
+static bool DemoOpenFile(EditorDemoState *demo, const char *filePath, const int32_t encodingIndex) {
+	uint64_t fileSize = fplFileGetSizeFromPath64(filePath);
+	if(fileSize > (uint64_t)DEMO_MAX_FILE_BYTES) {
+		DemoShowError(demo, "%s is larger than the %d bytes the demo reads", filePath, (int)DEMO_MAX_FILE_BYTES);
+		return(false);
+	}
+
+	uint8_t *fileData = fpl_null;
+	int32_t fileLength = 0;
+	if(!DemoReadFileForEditing(filePath, &fileData, &fileLength)) {
+		DemoShowError(demo, "Could not read %s", filePath);
+		return(false);
+	}
+
+	fuiEditorEncoding encoding = fuiEditorEncodingUtf8();
+	const char *howTheEncodingWasFound = "";
+	if(encodingIndex != DEMO_DETECT_ENCODING) {
+		encoding = DemoGetEncoding(encodingIndex);
+		howTheEncodingWasFound = " (as asked)";
+	} else {
+		fuiEditorEncoding markedEncoding;
+		bool hasByteOrderMark = fuiEditorDetectEncoding(fileData, fileLength, &markedEncoding);
+		if(hasByteOrderMark) {
+			encoding = markedEncoding;
+			howTheEncodingWasFound = " (by its byte order mark)";
+		} else {
+			bool isUtf8 = DemoIsValidUtf8(fileData, fileLength);
+			if(!isUtf8) {
+				encoding = fuiEditorEncodingCp1252();
+				howTheEncodingWasFound = " (not valid utf-8)";
+			}
+		}
+	}
+
+	bool didLoad = fuiEditorLoadFromMemory(&demo->editor, fileData, fileLength, &encoding);
+	free(fileData);
+	if(!didLoad) {
+		DemoShowError(demo, "Could not load %s as %s", filePath, encoding.name);
+		return(false);
+	}
+
+	// Copied first, because the path handed in may be the document's own one that is about to be replaced.
+	char openedPath[FPL_MAX_PATH_LENGTH];
+	fplCopyString(filePath, openedPath, fplArrayCount(openedPath));
+	DemoSetFilePath(demo, openedPath);
+	DemoSyncEncodingChoices(demo);
+	DemoTakeBaselineFromDocument(demo);
+	demo->useLexer = DemoIsCSourcePath(openedPath);
+	DemoApplyLexer(demo);
+
+	const int32_t firstLine = 0;
+	fuiEditorSetCaretLine(&demo->editor, firstLine);
+	fuiEditorScrollToLine(&demo->editor, firstLine);
+	demo->wantsEditorFocus = true;
+
+	fuiEditorEol documentEol = fuiEditorGetEol(&demo->editor);
+	const char *eolName = fuiEditorEolGetName(documentEol);
+	DemoSay(demo, "Opened %s: %d bytes of %s%s, %s endings", demo->documentName, (int)fileLength, encoding.name, howTheEncodingWasFound, eolName);
+	return(true);
+}
+
+//! Writes the document to a file and only calls it saved once the file reads back byte for byte identical
+static bool DemoSaveFile(EditorDemoState *demo, const char *filePath) {
+	uint8_t *noDestination = fpl_null;
+	const int32_t noCapacity = 0;
+	int32_t encodedLength = fuiEditorSaveToMemory(&demo->editor, noDestination, noCapacity);
+	if(encodedLength < 0) {
+		DemoShowError(demo, "The document could not be encoded");
+		return(false);
+	}
+
+	size_t bufferCapacity = (encodedLength > 0) ? (size_t)encodedLength : 1;
+	uint8_t *encodedBytes = (uint8_t *)malloc(bufferCapacity);
+	if(encodedBytes == fpl_null) {
+		DemoShowError(demo, "Out of memory while encoding");
+		return(false);
+	}
+	if(encodedLength > 0) {
+		(void)fuiEditorSaveToMemory(&demo->editor, encodedBytes, encodedLength);
+	}
+
+	bool didWrite = DemoWriteWholeFile(filePath, encodedBytes, encodedLength);
+	if(!didWrite) {
+		free(encodedBytes);
+		DemoShowError(demo, "Could not write %s", filePath);
+		return(false);
+	}
+
+	uint8_t *savedData = fpl_null;
+	int32_t savedLength = 0;
+	bool didRead = DemoReadFileForEditing(filePath, &savedData, &savedLength);
+	bool isIdentical = didRead && (savedLength == encodedLength);
+	if(isIdentical && encodedLength > 0) {
+		int comparison = memcmp(savedData, encodedBytes, (size_t)encodedLength);
+		isIdentical = (comparison == 0);
+	}
+	free(savedData);
+	free(encodedBytes);
+	if(!isIdentical) {
+		DemoShowError(demo, "%s was written, but it does not read back as what was written", filePath);
+		return(false);
+	}
+
+	// Copied first, because the path handed in may be the document's own one.
+	char savedPath[FPL_MAX_PATH_LENGTH];
+	fplCopyString(filePath, savedPath, fplArrayCount(savedPath));
+	fuiEditorClearModified(&demo->editor);
+	DemoSetFilePath(demo, savedPath);
+	DemoTakeBaselineFromDocument(demo);
+
+	const fuiEditorEncoding *encoding = fuiEditorGetEncoding(&demo->editor);
+	const char *encodingName = (encoding != fpl_null) ? encoding->name : "utf-8";
+	fuiEditorEol documentEol = fuiEditorGetEol(&demo->editor);
+	const char *eolName = fuiEditorEolGetName(documentEol);
+	DemoSay(demo, "Saved %s: %d bytes of %s, %s endings, read back identical", demo->documentName, (int)encodedLength, encodingName, eolName);
+	return(true);
+}
+
+//! Starts an empty document that saves as utf-8 with line feeds and has no file yet
+static void DemoNewDocument(EditorDemoState *demo) {
+	const char *noText = fpl_null;
+	const int32_t noLength = 0;
+	(void)fuiEditorSetText(&demo->editor, noText, noLength);
+
+	fuiEditorEncoding utf8Encoding = fuiEditorEncodingUtf8();
+	fuiEditorSetEncoding(&demo->editor, &utf8Encoding);
+	fuiEditorSetByteOrderMark(&demo->editor, false);
+	fuiEditorSetEol(&demo->editor, fuiEditorEol_Lf);
+	DemoSyncEncodingChoices(demo);
+
+	demo->filePath[0] = '\0';
+	fplCopyString(DEMO_UNTITLED_NAME, demo->documentName, fplArrayCount(demo->documentName));
+	DemoTakeBaselineFromDocument(demo);
+	demo->wantsEditorFocus = true;
+	DemoSay(demo, "New document - it saves as utf-8 with LF endings unless the Document tab says otherwise");
+}
+
+// ----------------------------------------------------------------------------
+// > File browser
+// ----------------------------------------------------------------------------
+
+static void DemoBrowserRelease(DemoBrowser *browser) {
+	free(browser->entries);
+	free((void *)browser->rowLabels);
+	free(browser->rowIsFolder);
+	browser->entries = fpl_null;
+	browser->rowLabels = fpl_null;
+	browser->rowIsFolder = fpl_null;
+	browser->entryCount = 0;
+	browser->entryCapacity = 0;
+}
+
+static bool DemoBrowserAddEntry(DemoBrowser *browser, const char *name, const bool isFolder) {
+	if(browser->entryCount >= browser->entryCapacity) {
+		int32_t grownCapacity = (browser->entryCapacity > 0) ? (browser->entryCapacity * 2) : DEMO_BROWSER_INITIAL_CAPACITY;
+		size_t grownSize = (size_t)grownCapacity * sizeof(DemoBrowserEntry);
+		DemoBrowserEntry *grownEntries = (DemoBrowserEntry *)realloc(browser->entries, grownSize);
+		if(grownEntries == fpl_null) {
+			return(false);
+		}
+		browser->entries = grownEntries;
+		browser->entryCapacity = grownCapacity;
+	}
+	DemoBrowserEntry *entry = &browser->entries[browser->entryCount];
+	fplCopyString(name, entry->name, fplArrayCount(entry->name));
+	// The browser draws no icons, so a folder is told apart by the separator behind its name.
+	const char folderMark[] = { FPL_PATH_SEPARATOR, '\0' };
+	const char *labelSuffix = isFolder ? folderMark : "";
+	fplStringFormat(entry->label, fplArrayCount(entry->label), "%s%s", name, labelSuffix);
+	entry->isFolder = isFolder;
+	browser->entryCount += 1;
+	return(true);
+}
+
+//! Folders before files, and each of the two by name, without minding the case
+static int DemoCompareBrowserEntries(const void *left, const void *right) {
+	const DemoBrowserEntry *leftEntry = (const DemoBrowserEntry *)left;
+	const DemoBrowserEntry *rightEntry = (const DemoBrowserEntry *)right;
+	if(leftEntry->isFolder != rightEntry->isFolder) {
+		int result = leftEntry->isFolder ? -1 : 1;
+		return(result);
+	}
+	int result = DemoCompareIgnoringCase(leftEntry->name, rightEntry->name);
+	return(result);
+}
+
+//! Lists a folder into the browser's rows, and answers false while leaving the rows alone when it cannot
+static bool DemoBrowserList(DemoBrowser *browser, const char *folderPath) {
+	char absoluteFolder[FPL_MAX_PATH_LENGTH];
+	size_t absoluteLength = fplPathNormalize(folderPath, absoluteFolder, fplArrayCount(absoluteFolder));
+	if(absoluteLength == 0) {
+		return(false);
+	}
+	bool folderExists = fplDirectoryExists(absoluteFolder);
+	if(!folderExists) {
+		return(false);
+	}
+
+	browser->entryCount = 0;
+	const char *everything = "*";
+	fplFileEntry fileEntry;
+	bool hasEntry = fplDirectoryListBegin(absoluteFolder, everything, &fileEntry);
+	while(hasEntry) {
+		bool isFolder = (fileEntry.type == fplFileEntryType_Directory);
+		bool didAdd = DemoBrowserAddEntry(browser, fileEntry.name, isFolder);
+		if(!didAdd) {
+			break;
+		}
+		hasEntry = fplDirectoryListNext(&fileEntry);
+	}
+	fplDirectoryListEnd(&fileEntry);
+	if(browser->entryCount > 1) {
+		qsort(browser->entries, (size_t)browser->entryCount, sizeof(DemoBrowserEntry), DemoCompareBrowserEntries);
+	}
+
+	// The root has itself as its folder, which is how it is told apart: there is no row leading up from it.
+	char parentFolder[FPL_MAX_PATH_LENGTH];
+	size_t parentLength = fplExtractFilePath(absoluteFolder, parentFolder, fplArrayCount(parentFolder));
+	bool isTheRoot = fplIsStringEqual(parentFolder, absoluteFolder);
+	browser->hasParentRow = (parentLength > 0) && !isTheRoot;
+
+	int32_t parentRowCount = browser->hasParentRow ? 1 : 0;
+	int32_t rowCount = browser->entryCount + parentRowCount;
+	size_t rowCapacity = (rowCount > 0) ? (size_t)rowCount : 1;
+	const char **rowLabels = (const char **)realloc((void *)browser->rowLabels, rowCapacity * sizeof(const char *));
+	if(rowLabels == fpl_null) {
+		return(false);
+	}
+	browser->rowLabels = rowLabels;
+	bool *rowIsFolder = (bool *)realloc(browser->rowIsFolder, rowCapacity * sizeof(bool));
+	if(rowIsFolder == fpl_null) {
+		return(false);
+	}
+	browser->rowIsFolder = rowIsFolder;
+
+	if(browser->hasParentRow) {
+		browser->rowLabels[0] = DEMO_BROWSER_PARENT_NAME;
+		browser->rowIsFolder[0] = true;
+	}
+	for(int32_t entryIndex = 0; entryIndex < browser->entryCount; ++entryIndex) {
+		int32_t rowIndex = entryIndex + parentRowCount;
+		browser->rowLabels[rowIndex] = browser->entries[entryIndex].label;
+		browser->rowIsFolder[rowIndex] = browser->entries[entryIndex].isFolder;
+	}
+
+	fplCopyString(absoluteFolder, browser->folder, fplArrayCount(browser->folder));
+	fplCopyString(absoluteFolder, browser->location, fplArrayCount(browser->location));
+	browser->selection = DEMO_BROWSER_NO_ROW;
+	return(true);
+}
+
+//! The entry a row stands for, which is not the row leading up
+static const DemoBrowserEntry *DemoBrowserEntryOfRow(const DemoBrowser *browser, const int32_t rowIndex) {
+	int32_t parentRowCount = browser->hasParentRow ? 1 : 0;
+	int32_t entryIndex = rowIndex - parentRowCount;
+	const DemoBrowserEntry *result = &browser->entries[entryIndex];
+	return(result);
+}
+
+//! How many rows the browser shows, the row leading up included
+static int32_t DemoBrowserRowCount(const DemoBrowser *browser) {
+	int32_t parentRowCount = browser->hasParentRow ? 1 : 0;
+	int32_t result = browser->entryCount + parentRowCount;
+	return(result);
+}
+
+//! Opens the browser where the document lives, or in the working directory. A saving browser has the document's name typed in already
+static void DemoOpenBrowser(EditorDemoState *demo, const DemoBrowserPurpose purpose) {
+	DemoBrowser *browser = &demo->browser;
+	browser->purpose = purpose;
+
+	const char *workingDirectory = ".";
+	char startFolder[FPL_MAX_PATH_LENGTH];
+	fplCopyString(workingDirectory, startFolder, fplArrayCount(startFolder));
+	bool hasFile = (demo->filePath[0] != '\0');
+	if(hasFile) {
+		(void)fplExtractFilePath(demo->filePath, startFolder, fplArrayCount(startFolder));
+	}
+
+	bool didList = DemoBrowserList(browser, startFolder);
+	if(!didList) {
+		didList = DemoBrowserList(browser, workingDirectory);
+	}
+	if(!didList) {
+		DemoShowError(demo, "Could not list the folder %s", startFolder);
+		return;
+	}
+
+	browser->name[0] = '\0';
+	if(purpose != DemoBrowserPurpose_Open) {
+		bool isUntitled = fplIsStringEqual(demo->documentName, DEMO_UNTITLED_NAME);
+		const char *suggestedName = isUntitled ? DEMO_UNTITLED_FILE_NAME : demo->documentName;
+		fplCopyString(suggestedName, browser->name, fplArrayCount(browser->name));
+	}
+	fuiOpenDialog(demo->ui, DEMO_DIALOG_BROWSE);
+}
+
+//! Defined below, with the commands
+static void DemoRunFileAction(EditorDemoState *demo, const DemoFileAction action);
+
+//! Saves to a file a saving browser named, as utf-8 without a mark when that is what it was opened for
+static void DemoSaveFromBrowser(EditorDemoState *demo, const char *filePath) {
+	bool convertsToUtf8 = (demo->browser.purpose == DemoBrowserPurpose_SaveAsUtf8);
+	int32_t previousEncodingIndex = demo->activeEncodingIndex;
+	bool previousByteOrderMark = demo->wantsByteOrderMark;
+	if(convertsToUtf8) {
+		fuiEditorEncoding utf8Encoding = fuiEditorEncodingUtf8();
+		fuiEditorSetEncoding(&demo->editor, &utf8Encoding);
+		fuiEditorSetByteOrderMark(&demo->editor, false);
+		demo->activeEncodingIndex = DEMO_UTF8_ENCODING_INDEX;
+		demo->wantsByteOrderMark = false;
+	}
+
+	bool didSave = DemoSaveFile(demo, filePath);
+	if(!didSave) {
+		// The browser stays open for another name, and a failed conversion leaves the encoding as it was.
+		if(convertsToUtf8) {
+			fuiEditorEncoding previousEncoding = DemoGetEncoding(previousEncodingIndex);
+			fuiEditorSetEncoding(&demo->editor, &previousEncoding);
+			fuiEditorSetByteOrderMark(&demo->editor, previousByteOrderMark);
+			demo->activeEncodingIndex = previousEncodingIndex;
+			demo->wantsByteOrderMark = previousByteOrderMark;
+		}
+		return;
+	}
+
+	fuiCloseDialog(demo->ui, DEMO_DIALOG_BROWSE);
+	demo->wantsEditorFocus = true;
+
+	// The question about unsaved changes may have been waiting for exactly this save.
+	DemoFileAction actionAfterSave = demo->actionAfterSave;
+	demo->actionAfterSave = DemoFileAction_None;
+	if(actionAfterSave != DemoFileAction_None) {
+		DemoRunFileAction(demo, actionAfterSave);
+	}
+}
+
+// ----------------------------------------------------------------------------
+// > Commands
+// ----------------------------------------------------------------------------
+
+//! Runs a file action whose question about unsaved changes is answered, or was never needed
+static void DemoRunFileAction(EditorDemoState *demo, const DemoFileAction action) {
+	switch(action) {
+		case DemoFileAction_New:
+		{
+			DemoNewDocument(demo);
+		} break;
+		case DemoFileAction_Open:
+		{
+			DemoOpenBrowser(demo, DemoBrowserPurpose_Open);
+		} break;
+		case DemoFileAction_Reload:
+		{
+			(void)DemoOpenFile(demo, demo->filePath, DEMO_DETECT_ENCODING);
+		} break;
+		case DemoFileAction_ReloadWithEncoding:
+		{
+			(void)DemoOpenFile(demo, demo->filePath, demo->activeEncodingIndex);
+		} break;
+		case DemoFileAction_Exit:
+		{
+			demo->isRunning = false;
+		} break;
+		default:
+			break;
+	}
+}
+
+//! Runs a file action that throws the document away, after asking when it has unsaved changes
+static void DemoRequestFileAction(EditorDemoState *demo, const DemoFileAction action) {
+	bool isModified = fuiEditorIsModified(&demo->editor);
+	if(!isModified) {
+		DemoRunFileAction(demo, action);
+		return;
+	}
+	demo->pendingAction = action;
+	fplStringFormat(demo->unsavedQuestion, fplArrayCount(demo->unsavedQuestion), "%s has unsaved changes.\nSave them first?", demo->documentName);
+	fuiOpenDialog(demo->ui, DEMO_DIALOG_UNSAVED);
+}
+
+//! Saves to the document's own file, or asks for one when it has none
+static void DemoSave(EditorDemoState *demo) {
+	bool hasFile = (demo->filePath[0] != '\0');
+	if(!hasFile) {
+		DemoOpenBrowser(demo, DemoBrowserPurpose_SaveAs);
+		return;
+	}
+	char filePath[FPL_MAX_PATH_LENGTH];
+	fplCopyString(demo->filePath, filePath, fplArrayCount(filePath));
+	(void)DemoSaveFile(demo, filePath);
+}
+
+//! The answer yes to the question about unsaved changes: save, then do what was asked for
+static void DemoSaveThenRunPendingAction(EditorDemoState *demo) {
+	DemoFileAction pendingAction = demo->pendingAction;
+	demo->pendingAction = DemoFileAction_None;
+
+	bool hasFile = (demo->filePath[0] != '\0');
+	if(!hasFile) {
+		// A document without a file is named first, and the action runs once that save went through.
+		demo->actionAfterSave = pendingAction;
+		DemoOpenBrowser(demo, DemoBrowserPurpose_SaveAs);
+		return;
+	}
+
+	char filePath[FPL_MAX_PATH_LENGTH];
+	fplCopyString(demo->filePath, filePath, fplArrayCount(filePath));
+	bool didSave = DemoSaveFile(demo, filePath);
+	if(didSave) {
+		DemoRunFileAction(demo, pendingAction);
+	}
+}
+
+#define DEMO_COMMAND_NEW 1
+#define DEMO_COMMAND_OPEN 2
+#define DEMO_COMMAND_RELOAD 3
+#define DEMO_COMMAND_SAVE 4
+#define DEMO_COMMAND_SAVE_AS 5
+#define DEMO_COMMAND_SAVE_AS_UTF8 6
+#define DEMO_COMMAND_EXIT 7
+
+//! A command that opens a dialog waits while one is open, and the keys that would run it do nothing then
+static bool DemoNoDialogIsOpen(void *userData) {
+	EditorDemoState *demo = (EditorDemoState *)userData;
+	bool isAnyDialogOpen = fuiIsAnyDialogOpen(demo->ui);
+	return(!isAnyDialogOpen);
+}
+
+//! Reloading needs a file to reload from
+static bool DemoCanReload(void *userData) {
+	EditorDemoState *demo = (EditorDemoState *)userData;
+	bool noDialogIsOpen = DemoNoDialogIsOpen(userData);
+	bool hasFile = (demo->filePath[0] != '\0');
+	return(noDialogIsOpen && hasFile);
+}
+
+static void DemoInvokeNew(void *userData) {
+	EditorDemoState *demo = (EditorDemoState *)userData;
+	DemoRequestFileAction(demo, DemoFileAction_New);
+}
+
+static void DemoInvokeOpen(void *userData) {
+	EditorDemoState *demo = (EditorDemoState *)userData;
+	DemoRequestFileAction(demo, DemoFileAction_Open);
+}
+
+static void DemoInvokeReload(void *userData) {
+	EditorDemoState *demo = (EditorDemoState *)userData;
+	DemoRequestFileAction(demo, DemoFileAction_Reload);
+}
+
+static void DemoInvokeSave(void *userData) {
+	EditorDemoState *demo = (EditorDemoState *)userData;
+	DemoSave(demo);
+}
+
+static void DemoInvokeSaveAs(void *userData) {
+	EditorDemoState *demo = (EditorDemoState *)userData;
+	DemoOpenBrowser(demo, DemoBrowserPurpose_SaveAs);
+}
+
+static void DemoInvokeSaveAsUtf8(void *userData) {
+	EditorDemoState *demo = (EditorDemoState *)userData;
+	DemoOpenBrowser(demo, DemoBrowserPurpose_SaveAsUtf8);
+}
+
+static void DemoInvokeExit(void *userData) {
+	EditorDemoState *demo = (EditorDemoState *)userData;
+	DemoRequestFileAction(demo, DemoFileAction_Exit);
+}
+
+// The ribbon's buttons and the keyboard reference the same rows, so a shortcut cannot drift from its tooltip.
+static const fuiCommand g_demoCommandRows[] = {
+	{ DEMO_COMMAND_NEW, "New", { fuiKey_N, (uint32_t)fuiModifier_Control }, DemoNoDialogIsOpen, fpl_null, DemoInvokeNew, fpl_null },
+	{ DEMO_COMMAND_OPEN, "Open...", { fuiKey_O, (uint32_t)fuiModifier_Control }, DemoNoDialogIsOpen, fpl_null, DemoInvokeOpen, fpl_null },
+	{ DEMO_COMMAND_RELOAD, "Reload", { fuiKey_None, 0 }, DemoCanReload, fpl_null, DemoInvokeReload, fpl_null },
+	{ DEMO_COMMAND_SAVE, "Save", { fuiKey_S, (uint32_t)fuiModifier_Control }, DemoNoDialogIsOpen, fpl_null, DemoInvokeSave, fpl_null },
+	{ DEMO_COMMAND_SAVE_AS, "Save As...", { fuiKey_S, (uint32_t)(fuiModifier_Control | fuiModifier_Shift) }, DemoNoDialogIsOpen, fpl_null, DemoInvokeSaveAs, fpl_null },
+	{ DEMO_COMMAND_SAVE_AS_UTF8, "Save as UTF-8...", { fuiKey_None, 0 }, DemoNoDialogIsOpen, fpl_null, DemoInvokeSaveAsUtf8, fpl_null },
+	{ DEMO_COMMAND_EXIT, "Exit", { fuiKey_Q, (uint32_t)fuiModifier_Control }, DemoNoDialogIsOpen, fpl_null, DemoInvokeExit, fpl_null },
+};
+
+static const fuiCommandTable g_demoCommandTable = { g_demoCommandRows, (uint32_t)fplArrayCount(g_demoCommandRows) };
 
 // ----------------------------------------------------------------------------
 // > Ribbon
@@ -6920,9 +7780,75 @@ static void DemoRibbonLabel(DemoRibbon *ribbon, const char *text, const float wi
 	fuiLabel(ribbon->ui, labelRect, text);
 }
 
+//! A button that runs a command of the table, labelled from it and with its shortcut in the tooltip
+static bool DemoRibbonCommand(DemoRibbon *ribbon, const fuiCommandId commandId, void *userData, const char *description) {
+	const fuiCommand *command = fuiFindCommand(&g_demoCommandTable, commandId);
+	if(command == fpl_null) {
+		return(false);
+	}
+	bool isEnabled = fuiCommandIsEnabled(command, userData);
+	char tooltip[DEMO_TOOLTIP_CAPACITY];
+	DemoWriteTooltip(tooltip, sizeof(tooltip), description, command->shortcut);
+	bool wasClicked = DemoRibbonButton(ribbon, command->label, isEnabled, tooltip);
+	if(wasClicked && command->invoke != fpl_null) {
+		command->invoke(userData);
+	}
+	return(wasClicked);
+}
+
 // ----------------------------------------------------------------------------
 // > Ribbon tabs
 // ----------------------------------------------------------------------------
+
+static void BuildFileTab(DemoRibbon *ribbon, EditorDemoState *demo) {
+	DemoRibbonBeginGroup(ribbon, "Document");
+	{
+		(void)DemoRibbonCommand(ribbon, DEMO_COMMAND_NEW, demo, "Start an empty document");
+		(void)DemoRibbonCommand(ribbon, DEMO_COMMAND_OPEN, demo, "Open a file, its encoding found from its byte order mark or its bytes");
+		DemoRibbonNextRow(ribbon);
+		(void)DemoRibbonCommand(ribbon, DEMO_COMMAND_RELOAD, demo, "Read the file again and throw the changes away");
+	}
+	DemoRibbonEndGroup(ribbon);
+
+	DemoRibbonBeginGroup(ribbon, "Save");
+	{
+		(void)DemoRibbonCommand(ribbon, DEMO_COMMAND_SAVE, demo, "Save to the document's file, and check it reads back identical");
+		(void)DemoRibbonCommand(ribbon, DEMO_COMMAND_SAVE_AS, demo, "Save under a new name, in the encoding the Document tab names");
+		DemoRibbonNextRow(ribbon);
+		(void)DemoRibbonCommand(ribbon, DEMO_COMMAND_SAVE_AS_UTF8, demo, "Save as utf-8 without a byte order mark, whatever the document was read as");
+	}
+	DemoRibbonEndGroup(ribbon);
+
+	DemoRibbonBeginGroup(ribbon, "Application");
+	{
+		(void)DemoRibbonCommand(ribbon, DEMO_COMMAND_EXIT, demo, "End the demo, after asking about unsaved changes");
+	}
+	DemoRibbonEndGroup(ribbon);
+
+	DemoRibbonBeginGroup(ribbon, "Current file");
+	{
+		float remainingWidth = DemoRibbonRemainingWidth(ribbon);
+		bool hasFile = (demo->filePath[0] != '\0');
+		char locationText[FPL_MAX_PATH_LENGTH];
+		if(hasFile) {
+			fplCopyString(demo->filePath, locationText, fplArrayCount(locationText));
+		} else {
+			fplStringFormat(locationText, fplArrayCount(locationText), "%s - no file yet, Save asks for a name", demo->documentName);
+		}
+		DemoRibbonLabel(ribbon, locationText, remainingWidth);
+
+		DemoRibbonNextRow(ribbon);
+		const char *encodingName = demo->encodingNames[demo->activeEncodingIndex];
+		const char *eolName = demo->eolNames[demo->activeEolIndex];
+		const char *markText = demo->wantsByteOrderMark ? "with byte order mark" : "no byte order mark";
+		bool isModified = fuiEditorIsModified(&demo->editor);
+		const char *modifiedText = isModified ? "modified" : "unchanged";
+		char stateText[256];
+		fplStringFormat(stateText, fplArrayCount(stateText), "%s, %s, %s - %s", encodingName, eolName, markText, modifiedText);
+		DemoRibbonLabel(ribbon, stateText, remainingWidth);
+	}
+	DemoRibbonEndGroup(ribbon);
+}
 
 static void BuildEditTab(DemoRibbon *ribbon, EditorDemoState *demo) {
 	fuiContext *ui = ribbon->ui;
@@ -7195,6 +8121,10 @@ static void BuildDocumentTab(DemoRibbon *ribbon, EditorDemoState *demo) {
 			fuiEditorSetEncoding(&demo->editor, &pickedEncoding);
 			DemoSay(demo, "Saving writes %s now", pickedEncoding.name);
 		}
+		bool canReload = DemoCanReload(demo);
+		if(DemoRibbonButton(ribbon, "Reload as this", canReload, "Read the file again in this encoding, for a file that was guessed wrong")) {
+			DemoRequestFileAction(demo, DemoFileAction_ReloadWithEncoding);
+		}
 		DemoRibbonNextRow(ribbon);
 		if(DemoRibbonCheckbox(ribbon, "Byte order mark", &demo->wantsByteOrderMark, "Write a byte order mark in front, where the encoding has one")) {
 			fuiEditorSetByteOrderMark(&demo->editor, demo->wantsByteOrderMark);
@@ -7221,7 +8151,7 @@ static void BuildDocumentTab(DemoRibbon *ribbon, EditorDemoState *demo) {
 		DemoRibbonLabel(ribbon, countText, DEMO_RIBBON_FIT_TO_TEXT);
 		DemoRibbonNextRow(ribbon);
 		bool isModified = fuiEditorIsModified(&demo->editor);
-		const char *modifiedText = isModified ? "Modified since it was loaded" : "Unchanged since it was loaded";
+		const char *modifiedText = isModified ? "Modified since it was loaded or saved" : "Unchanged since it was loaded or saved";
 		DemoRibbonLabel(ribbon, modifiedText, DEMO_RIBBON_FIT_TO_TEXT);
 	}
 	DemoRibbonEndGroup(ribbon);
@@ -7296,9 +8226,11 @@ static void BuildTestTab(DemoRibbon *ribbon, EditorDemoState *demo) {
 
 static void BuildStatusBar(fuiContext *ui, EditorDemoState *demo, const fuiRect statusRect) {
 	bool isModified = fuiEditorIsModified(&demo->editor);
+	bool hasFile = (demo->filePath[0] != '\0');
+	const char *documentLocation = hasFile ? demo->filePath : demo->documentName;
 	const char *modifiedMark = isModified ? " (modified)" : "";
-	char documentText[320];
-	fplStringFormat(documentText, fplArrayCount(documentText), "%s%s", demo->documentName, modifiedMark);
+	char documentText[FPL_MAX_PATH_LENGTH];
+	fplStringFormat(documentText, fplArrayCount(documentText), "%s%s", documentLocation, modifiedMark);
 
 	// The bar does not keep its two ends apart, so the message is shortened to what the document leaves.
 	const fuiTheme *theme = fuiGetTheme(ui);
@@ -7314,6 +8246,126 @@ static void BuildStatusBar(fuiContext *ui, EditorDemoState *demo, const fuiRect 
 	fuiEndStatusBar(ui);
 }
 
+static void BuildFileBrowser(fuiContext *ui, EditorDemoState *demo) {
+	DemoBrowser *browser = &demo->browser;
+	bool isSaving = (browser->purpose != DemoBrowserPurpose_Open);
+	const char *title = "Open";
+	if(browser->purpose == DemoBrowserPurpose_SaveAs) {
+		title = "Save as";
+	} else if(browser->purpose == DemoBrowserPurpose_SaveAsUtf8) {
+		title = "Save as UTF-8";
+	}
+	char *nameBuffer = isSaving ? browser->name : fpl_null;
+	int32_t nameCapacity = isSaving ? (int32_t)fplArrayCount(browser->name) : 0;
+	int32_t rowCount = DemoBrowserRowCount(browser);
+	int32_t locationCapacity = (int32_t)fplArrayCount(browser->location);
+	int32_t answeredRow = DEMO_BROWSER_NO_ROW;
+	fuiFileBrowserResult result = fuiFileBrowserEx(ui, DEMO_DIALOG_BROWSE, title, browser->location, locationCapacity, browser->rowLabels, browser->rowIsFolder, rowCount, &browser->selection, fpl_null, nameBuffer, nameCapacity, &answeredRow);
+
+	bool rowIsValid = (answeredRow >= 0) && (answeredRow < rowCount);
+	switch(result) {
+		case fuiFileBrowserResult_Descend:
+		{
+			if(!rowIsValid) {
+				break;
+			}
+			bool goesUp = browser->hasParentRow && (answeredRow == 0);
+			char targetFolder[FPL_MAX_PATH_LENGTH];
+			if(goesUp) {
+				(void)fplExtractFilePath(browser->folder, targetFolder, fplArrayCount(targetFolder));
+			} else {
+				const DemoBrowserEntry *folderEntry = DemoBrowserEntryOfRow(browser, answeredRow);
+				fplPathCombine(targetFolder, fplArrayCount(targetFolder), DEMO_FOLDER_AND_NAME, browser->folder, folderEntry->name);
+			}
+			bool didList = DemoBrowserList(browser, targetFolder);
+			if(!didList) {
+				DemoSay(demo, "Could not open the folder %s", targetFolder);
+			}
+		} break;
+
+		case fuiFileBrowserResult_Navigate:
+		{
+			// A location that leads nowhere stays as typed, so a typo can be fixed.
+			char typedLocation[FPL_MAX_PATH_LENGTH];
+			fplCopyString(browser->location, typedLocation, fplArrayCount(typedLocation));
+			bool didList = DemoBrowserList(browser, typedLocation);
+			if(!didList) {
+				DemoSay(demo, "There is no folder %s", typedLocation);
+			}
+		} break;
+
+		case fuiFileBrowserResult_Accept:
+		{
+			if(!isSaving) {
+				// An opening browser closes on its own.
+				if(rowIsValid && !browser->rowIsFolder[answeredRow]) {
+					const DemoBrowserEntry *fileEntry = DemoBrowserEntryOfRow(browser, answeredRow);
+					char filePath[FPL_MAX_PATH_LENGTH];
+					fplPathCombine(filePath, fplArrayCount(filePath), DEMO_FOLDER_AND_NAME, browser->folder, fileEntry->name);
+					(void)DemoOpenFile(demo, filePath, DEMO_DETECT_ENCODING);
+				}
+				break;
+			}
+
+			// A saving browser stays open, so the overwrite question opens ON TOP of it.
+			if(browser->name[0] == '\0') {
+				DemoSay(demo, "Type a name to save under");
+				break;
+			}
+			char filePath[FPL_MAX_PATH_LENGTH];
+			fplPathCombine(filePath, fplArrayCount(filePath), DEMO_FOLDER_AND_NAME, browser->folder, browser->name);
+			bool fileExists = fplFileExists(filePath);
+			if(fileExists) {
+				fplCopyString(filePath, browser->targetPath, fplArrayCount(browser->targetPath));
+				fplStringFormat(demo->overwriteQuestion, fplArrayCount(demo->overwriteQuestion), "%s already exists.\nOverwrite it?", browser->name);
+				fuiOpenDialog(ui, DEMO_DIALOG_OVERWRITE);
+			} else {
+				DemoSaveFromBrowser(demo, filePath);
+			}
+		} break;
+
+		case fuiFileBrowserResult_Cancel:
+		{
+			// Whatever waited for a save that was called off is called off too.
+			demo->actionAfterSave = DemoFileAction_None;
+		} break;
+
+		default:
+			break;
+	}
+}
+
+//! Every dialog, built last because a backdrop covers everything, and in the order they stack
+static void BuildDialogs(fuiContext *ui, EditorDemoState *demo) {
+	if(demo->hasErrorToShow) {
+		fuiOpenDialog(ui, DEMO_DIALOG_ERROR);
+		demo->hasErrorToShow = false;
+	}
+
+	fuiDialogResult unsavedResult = fuiMessageBox(ui, DEMO_DIALOG_UNSAVED, "Unsaved changes", demo->unsavedQuestion, fuiMessageBoxButtons_YesNoCancel);
+	if(unsavedResult == fuiDialogResult_Yes) {
+		DemoSaveThenRunPendingAction(demo);
+	} else if(unsavedResult == fuiDialogResult_No) {
+		DemoFileAction pendingAction = demo->pendingAction;
+		demo->pendingAction = DemoFileAction_None;
+		DemoRunFileAction(demo, pendingAction);
+	} else if(unsavedResult == fuiDialogResult_Cancel) {
+		demo->pendingAction = DemoFileAction_None;
+		DemoSay(demo, "Kept the document as it is");
+	}
+
+	BuildFileBrowser(ui, demo);
+
+	fuiDialogResult overwriteResult = fuiMessageBox(ui, DEMO_DIALOG_OVERWRITE, "Overwrite", demo->overwriteQuestion, fuiMessageBoxButtons_YesNo);
+	if(overwriteResult == fuiDialogResult_Yes) {
+		char targetPath[FPL_MAX_PATH_LENGTH];
+		fplCopyString(demo->browser.targetPath, targetPath, fplArrayCount(targetPath));
+		DemoSaveFromBrowser(demo, targetPath);
+	}
+
+	(void)fuiMessageBox(ui, DEMO_DIALOG_ERROR, "Error", demo->errorText, fuiMessageBoxButtons_Ok);
+}
+
 //! A ribbon along the top, a status bar along the bottom, and the editor in what is left
 static void BuildUserInterface(fuiContext *ui, EditorDemoState *demo) {
 	fuiRect tabStripRect = fuiLayoutDock(ui, fuiDock_Top, DEMO_RIBBON_TAB_HEIGHT);
@@ -7322,12 +8374,19 @@ static void BuildUserInterface(fuiContext *ui, EditorDemoState *demo) {
 	float statusBarHeight = fuiStatusBarHeight(ui);
 	fuiRect statusBarRect = fuiLayoutDock(ui, fuiDock_Bottom, statusBarHeight);
 
+	// Before the first widget, so the editor does not answer a key a command ran on.
+	(void)fuiDispatchShortcuts(ui, &g_demoCommandTable, demo);
+
 	fuiRect tabHeadersRect = fuiRectMake(tabStripRect.x + DEMO_RIBBON_GROUP_PADDING_X, tabStripRect.y + DEMO_RIBBON_TAB_INSET_TOP, tabStripRect.w - DEMO_RIBBON_GROUP_PADDING_X * 2.0f, tabStripRect.h - DEMO_RIBBON_TAB_INSET_TOP);
 	(void)fuiTabControlEx(ui, tabHeadersRect, "ribbon", g_demoRibbonTabNames, DemoRibbonTab_Count, &demo->activeRibbonTab);
 
 	DemoRibbon ribbon;
 	DemoRibbonBegin(&ribbon, ui, bandRect);
 	switch(demo->activeRibbonTab) {
+		case DemoRibbonTab_File:
+		{
+			BuildFileTab(&ribbon, demo);
+		} break;
 		case DemoRibbonTab_Edit:
 		{
 			BuildEditTab(&ribbon, demo);
@@ -7379,6 +8438,8 @@ static void BuildUserInterface(fuiContext *ui, EditorDemoState *demo) {
 	(void)action;
 
 	BuildStatusBar(ui, demo, statusBarRect);
+	BuildDialogs(ui, demo);
+	DemoUpdateWindowTitle(demo);
 }
 
 // ----------------------------------------------------------------------------
@@ -7393,8 +8454,15 @@ static void DemoReleaseFaces(fuiStbttFont *bakedFonts, uint32_t *atlasTextures, 
 }
 
 int main(int argc, char **argv) {
+	// The first argument that is no flag is a file to open instead of the sample.
+	const char *startFilePath = fpl_null;
 	for(int argumentIndex = 1; argumentIndex < argc; ++argumentIndex) {
-		bool isTheSelfTestFlag = (strcmp(argv[argumentIndex], "--selftest") == 0);
+		const char *argument = argv[argumentIndex];
+		bool isAFlag = (argument[0] == '-');
+		if(!isAFlag && startFilePath == fpl_null) {
+			startFilePath = argument;
+		}
+		bool isTheSelfTestFlag = (strcmp(argument, "--selftest") == 0);
 		if(isTheSelfTestFlag) {
 			// No window and no OpenGL: the document does not need either, and a test that opens a window
 			// cannot run where a test is most wanted.
@@ -7435,6 +8503,8 @@ int main(int argc, char **argv) {
 	bakeSettings.pixelHeight = DEMO_FONT_PIXEL_HEIGHT;
 	bakeSettings.atlasWidth = DEMO_FONT_ATLAS_SIDE;
 	bakeSettings.atlasHeight = DEMO_FONT_ATLAS_SIDE;
+	bakeSettings.firstCodePoint = DEMO_FONT_FIRST_CODEPOINT;
+	bakeSettings.codePointCount = DEMO_FONT_CODEPOINT_COUNT;
 
 	const uint8_t *faceData[DEMO_FACE_COUNT];
 	faceData[DEMO_FACE_UI] = ptr_fontBitstreamVeraRegular;
@@ -7480,12 +8550,16 @@ int main(int argc, char **argv) {
 
 	EditorDemoState demo;
 	DemoInit(&demo);
+	demo.ui = &ui;
 	demo.uiFont = &fonts[DEMO_FACE_UI];
 	demo.monoFonts[EditorDemoMonoFace_VeraMono] = &fonts[DEMO_FACE_VERA_MONO];
 	demo.monoFonts[EditorDemoMonoFace_FiraCode] = &fonts[DEMO_FACE_FIRA_CODE];
 	demo.monoFontNames[EditorDemoMonoFace_VeraMono] = "Bitstream Vera Sans Mono";
 	demo.monoFontNames[EditorDemoMonoFace_FiraCode] = "Fira Code";
 	DemoApplyLexer(&demo);
+	if(startFilePath != fpl_null) {
+		(void)DemoOpenFile(&demo, startFilePath, DEMO_DETECT_ENCODING);
+	}
 
 	// The demo's own clipboard hook rather than fuiFplSetClipboardText, so that every copy - the button
 	// and ctrl+c alike - goes through the size check. It needs the demo state, so it is installed here
