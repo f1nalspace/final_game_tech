@@ -200,6 +200,7 @@ SOFTWARE.
 	- Changed: [Win32] The implementation includes winsock2.h, a windows.h without WIN32_LEAN_AND_MEAN in front of it needs FPL_NO_NETWORK
 	- Changed: [Win32] Builds with FPL_NO_RUNTIME_LINKING need ws2_32 and iphlpapi now (-lws2_32 -liphlpapi) for the network, define FPL_NO_NETWORK to build without it
 	- Changed: [Win32] fplDateTime.utcOffset counts minutes east of UTC like on POSIX (60 for UTC+01:00), it was negated before
+	- Changed: fplFileMove() takes the parameter overwrite like fplFileCopy(), an existing target was replaced on POSIX and refused on Win32
 	- Removed: [Win32] Field ticks of fplTimestamp.win32, timestamps always use the performance counter
 
 	### Details
@@ -9740,9 +9741,12 @@ fpl_platform_api bool fplFileCopy(const char *sourceFilePath, const char *target
 * @brief Moves the given source file to the target file and returns true when the move was successful.
 * @param[in] sourceFilePath The source file path.
 * @param[in] targetFilePath The target file path.
+* @param[in] overwrite The overwrite boolean indicating if an existing target file is replaced or not. When false, the call fails when the target exists and both files are left untouched.
 * @return Returns true when the file was moved, false otherwise.
+* @note Within one file system a replaced target is either the old or the new file, never a part of it. To save a file safely, write a new file next to it and move that over it.
+* @note [POSIX] The call fails when source and target are on different file systems, use @ref fplFileCopy() and @ref fplFileDelete() then.
 */
-fpl_platform_api bool fplFileMove(const char *sourceFilePath, const char *targetFilePath);
+fpl_platform_api bool fplFileMove(const char *sourceFilePath, const char *targetFilePath, const bool overwrite);
 
 /**
 * @brief Deletes the given file without confirmation and returns true when the deletion was successful.
@@ -28410,14 +28414,19 @@ fpl_platform_api bool fplFileCopy(const char *sourceFilePath, const char *target
 	return(result);
 }
 
-fpl_platform_api bool fplFileMove(const char *sourceFilePath, const char *targetFilePath) {
+fpl_platform_api bool fplFileMove(const char *sourceFilePath, const char *targetFilePath, const bool overwrite) {
 	FPL__CheckArgumentNull(sourceFilePath, false);
 	FPL__CheckArgumentNull(targetFilePath, false);
 	wchar_t sourceFilePathWide[FPL_MAX_PATH_LENGTH];
 	wchar_t targetFilePathWide[FPL_MAX_PATH_LENGTH];
 	fplUTF8StringToWideString(sourceFilePath, fplGetStringLength(sourceFilePath), sourceFilePathWide, fplArrayCount(sourceFilePathWide));
 	fplUTF8StringToWideString(targetFilePath, fplGetStringLength(targetFilePath), targetFilePathWide, fplArrayCount(targetFilePathWide));
-	bool result = (MoveFileW(sourceFilePathWide, targetFilePathWide) == TRUE);
+	// MOVEFILE_COPY_ALLOWED is what MoveFileW() does, a move to another volume copies the file
+	DWORD moveFlags = MOVEFILE_COPY_ALLOWED;
+	if (overwrite) {
+		moveFlags |= MOVEFILE_REPLACE_EXISTING;
+	}
+	bool result = (MoveFileExW(sourceFilePathWide, targetFilePathWide, moveFlags) == TRUE);
 	return(result);
 }
 
@@ -34247,10 +34256,35 @@ fpl_platform_api bool fplFileCopy(const char *sourceFilePath, const char *target
 	return(true);
 }
 
-fpl_platform_api bool fplFileMove(const char *sourceFilePath, const char *targetFilePath) {
+fpl_platform_api bool fplFileMove(const char *sourceFilePath, const char *targetFilePath, const bool overwrite) {
 	FPL__CheckArgumentNull(sourceFilePath, false);
 	FPL__CheckArgumentNull(targetFilePath, false);
-	bool result = rename(sourceFilePath, targetFilePath) == 0;
+	if (overwrite) {
+		bool isReplaced = rename(sourceFilePath, targetFilePath) == 0;
+		return(isReplaced);
+	}
+	// rename() always replaces the target, a second hard link fails atomically when the target exists
+	bool isLinked = linkat(AT_FDCWD, sourceFilePath, AT_FDCWD, targetFilePath, 0) == 0;
+	if (isLinked) {
+		bool isSourceRemoved = unlink(sourceFilePath) == 0;
+		if (!isSourceRemoved) {
+			unlink(targetFilePath);
+		}
+		return(isSourceRemoved);
+	}
+	const int linkError = errno;
+	if (linkError == EEXIST) {
+		// A file moved onto its own path stays where it is, like on Win32
+		bool isSamePath = fplIsStringEqual(sourceFilePath, targetFilePath);
+		return(isSamePath);
+	}
+	if (linkError == ENOENT || linkError == EXDEV) {
+		return(false);
+	}
+	// Directories and file systems without hard links (FAT), only here a target created in between is replaced
+	struct stat targetStat;
+	bool isTargetMissing = lstat(targetFilePath, &targetStat) == -1 && errno == ENOENT;
+	bool result = isTargetMissing && rename(sourceFilePath, targetFilePath) == 0;
 	return(result);
 }
 

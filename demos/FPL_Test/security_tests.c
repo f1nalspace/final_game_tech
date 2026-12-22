@@ -513,10 +513,49 @@ static void fsec__File_MoveSwitchesPaths(void) {
 	fsec__File_WriteFixture(src, payload, sizeof(payload) - 1);
 	(void)fplFileDelete(dst);
 
-	bool ok = fplFileMove(src, dst);
+	bool ok = fplFileMove(src, dst, false);
 	FSEC_ASSERT_TRUE(ok);
 	FSEC_ASSERT_TRUE(fplFileExists(dst));
 	FSEC_ASSERT_FALSE(fplFileExists(src));
+
+	(void)fplFileDelete(dst);
+}
+
+// Without overwrite an existing target stays and the source too, with overwrite the target is replaced
+static void fsec__File_MoveKeepsOrReplacesTarget(void) {
+	fsec__Banner("files", "fplFileMove keeps or replaces an existing target");
+	char src[FPL_MAX_PATH_LENGTH];
+	char dst[FPL_MAX_PATH_LENGTH];
+	FSEC_ASSERT_TRUE(fsec__GetTempPath(src, sizeof(src), "fsec_move_over_src.bin"));
+	FSEC_ASSERT_TRUE(fsec__GetTempPath(dst, sizeof(dst), "fsec_move_over_dst.bin"));
+
+	const char sourcePayload[] = "NEW";
+	const char targetPayload[] = "OLD-TARGET";
+	const size_t sourceSize = sizeof(sourcePayload) - 1;
+	const size_t targetSize = sizeof(targetPayload) - 1;
+	(void)fplFileDelete(src);
+	(void)fplFileDelete(dst);
+	fsec__File_WriteFixture(src, sourcePayload, sourceSize);
+	fsec__File_WriteFixture(dst, targetPayload, targetSize);
+
+	bool isMovedOver = fplFileMove(src, dst, false);
+	FSEC_ASSERT_FALSE(isMovedOver);
+	size_t keptSourceSize = fplFileGetSizeFromPath(src);
+	size_t keptTargetSize = fplFileGetSizeFromPath(dst);
+	FSEC_ASSERT_TRUE(keptSourceSize == sourceSize);
+	FSEC_ASSERT_TRUE(keptTargetSize == targetSize);
+
+	bool isReplaced = fplFileMove(src, dst, true);
+	FSEC_ASSERT_TRUE(isReplaced);
+	bool isSourceLeft = fplFileExists(src);
+	size_t replacedTargetSize = fplFileGetSizeFromPath(dst);
+	FSEC_ASSERT_FALSE(isSourceLeft);
+	FSEC_ASSERT_TRUE(replacedTargetSize == sourceSize);
+
+	bool isMissingMoved = fplFileMove(src, dst, false);
+	bool isMissingMovedOver = fplFileMove(src, dst, true);
+	FSEC_ASSERT_FALSE(isMissingMoved);
+	FSEC_ASSERT_FALSE(isMissingMovedOver);
 
 	(void)fplFileDelete(dst);
 }
@@ -615,6 +654,7 @@ void FPLSecurityTests_Files(void) {
 	fsec__File_GetPosition64ReturnsActualPosition();
 	fsec__File_CopyTargetMatchesSource();
 	fsec__File_MoveSwitchesPaths();
+	fsec__File_MoveKeepsOrReplacesTarget();
 	fsec__File_CloseZeroInitHandleIsSafe();
 	fsec__File_DirectoryListReleasesAtEnd();
 	fsec__File_DirectoriesCreateMakesParents();
