@@ -1878,6 +1878,22 @@
 	}
 	@endcode
 
+	With @ref fplWindowSettings.isCloseDeferred the close button closes nothing. The window pushes a @ref fplWindowEventType_CloseRequested event and keeps running, so the application can ask whether to save first.<br>
+	It closes the main window with @ref fplWindowShutdown() and an additional window with @ref fplWindowDestroy(), or ignores the event.
+
+	@code{.c}
+	settings.window.isCloseDeferred = true;
+
+	// In the event loop
+	if (ev.type == fplEventType_Window && ev.window.type == fplWindowEventType_CloseRequested) {
+		if (hasUnsavedChanges) {
+			showSaveDialog = true;
+		} else {
+			fplWindowShutdown();
+		}
+	}
+	@endcode
+
 	@section section_category_window_multi_position Placing windows next to each other
 
 	@ref fplWindowGetPositionMulti() and @ref fplWindowSetPositionMulti() work with the position of the frame, like @ref fplGetWindowPosition().<br>

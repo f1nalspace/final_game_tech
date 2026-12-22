@@ -451,6 +451,7 @@ SOFTWARE.
 	- New: Added function fplSetWindowSizeLimits() for the smallest and largest inner size
 	- Changed: fplSetWindowSize() keeps to the size limits
 	- Changed: [X11] fplSetWindowResizeable() keeps the other size hints
+	- New: Added field isCloseDeferred to fplWindowSettings and fplWindowEventType_CloseRequested, the application decides whether a window closes
 
 	#### Video
 	- New: Added field contextFlags to fplOpenGLSettings for debug and no error contexts (fplOpenGLContextFlags)
@@ -7374,6 +7375,8 @@ typedef struct fplWindowSettings {
 	fplWindowVisibilityState initialVisibility;
 	//! Does the window take the input focus and come to the foreground when it is shown at the start (true), or does the focus stay where it is (false: the window may open behind the active one and gets the focus when the user activates it). The system may refuse the focus to a program that is not in the foreground (Win32 foreground lock, focus stealing prevention of the window manager). A window that starts minimized never takes the focus. For a window that starts hidden the first @ref fplSetWindowVisibility() that shows it is the start: the setting applies there, and a window shown minimized does not take the focus either. Every later show takes the focus, see @ref fplSetWindowVisibility(). The focus it gets arrives as @ref fplWindowEventType_GotFocus.
 	fpl_b32 isFocusedOnStart;
+	//! Does the application decide whether the window closes (true: the close button, Alt+F4 or the window manager only push @ref fplWindowEventType_CloseRequested and the window stays open, false: the window closes right away). The application closes the main window with @ref fplWindowShutdown() and an additional window with @ref fplWindowDestroy().
+	fpl_b32 isCloseDeferred;
 } fplWindowSettings;
 
 /**
@@ -10947,6 +10950,8 @@ typedef enum fplWindowEventType {
 	fplWindowEventType_Shown,
 	//! Window was hidden.
 	fplWindowEventType_Hidden,
+	//! The user or the system wants to close a window with @ref fplWindowSettings.isCloseDeferred, the window stays open.
+	fplWindowEventType_CloseRequested,
 } fplWindowEventType;
 
 /**
@@ -11533,6 +11538,7 @@ fpl_common_api fplWindowHandle *fplWindowGetMain(void);
 * @return Returns the handle of the new window, null when there is no main window or the window could not be created.
 * @note The settings for the screen saver and the monitor power apply to the application, they are taken from the main window only.
 * @note Closing an additional window pushes @ref fplWindowEventType_Closed with its handle and @ref fplWindowIsRunningMulti() returns false, but the window stays until @ref fplWindowDestroy() is called. Closing the main window ends the application as before.
+* @note With @ref fplWindowSettings.isCloseDeferred it pushes @ref fplWindowEventType_CloseRequested instead and the window keeps running.
 * @note The mouse grab, the relative mouse mode, the keyboard grab and the cursor warp are only available for the main window.
 * @note All additional windows are destroyed by @ref fplPlatformRelease().
 * @note With the OpenGL video backend the rendering context of the main window draws into the new window too, see @ref fplVideoMakeCurrentMulti(). Only the main window waits for the vertical synchronisation. The other video backends draw into the main window only.
@@ -21471,6 +21477,7 @@ fpl_common_api void fplSetDefaultWindowSettings(fplWindowSettings *window) {
 	window->initialState = fplWindowState_Normal;
 	window->initialVisibility = fplWindowVisibilityState_Show;
 	window->isFocusedOnStart = true;
+	window->isCloseDeferred = false;
 }
 
 fpl_common_api void fplSetDefaultConsoleSettings(fplConsoleSettings *console) {
@@ -24667,6 +24674,11 @@ LRESULT CALLBACK fpl__Win32MessageProc(HWND hwnd, UINT msg, WPARAM wParam, LPARA
 		case WM_DESTROY:
 		case WM_CLOSE:
 		{
+			if (msg == WM_CLOSE && windowSettings->isCloseDeferred && platformWindow->isRunning) {
+				// The application decides, without DefWindowProcW() nothing is destroyed
+				fpl__PushWindowStateEvent(window, fplWindowEventType_CloseRequested);
+				return 0;
+			}
 			// The close request is reported like on X11, the destruction that follows it is no second close
 			if (msg == WM_CLOSE) {
 				fpl__PushWindowStateEvent(window, fplWindowEventType_Closed);
@@ -40379,11 +40391,16 @@ fpl_internal void fpl__X11HandleEvent(const fpl__X11SubplatformState *subplatfor
 				const fpl__X11_Atom protocol = (fpl__X11_Atom)ev->xclient.data.l[0];
 				if (protocol != FPL__X11_None) {
 					if (protocol == x11WinState->wm.wmDeleteWindow) {
-						// Window asked for closing, an additional window stays until the application destroys it with fplWindowDestroy()
-						winState->isRunning = false;
-						fpl__PushWindowStateEvent(winState->handle, fplWindowEventType_Closed);
-						if (window->isMain) {
-							fpl__UpdateInputGrab(appState);
+						if (window->settings->isCloseDeferred && winState->isRunning) {
+							// The application decides. After fplWindowShutdown() the window is not running anymore, so its own message closes it.
+							fpl__PushWindowStateEvent(winState->handle, fplWindowEventType_CloseRequested);
+						} else {
+							// Window asked for closing, an additional window stays until the application destroys it with fplWindowDestroy()
+							winState->isRunning = false;
+							fpl__PushWindowStateEvent(winState->handle, fplWindowEventType_Closed);
+							if (window->isMain) {
+								fpl__UpdateInputGrab(appState);
+							}
 						}
 					} else if (protocol == x11WinState->netWM.netWMPing) {
 						// Window manager asks us if we are still alive
