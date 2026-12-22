@@ -452,6 +452,7 @@ SOFTWARE.
 	- Changed: fplSetWindowSize() keeps to the size limits
 	- Changed: [X11] fplSetWindowResizeable() keeps the other size hints
 	- New: Added field isCloseDeferred to fplWindowSettings and fplWindowEventType_CloseRequested, the application decides whether a window closes
+	- New: Added enum fplWindowCursorShape and functions fplSetWindowCursorShape() and fplGetWindowCursorShape() for the shape of the cursor
 
 	#### Video
 	- New: Added field contextFlags to fplOpenGLSettings for debug and no error contexts (fplOpenGLContextFlags)
@@ -11143,8 +11144,61 @@ fpl_platform_api bool fplWindowUpdate(void);
 /**
 * @brief Enables or disables the window cursor.
 * @param[in] value The new cursor visibility state.
+* @see fplSetWindowCursorShape()
 */
 fpl_common_api void fplSetWindowCursorEnabled(const bool value);
+
+/**
+* @enum fplWindowCursorShape
+* @brief An enumeration of the shapes the system cursor can have over the client area of a window.
+*/
+typedef enum fplWindowCursorShape {
+	//! The default arrow.
+	fplWindowCursorShape_Arrow = 0,
+	//! The I-beam over text.
+	fplWindowCursorShape_Text,
+	//! The hand over links.
+	fplWindowCursorShape_Hand,
+	//! Resize to the left and right.
+	fplWindowCursorShape_ResizeHorizontal,
+	//! Resize to the top and bottom.
+	fplWindowCursorShape_ResizeVertical,
+	//! Resize from the top left to the bottom right.
+	fplWindowCursorShape_ResizeDiagonalDown,
+	//! Resize from the bottom left to the top right.
+	fplWindowCursorShape_ResizeDiagonalUp,
+	//! Move in all directions.
+	fplWindowCursorShape_Move,
+	//! A crosshair.
+	fplWindowCursorShape_Crosshair,
+	//! The application is busy.
+	fplWindowCursorShape_Wait,
+	//! The action is not possible here.
+	fplWindowCursorShape_NotAllowed,
+
+	//! First @ref fplWindowCursorShape.
+	fplWindowCursorShape_First = fplWindowCursorShape_Arrow,
+	//! Last @ref fplWindowCursorShape.
+	fplWindowCursorShape_Last = fplWindowCursorShape_NotAllowed,
+} fplWindowCursorShape;
+
+/**
+* @brief Changes the shape of the window cursor.
+* @param[in] shape The new @ref fplWindowCursorShape.
+* @return Returns true when the shape was set, false otherwise.
+* @note The shape stays until it is changed again. A cursor hidden by @ref fplSetWindowCursorEnabled() or by the relative mouse mode stays hidden and appears with the new shape.
+* @note Setting the shape the cursor already has costs nothing, so this may be called every frame.
+* @note The look of a shape comes from the cursor theme of the system.
+* @see fplGetWindowCursorShape()
+*/
+fpl_common_api bool fplSetWindowCursorShape(const fplWindowCursorShape shape);
+
+/**
+* @brief Gets the shape of the window cursor.
+* @return Returns the @ref fplWindowCursorShape, @ref fplWindowCursorShape_Arrow when there is no window.
+* @see fplSetWindowCursorShape()
+*/
+fpl_common_api fplWindowCursorShape fplGetWindowCursorShape(void);
 
 /**
 * @brief Retrieves the inner window size.
@@ -11569,6 +11623,23 @@ fpl_common_api bool fplWindowIsRunningMulti(fplWindowHandle *window);
 * @see fplSetWindowCursorEnabled()
 */
 fpl_common_api bool fplWindowSetCursorEnabledMulti(fplWindowHandle *window, const bool value);
+
+/**
+* @brief Changes the shape of the cursor of the given window.
+* @param[in] window The @ref fplWindowHandle of the window.
+* @param[in] shape The new @ref fplWindowCursorShape.
+* @return Returns true when the shape was set, false otherwise.
+* @see fplSetWindowCursorShape()
+*/
+fpl_common_api bool fplWindowSetCursorShapeMulti(fplWindowHandle *window, const fplWindowCursorShape shape);
+
+/**
+* @brief Gets the shape of the cursor of the given window.
+* @param[in] window The @ref fplWindowHandle of the window.
+* @return Returns the @ref fplWindowCursorShape, @ref fplWindowCursorShape_Arrow for an invalid handle.
+* @see fplGetWindowCursorShape()
+*/
+fpl_common_api fplWindowCursorShape fplWindowGetCursorShapeMulti(fplWindowHandle *window);
 
 /**
 * @brief Retrieves the inner size of the given window.
@@ -15098,7 +15169,8 @@ typedef struct fpl__Win32WindowState {
 	HWND windowHandle;
 	HDC deviceContext;
 	HBRUSH backgroundBrush;
-	HCURSOR defaultCursor;
+	// The cursor of the window shape, a shared system cursor that is never destroyed
+	HCURSOR shapeCursor;
 	int pixelFormat;
 	fpl_b32 isCursorActive;
 	fpl_b32 isFrameInteraction;
@@ -15757,6 +15829,8 @@ typedef FPL__FUNC_X11_XCreateBitmapFromData(fpl__func_x11_XCreateBitmapFromData)
 typedef FPL__FUNC_X11_XFreePixmap(fpl__func_x11_XFreePixmap);
 #define FPL__FUNC_X11_XCreatePixmapCursor(name) fpl__X11_Cursor name(fpl__X11_Display *display, fpl__X11_Pixmap source, fpl__X11_Pixmap mask, fpl__X11_XColor *foreground_color, fpl__X11_XColor *background_color, unsigned int x, unsigned int y)
 typedef FPL__FUNC_X11_XCreatePixmapCursor(fpl__func_x11_XCreatePixmapCursor);
+#define FPL__FUNC_X11_XCreateFontCursor(name) fpl__X11_Cursor name(fpl__X11_Display *display, unsigned int shape)
+typedef FPL__FUNC_X11_XCreateFontCursor(fpl__func_x11_XCreateFontCursor);
 #define FPL__FUNC_X11_XSetSelectionOwner(name) int name(fpl__X11_Display *display, fpl__X11_Atom selection, fpl__X11_Window owner, fpl__X11_Time time)
 typedef FPL__FUNC_X11_XSetSelectionOwner(fpl__func_x11_XSetSelectionOwner);
 #define FPL__FUNC_X11_XGetSelectionOwner(name) fpl__X11_Window name(fpl__X11_Display *display, fpl__X11_Atom selection)
@@ -15787,6 +15861,7 @@ extern FPL__FUNC_X11_XCloseIM(XCloseIM);
 extern FPL__FUNC_X11_XConvertSelection(XConvertSelection);
 extern FPL__FUNC_X11_XCreateBitmapFromData(XCreateBitmapFromData);
 extern FPL__FUNC_X11_XCreateColormap(XCreateColormap);
+extern FPL__FUNC_X11_XCreateFontCursor(XCreateFontCursor);
 extern FPL__FUNC_X11_XCreateGC(XCreateGC);
 extern FPL__FUNC_X11_XCreateIC(XCreateIC);
 extern FPL__FUNC_X11_XCreateImage(XCreateImage);
@@ -15965,6 +16040,7 @@ typedef struct fpl__X11Api {
 	fpl__func_x11_XCreateBitmapFromData *XCreateBitmapFromData;
 	fpl__func_x11_XFreePixmap *XFreePixmap;
 	fpl__func_x11_XCreatePixmapCursor *XCreatePixmapCursor;
+	fpl__func_x11_XCreateFontCursor *XCreateFontCursor;
 	fpl__func_x11_XSetSelectionOwner *XSetSelectionOwner;
 	fpl__func_x11_XGetSelectionOwner *XGetSelectionOwner;
 	fpl__func_x11_XCheckTypedWindowEvent *XCheckTypedWindowEvent;
@@ -16083,6 +16159,7 @@ fpl_internal bool fpl__LoadX11Api(fpl__X11Api *x11Api) {
 			FPL__POSIX_GET_FUNCTION_ADDRESS(FPL__MODULE_X11, libHandle, libName, x11Api, fpl__func_x11_XCreateBitmapFromData, XCreateBitmapFromData);
 			FPL__POSIX_GET_FUNCTION_ADDRESS(FPL__MODULE_X11, libHandle, libName, x11Api, fpl__func_x11_XFreePixmap, XFreePixmap);
 			FPL__POSIX_GET_FUNCTION_ADDRESS(FPL__MODULE_X11, libHandle, libName, x11Api, fpl__func_x11_XCreatePixmapCursor, XCreatePixmapCursor);
+			FPL__POSIX_GET_FUNCTION_ADDRESS(FPL__MODULE_X11, libHandle, libName, x11Api, fpl__func_x11_XCreateFontCursor, XCreateFontCursor);
 			FPL__POSIX_GET_FUNCTION_ADDRESS(FPL__MODULE_X11, libHandle, libName, x11Api, fpl__func_x11_XSetSelectionOwner, XSetSelectionOwner);
 			FPL__POSIX_GET_FUNCTION_ADDRESS(FPL__MODULE_X11, libHandle, libName, x11Api, fpl__func_x11_XGetSelectionOwner, XGetSelectionOwner);
 			FPL__POSIX_GET_FUNCTION_ADDRESS(FPL__MODULE_X11, libHandle, libName, x11Api, fpl__func_x11_XCheckTypedWindowEvent, XCheckTypedWindowEvent);
@@ -16860,8 +16937,10 @@ typedef struct fpl__X11ClipboardState {
 	size_t outgoingLength;
 } fpl__X11ClipboardState;
 
-// Cursor visibility state
+// Cursor visibility and shape state
 typedef struct fpl__X11CursorState {
+	// One cursor per fplWindowCursorShape, made on first use. The arrow has none, it is the cursor of the parent window.
+	fpl__X11_Cursor shapeCursors[fplWindowCursorShape_Last + 1];
 	fpl__X11_Cursor invisibleCursor;
 	bool cursorEnabled;
 } fpl__X11CursorState;
@@ -17135,6 +17214,7 @@ typedef struct {
 	fplWindowSize minimumSize;
 	fplWindowSize maximumSize;
 	fpl_b32 isRunning;
+	fplWindowCursorShape cursorShape;
 	// Whether the cursor is over the client area, the enter and leave events are only sent when this changes
 	fpl_b32 isMouseInside;
 	// Set by fplSetWindowVisibility() or initialVisibility, the window is not shown and not managed by the window manager
@@ -17997,6 +18077,8 @@ fpl_internal bool fpl__PlatformWindow(Create)(fplWindowHandle *window);
 // Destroys the platform window of an additional window
 fpl_internal void fpl__PlatformWindow(Destroy)(fplWindowHandle *window);
 fpl_internal bool fpl__PlatformWindow(SetCursorEnabled)(fplWindowHandle *window, const bool value);
+// Shows the cursor shape of the window state
+fpl_internal bool fpl__PlatformWindow(ApplyCursorShape)(fplWindowHandle *window);
 fpl_internal bool fpl__PlatformWindow(GetSize)(fplWindowHandle *window, fplWindowSize *outSize);
 fpl_internal bool fpl__PlatformWindow(SetSize)(fplWindowHandle *window, const uint32_t width, const uint32_t height);
 fpl_internal bool fpl__PlatformWindow(SetResizable)(fplWindowHandle *window, const bool value);
@@ -20146,6 +20228,45 @@ fpl_common_api void fplSetWindowCursorEnabled(const bool value) {
 	FPL__CheckPlatformNoRet();
 	fplWindowHandle *mainWindow = fplWindowGetMain();
 	fplWindowSetCursorEnabledMulti(mainWindow, value);
+}
+
+fpl_common_api bool fplWindowSetCursorShapeMulti(fplWindowHandle *window, const fplWindowCursorShape shape) {
+	FPL__CheckWindowHandle(window, false);
+	if ((int)shape < (int)fplWindowCursorShape_First || (int)shape > (int)fplWindowCursorShape_Last) {
+		FPL__ERROR(FPL__MODULE_WINDOW, "The window cursor shape '%d' is not valid", (int)shape);
+		return(false);
+	}
+	fpl__PlatformWindowState *windowState = window->state;
+	if (windowState->cursorShape == shape) {
+		return(true);
+	}
+	const fplWindowCursorShape previousShape = windowState->cursorShape;
+	windowState->cursorShape = shape;
+	bool result = fpl__PlatformWindow(ApplyCursorShape)(window);
+	if (!result) {
+		windowState->cursorShape = previousShape;
+	}
+	return(result);
+}
+
+fpl_common_api bool fplSetWindowCursorShape(const fplWindowCursorShape shape) {
+	FPL__CheckPlatform(false);
+	fplWindowHandle *mainWindow = fplWindowGetMain();
+	bool result = fplWindowSetCursorShapeMulti(mainWindow, shape);
+	return(result);
+}
+
+fpl_common_api fplWindowCursorShape fplWindowGetCursorShapeMulti(fplWindowHandle *window) {
+	FPL__CheckWindowHandle(window, fplWindowCursorShape_Arrow);
+	fplWindowCursorShape result = window->state->cursorShape;
+	return(result);
+}
+
+fpl_common_api fplWindowCursorShape fplGetWindowCursorShape(void) {
+	FPL__CheckPlatform(fplWindowCursorShape_Arrow);
+	fplWindowHandle *mainWindow = fplWindowGetMain();
+	fplWindowCursorShape result = fplWindowGetCursorShapeMulti(mainWindow);
+	return(result);
 }
 
 fpl_common_api bool fplWindowGetSizeMulti(fplWindowHandle *window, fplWindowSize *outSize) {
@@ -23737,7 +23858,7 @@ fpl_internal bool fpl__Win32IsCursorInWindow(const fpl__Win32Api *wapi, const fp
 fpl_internal void fpl__Win32LoadCursor(const fpl__Win32Api *wapi, const fpl__Win32WindowState *window) {
 	// The relative mouse mode hides the cursor, regardless of fplSetWindowCursorEnabled()
 	if (window->isCursorActive && !window->isRelativeMouseActive) {
-		wapi->user.SetCursor(fpl__win32_LoadCursor(fpl_null, IDC_ARROW));
+		wapi->user.SetCursor(window->shapeCursor);
 	} else {
 		wapi->user.SetCursor(fpl_null);
 	}
@@ -25542,7 +25663,7 @@ fpl_internal bool fpl__Win32InitWindow(fplWindowHandle *window, const fplSetting
 	}
 
 	// Cursor is visible at start
-	windowState->defaultCursor = windowClass.hCursor;
+	windowState->shapeCursor = fpl__win32_LoadCursor(fpl_null, IDC_ARROW);
 	windowState->isCursorActive = true;
 	platformWindow->isRunning = true;
 
@@ -29391,6 +29512,49 @@ fpl_internal bool fpl__Win32Window_SetVisibility(fplWindowHandle *window, const 
 fpl_internal bool fpl__Win32Window_SetCursorEnabled(fplWindowHandle *window, const bool value) {
 	fpl__Win32WindowState *windowState = &window->state->win32;
 	windowState->isCursorActive = value;
+	return(true);
+}
+
+fpl_internal HCURSOR fpl__Win32LoadShapeCursor(const fplWindowCursorShape shape) {
+	switch (shape) {
+		case fplWindowCursorShape_Text:
+			return(fpl__win32_LoadCursor(fpl_null, IDC_IBEAM));
+		case fplWindowCursorShape_Hand:
+			return(fpl__win32_LoadCursor(fpl_null, IDC_HAND));
+		case fplWindowCursorShape_ResizeHorizontal:
+			return(fpl__win32_LoadCursor(fpl_null, IDC_SIZEWE));
+		case fplWindowCursorShape_ResizeVertical:
+			return(fpl__win32_LoadCursor(fpl_null, IDC_SIZENS));
+		case fplWindowCursorShape_ResizeDiagonalDown:
+			return(fpl__win32_LoadCursor(fpl_null, IDC_SIZENWSE));
+		case fplWindowCursorShape_ResizeDiagonalUp:
+			return(fpl__win32_LoadCursor(fpl_null, IDC_SIZENESW));
+		case fplWindowCursorShape_Move:
+			return(fpl__win32_LoadCursor(fpl_null, IDC_SIZEALL));
+		case fplWindowCursorShape_Crosshair:
+			return(fpl__win32_LoadCursor(fpl_null, IDC_CROSS));
+		case fplWindowCursorShape_Wait:
+			return(fpl__win32_LoadCursor(fpl_null, IDC_WAIT));
+		case fplWindowCursorShape_NotAllowed:
+			return(fpl__win32_LoadCursor(fpl_null, IDC_NO));
+		case fplWindowCursorShape_Arrow:
+		default:
+			return(fpl__win32_LoadCursor(fpl_null, IDC_ARROW));
+	}
+}
+
+fpl_internal bool fpl__Win32Window_ApplyCursorShape(fplWindowHandle *window) {
+	const fpl__Win32Api *wapi = &fpl__global__AppState->win32.winApi;
+	fpl__Win32WindowState *windowState = &window->state->win32;
+	HCURSOR shapeCursor = fpl__Win32LoadShapeCursor(window->state->cursorShape);
+	if (shapeCursor == fpl_null) {
+		return(false);
+	}
+	windowState->shapeCursor = shapeCursor;
+	// WM_SETCURSOR only comes with the next mouse move, a resize by FPL keeps its own cursor until it ends
+	if (!windowState->resizeDrag.isActive) {
+		fpl__Win32RefreshCursor(wapi, windowState);
+	}
 	return(true);
 }
 
@@ -37859,6 +38023,12 @@ fpl_internal void fpl__X11ReleaseCursor(const fpl__X11Api *x11Api, fpl__X11Windo
 		x11Api->XFreeCursor(windowState->display, windowState->cursor.invisibleCursor);
 		windowState->cursor.invisibleCursor = 0;
 	}
+	for (int shapeIndex = 0; shapeIndex <= (int)fplWindowCursorShape_Last; ++shapeIndex) {
+		if (windowState->cursor.shapeCursors[shapeIndex] != 0) {
+			x11Api->XFreeCursor(windowState->display, windowState->cursor.shapeCursors[shapeIndex]);
+			windowState->cursor.shapeCursors[shapeIndex] = 0;
+		}
+	}
 }
 
 // Gives one chunked transfer its slot back, the snapshot it carried included
@@ -41018,13 +41188,83 @@ fpl_internal fpl__X11_Cursor fpl__X11GetInvisibleCursor(const fpl__X11Api *x11Ap
 	return(windowState->cursor.invisibleCursor);
 }
 
+// The glyph index of a shape in the cursor font (X11/cursorfont.h), libX11 replaces it by the cursor of the theme
+fpl_internal unsigned int fpl__X11GetCursorFontShape(const fplWindowCursorShape shape) {
+	const unsigned int bottomLeftCorner = 12; // XC_bottom_left_corner
+	const unsigned int bottomRightCorner = 14; // XC_bottom_right_corner
+	const unsigned int circle = 24; // XC_circle
+	const unsigned int crosshair = 34; // XC_crosshair
+	const unsigned int fleur = 52; // XC_fleur
+	const unsigned int hand = 60; // XC_hand2
+	const unsigned int leftPointer = 68; // XC_left_ptr
+	const unsigned int horizontalDoubleArrow = 108; // XC_sb_h_double_arrow
+	const unsigned int verticalDoubleArrow = 116; // XC_sb_v_double_arrow
+	const unsigned int watch = 150; // XC_watch
+	const unsigned int textBeam = 152; // XC_xterm
+	switch (shape) {
+		case fplWindowCursorShape_Text:
+			return(textBeam);
+		case fplWindowCursorShape_Hand:
+			return(hand);
+		case fplWindowCursorShape_ResizeHorizontal:
+			return(horizontalDoubleArrow);
+		case fplWindowCursorShape_ResizeVertical:
+			return(verticalDoubleArrow);
+		case fplWindowCursorShape_ResizeDiagonalDown:
+			return(bottomRightCorner);
+		case fplWindowCursorShape_ResizeDiagonalUp:
+			return(bottomLeftCorner);
+		case fplWindowCursorShape_Move:
+			return(fleur);
+		case fplWindowCursorShape_Crosshair:
+			return(crosshair);
+		case fplWindowCursorShape_Wait:
+			return(watch);
+		case fplWindowCursorShape_NotAllowed:
+			return(circle);
+		case fplWindowCursorShape_Arrow:
+		default:
+			return(leftPointer);
+	}
+}
+
+// Shows the cursor of the current shape, without a flush
+fpl_internal bool fpl__X11DefineShapeCursor(const fpl__X11Api *x11Api, fpl__X11WindowState *windowState, const fplWindowCursorShape shape) {
+	if (shape == fplWindowCursorShape_Arrow) {
+		x11Api->XUndefineCursor(windowState->display, windowState->core.window);
+		return(true);
+	}
+	fpl__X11_Cursor *shapeCursor = &windowState->cursor.shapeCursors[shape];
+	if (*shapeCursor == 0) {
+		const unsigned int fontShape = fpl__X11GetCursorFontShape(shape);
+		*shapeCursor = x11Api->XCreateFontCursor(windowState->display, fontShape);
+	}
+	if (*shapeCursor == 0) {
+		return(false);
+	}
+	x11Api->XDefineCursor(windowState->display, windowState->core.window, *shapeCursor);
+	return(true);
+}
+
+fpl_internal bool fpl__X11Window_ApplyCursorShape(fplWindowHandle *window) {
+	const fpl__X11Api *x11Api = &fpl__global__AppState->x11.api;
+	fpl__X11WindowState *windowState = &window->state->x11;
+	if (!windowState->cursor.cursorEnabled) {
+		// fplSetWindowCursorEnabled() shows the shape
+		return(true);
+	}
+	bool result = fpl__X11DefineShapeCursor(x11Api, windowState, window->state->cursorShape);
+	x11Api->XFlush(windowState->display);
+	return(result);
+}
+
 fpl_internal bool fpl__X11Window_SetCursorEnabled(fplWindowHandle *window, const bool value) {
 	fpl__PlatformAppState *appState = fpl__global__AppState;
 	const fpl__X11SubplatformState *subplatform = &appState->x11;
 	const fpl__X11Api *x11Api = &subplatform->api;
 	fpl__X11WindowState *windowState = &window->state->x11;
 	if (value) {
-		x11Api->XUndefineCursor(windowState->display, windowState->core.window);
+		fpl__X11DefineShapeCursor(x11Api, windowState, window->state->cursorShape);
 	} else {
 		fpl__X11_Cursor invisibleCursor = fpl__X11GetInvisibleCursor(x11Api, windowState);
 		if (invisibleCursor != 0) {

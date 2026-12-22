@@ -1465,6 +1465,13 @@
 	fplSetWindowCursorEnabled(false);
 	@endcode
 
+	Use @ref fplSetWindowCursorShape() to change the shape of the cursor, for example to a hand over a link. See @ref fplWindowCursorShape for all shapes.<br>
+	The shape stays until it is changed again and may be set every frame. A hidden cursor appears with the shape that was set last.
+
+	@code{.c}
+	fplSetWindowCursorShape(isOverLink ? fplWindowCursorShape_Hand : fplWindowCursorShape_Arrow);
+	@endcode
+
 	@section section_category_window_style_cursor_warp Moving the cursor
 
 	Use @ref fplWarpWindowCursor() to move the cursor to a position in window coordinates, the same coordinates the mouse events use.<br>
