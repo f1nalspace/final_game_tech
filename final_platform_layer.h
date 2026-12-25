@@ -13090,6 +13090,7 @@ typedef struct fplNetworkResolveHints {
 * @param[out] outEndpointCount Reference to the number of endpoints found, which can be larger than maxEndpointCount; only the first maxEndpointCount are written.
 * @return Returns @ref fplNetworkResult_Success when at least one endpoint was found, @ref fplNetworkResult_HostNotFound when the name does not exist, @ref fplNetworkResult_Timeout when the name server did not answer, another result otherwise.
 * @note Always blocks until the name server answers or gives up, which can take seconds. Call it from a thread of your own when the caller must not stall.
+* @note [Win32] Windows 98 finds IPv4 addresses only (gethostbyname).
 * @note The endpoints keep the order of the operating system (RFC 6724) without duplicates, connecting to one after the other is the intended use.
 */
 fpl_platform_api fplNetworkResult fplNetworkResolve(const char *hostName, const uint16_t port, const fplNetworkResolveHints *hints, fplNetworkEndpoint *outEndpoints, const size_t maxEndpointCount, size_t *outEndpointCount);
@@ -13487,7 +13488,7 @@ typedef struct fplNetworkPingResult {
 * @param[out] outResult Reference to the @ref fplNetworkPingResult or fpl_null.
 * @return Returns @ref fplNetworkResult_Success when the reply has arrived, @ref fplNetworkResult_Timeout when no reply came in time, @ref fplNetworkResult_AccessDenied when the system does not allow ICMP for this user, another result otherwise.
 * @note Always blocks until the reply arrives or the timeout expires.
-* @note Linux uses an unprivileged ICMP datagram socket, which requires the group of the process in net.ipv4.ping_group_range (open on most desktop distributions), and falls back to a raw socket for root. Win32 uses IcmpSendEcho2/Icmp6SendEcho2, which work without administrator rights.
+* @note Linux uses an unprivileged ICMP datagram socket, which requires the group of the process in net.ipv4.ping_group_range (open on most desktop distributions), and falls back to a raw socket for root. Win32 uses IcmpSendEcho2/Icmp6SendEcho2, which work without administrator rights, Windows 98 has IcmpSendEcho for IPv4 only.
 */
 fpl_platform_api fplNetworkResult fplNetworkPing(const fplNetworkEndpoint *target, const uint32_t payloadSize, const fplTimeoutValue timeout, fplNetworkPingResult *outResult);
 
@@ -15330,6 +15331,8 @@ typedef FPL__FUNC_WIN32_getpeername(fpl__win32_func_getpeername);
 typedef FPL__FUNC_WIN32_GetAddrInfoW(fpl__win32_func_GetAddrInfoW);
 #define FPL__FUNC_WIN32_FreeAddrInfoW(name) void WSAAPI name(PADDRINFOW pAddrInfo)
 typedef FPL__FUNC_WIN32_FreeAddrInfoW(fpl__win32_func_FreeAddrInfoW);
+#define FPL__FUNC_WIN32_gethostbyname(name) struct hostent *WSAAPI name(const char *hostName)
+typedef FPL__FUNC_WIN32_gethostbyname(fpl__win32_func_gethostbyname);
 
 // The APC routine of the ICMP functions is declared as PIO_APC_ROUTINE or as FARPROC, depending on the headers
 #if defined(PIO_APC_ROUTINE_DEFINED)
@@ -15345,6 +15348,8 @@ typedef FPL__FUNC_WIN32_Icmp6CreateFile(fpl__win32_func_Icmp6CreateFile);
 typedef FPL__FUNC_WIN32_IcmpCloseHandle(fpl__win32_func_IcmpCloseHandle);
 #define FPL__FUNC_WIN32_IcmpSendEcho2(name) DWORD WINAPI name(HANDLE IcmpHandle, HANDLE Event, fpl__Win32IcmpApcRoutine ApcRoutine, PVOID ApcContext, IPAddr DestinationAddress, LPVOID RequestData, WORD RequestSize, PIP_OPTION_INFORMATION RequestOptions, LPVOID ReplyBuffer, DWORD ReplySize, DWORD Timeout)
 typedef FPL__FUNC_WIN32_IcmpSendEcho2(fpl__win32_func_IcmpSendEcho2);
+#define FPL__FUNC_WIN32_IcmpSendEcho(name) DWORD WINAPI name(HANDLE IcmpHandle, IPAddr DestinationAddress, LPVOID RequestData, WORD RequestSize, PIP_OPTION_INFORMATION RequestOptions, LPVOID ReplyBuffer, DWORD ReplySize, DWORD Timeout)
+typedef FPL__FUNC_WIN32_IcmpSendEcho(fpl__win32_func_IcmpSendEcho);
 #define FPL__FUNC_WIN32_Icmp6SendEcho2(name) DWORD WINAPI name(HANDLE IcmpHandle, HANDLE Event, fpl__Win32IcmpApcRoutine ApcRoutine, PVOID ApcContext, struct sockaddr_in6 *SourceAddress, struct sockaddr_in6 *DestinationAddress, LPVOID RequestData, WORD RequestSize, PIP_OPTION_INFORMATION RequestOptions, LPVOID ReplyBuffer, DWORD ReplySize, DWORD Timeout)
 typedef FPL__FUNC_WIN32_Icmp6SendEcho2(fpl__win32_func_Icmp6SendEcho2);
 
@@ -15374,6 +15379,8 @@ typedef struct fpl__Win32WinsockApi {
 	fpl__win32_func_getpeername *getpeername;
 	fpl__win32_func_GetAddrInfoW *GetAddrInfoW;
 	fpl__win32_func_FreeAddrInfoW *FreeAddrInfoW;
+	//! Resolves the names when GetAddrInfoW is null, null otherwise.
+	fpl__win32_func_gethostbyname *gethostbyname;
 } fpl__Win32WinsockApi;
 
 typedef struct fpl__Win32IcmpApi {
@@ -15383,6 +15390,8 @@ typedef struct fpl__Win32IcmpApi {
 	fpl__win32_func_IcmpCloseHandle *IcmpCloseHandle;
 	fpl__win32_func_IcmpSendEcho2 *IcmpSendEcho2;
 	fpl__win32_func_Icmp6SendEcho2 *Icmp6SendEcho2;
+	//! Sends the IPv4 ping when IcmpSendEcho2 is null, null otherwise.
+	fpl__win32_func_IcmpSendEcho *IcmpSendEcho;
 } fpl__Win32IcmpApi;
 
 // The headers declare some network functions slightly differently (e.g. the const of the select timeout), so the direct assignment without runtime linking casts like the POSIX loader
@@ -15409,7 +15418,7 @@ fpl_internal void fpl__Win32UnloadWinsockApi(fpl__Win32WinsockApi *winsockApi) {
 	fplClearStruct(winsockApi);
 }
 
-// Loads ws2_32.dll, every function is required
+// Loads ws2_32.dll, every function is required, except GetAddrInfoW: Windows 98 and Windows XP before SP2 have gethostbyname only
 fpl_internal bool fpl__Win32LoadWinsockApi(fpl__Win32WinsockApi *winsockApi) {
 	fplAssert(winsockApi != fpl_null);
 	fplClearStruct(winsockApi);
@@ -15441,8 +15450,17 @@ fpl_internal bool fpl__Win32LoadWinsockApi(fpl__Win32WinsockApi *winsockApi) {
 		FPL__WIN32_NETWORK_GET_FUNCTION_ADDRESS(FPL__MODULE_NETWORK, winsockLibrary, winsockLibraryName, winsockApi, fpl__win32_func_setsockopt, setsockopt);
 		FPL__WIN32_NETWORK_GET_FUNCTION_ADDRESS(FPL__MODULE_NETWORK, winsockLibrary, winsockLibraryName, winsockApi, fpl__win32_func_getsockname, getsockname);
 		FPL__WIN32_NETWORK_GET_FUNCTION_ADDRESS(FPL__MODULE_NETWORK, winsockLibrary, winsockLibraryName, winsockApi, fpl__win32_func_getpeername, getpeername);
+#	if !defined(FPL_NO_RUNTIME_LINKING)
+		FPL__WIN32_GET_KERNEL_FUNCTION_ADDRESS(winsockLibrary, winsockApi, fpl__win32_func_GetAddrInfoW, GetAddrInfoW);
+		FPL__WIN32_GET_KERNEL_FUNCTION_ADDRESS(winsockLibrary, winsockApi, fpl__win32_func_FreeAddrInfoW, FreeAddrInfoW);
+		if (winsockApi->GetAddrInfoW == fpl_null || winsockApi->FreeAddrInfoW == fpl_null) {
+			winsockApi->GetAddrInfoW = fpl_null;
+			FPL__WIN32_NETWORK_GET_FUNCTION_ADDRESS(FPL__MODULE_NETWORK, winsockLibrary, winsockLibraryName, winsockApi, fpl__win32_func_gethostbyname, gethostbyname);
+		}
+#	else
 		FPL__WIN32_NETWORK_GET_FUNCTION_ADDRESS(FPL__MODULE_NETWORK, winsockLibrary, winsockLibraryName, winsockApi, fpl__win32_func_GetAddrInfoW, GetAddrInfoW);
 		FPL__WIN32_NETWORK_GET_FUNCTION_ADDRESS(FPL__MODULE_NETWORK, winsockLibrary, winsockLibraryName, winsockApi, fpl__win32_func_FreeAddrInfoW, FreeAddrInfoW);
+#	endif
 		result = true;
 	} while (0);
 	if (!result) {
@@ -15459,7 +15477,33 @@ fpl_internal void fpl__Win32UnloadIcmpApi(fpl__Win32IcmpApi *icmpApi) {
 	fplClearStruct(icmpApi);
 }
 
-// Loads the ICMP functions of iphlpapi.dll, which are optional: without them the ping reports fplNetworkResult_NotSupported
+#	if !defined(FPL_NO_RUNTIME_LINKING)
+// Loads the ICMP functions of icmp.dll, the only ones of Windows 98, IPv4 only
+fpl_internal bool fpl__Win32LoadLegacyIcmpApi(fpl__Win32IcmpApi *icmpApi) {
+	fplAssert(icmpApi != fpl_null);
+	fplClearStruct(icmpApi);
+	bool result = false;
+	do {
+		const char *icmpLibraryName = "icmp.dll";
+		HMODULE icmpLibrary = LoadLibraryA(icmpLibraryName);
+		if (icmpLibrary == fpl_null) {
+			FPL_LOG_INFO(FPL__MODULE_NETWORK, "Unable to load library '%s'", icmpLibraryName);
+			break;
+		}
+		icmpApi->icmpLibrary = icmpLibrary;
+		FPL__WIN32_NETWORK_GET_OPTIONAL_FUNCTION_ADDRESS(FPL__MODULE_NETWORK, icmpLibrary, icmpLibraryName, icmpApi, fpl__win32_func_IcmpCreateFile, IcmpCreateFile);
+		FPL__WIN32_NETWORK_GET_OPTIONAL_FUNCTION_ADDRESS(FPL__MODULE_NETWORK, icmpLibrary, icmpLibraryName, icmpApi, fpl__win32_func_IcmpCloseHandle, IcmpCloseHandle);
+		FPL__WIN32_NETWORK_GET_OPTIONAL_FUNCTION_ADDRESS(FPL__MODULE_NETWORK, icmpLibrary, icmpLibraryName, icmpApi, fpl__win32_func_IcmpSendEcho, IcmpSendEcho);
+		result = true;
+	} while (0);
+	if (!result) {
+		fpl__Win32UnloadIcmpApi(icmpApi);
+	}
+	return(result);
+}
+#	endif
+
+// Loads the ICMP functions of iphlpapi.dll or icmp.dll, which are optional: without them the ping reports fplNetworkResult_NotSupported
 fpl_internal bool fpl__Win32LoadIcmpApi(fpl__Win32IcmpApi *icmpApi) {
 	fplAssert(icmpApi != fpl_null);
 	fplClearStruct(icmpApi);
@@ -15484,6 +15528,9 @@ fpl_internal bool fpl__Win32LoadIcmpApi(fpl__Win32IcmpApi *icmpApi) {
 	} while (0);
 	if (!result) {
 		fpl__Win32UnloadIcmpApi(icmpApi);
+#	if !defined(FPL_NO_RUNTIME_LINKING)
+		result = fpl__Win32LoadLegacyIcmpApi(icmpApi);
+#	endif
 	}
 	return(result);
 }
@@ -32521,6 +32568,90 @@ fpl_internal void fpl__Win32NetworkAddToSet(fd_set *socketSet, const SOCKET sock
 //
 // Win32 resolve
 //
+
+// Resolves with gethostbyname on systems without GetAddrInfoW, it finds IPv4 addresses only and takes no numeric address
+fpl_internal fplNetworkResult fpl__Win32NetworkResolveHostEntry(const fpl__Win32WinsockApi *winsockApi, const char *hostName, const uint16_t port, const fplNetworkAddressFamily family, const fplNetworkResolveFlags flags, fplNetworkEndpoint *outEndpoints, const size_t maxEndpointCount, size_t *outEndpointCount) {
+	bool isIPv6Only = (family == fplNetworkAddressFamily_IPv6);
+	fplNetworkEndpoint numericEndpoint = fplZeroInit;
+	bool isNumeric = false;
+	if (hostName == fpl_null) {
+		bool isPassive = fplIsMaskSet(flags, fplNetworkResolveFlags_Passive);
+		if (isIPv6Only) {
+			fplNetworkAddressIPv6 address = isPassive ? fplNetworkMakeAddressIPv6Any() : fplNetworkMakeAddressIPv6Loopback();
+			numericEndpoint = fplNetworkMakeEndpointIPv6(address, port, 0);
+		} else {
+			fplNetworkAddressIPv4 address = isPassive ? fplNetworkMakeAddressIPv4Any() : fplNetworkMakeAddressIPv4Loopback();
+			numericEndpoint = fplNetworkMakeEndpointIPv4(address, port);
+		}
+		isNumeric = true;
+	} else {
+		size_t hostNameLength = fplGetStringLength(hostName);
+		fplNetworkAddressIPv4 addressIPv4 = fplZeroInit;
+		fplNetworkAddressIPv6 addressIPv6 = fplZeroInit;
+		uint32_t scopeId = 0;
+		if (fpl__NetworkParseIPv4(hostName, hostNameLength, &addressIPv4)) {
+			numericEndpoint = fplNetworkMakeEndpointIPv4(addressIPv4, port);
+			isNumeric = true;
+		} else if (fpl__NetworkParseIPv6WithScope(hostName, hostNameLength, &addressIPv6, &scopeId)) {
+			numericEndpoint = fplNetworkMakeEndpointIPv6(addressIPv6, port, scopeId);
+			isNumeric = true;
+		}
+	}
+	if (isNumeric) {
+		bool isWantedFamily = (family == fplNetworkAddressFamily_None) || (family == numericEndpoint.family);
+		if (!isWantedFamily) {
+			fpl__NetworkLogResult("gethostbyname", fplNetworkResult_HostNotFound, WSAHOST_NOT_FOUND);
+			return(fplNetworkResult_HostNotFound);
+		}
+		if (outEndpoints != fpl_null && maxEndpointCount > 0) {
+			outEndpoints[0] = numericEndpoint;
+		}
+		*outEndpointCount = 1;
+		return(fplNetworkResult_Success);
+	}
+	// gethostbyname gives the address of this computer for an empty name, getaddrinfo of POSIX finds nothing
+	bool isEmptyName = (hostName[0] == 0);
+	bool isNumericOnly = fplIsMaskSet(flags, fplNetworkResolveFlags_NumericOnly);
+	if (isEmptyName || isNumericOnly || isIPv6Only) {
+		fpl__NetworkLogResult("gethostbyname", fplNetworkResult_HostNotFound, WSAHOST_NOT_FOUND);
+		return(fplNetworkResult_HostNotFound);
+	}
+
+	// The entry belongs to the calling thread and stays valid until its next Winsock call
+	const struct hostent *hostEntry = winsockApi->gethostbyname(hostName);
+	if (hostEntry == fpl_null) {
+		fplNetworkResult result = fpl__NetworkHandleNativeFailure("gethostbyname");
+		return(result);
+	}
+	size_t endpointCount = 0;
+	bool isIPv4Entry = (hostEntry->h_addrtype == AF_INET) && ((size_t)hostEntry->h_length == sizeof(numericEndpoint.ipv4.bytes));
+	for (size_t addressIndex = 0; isIPv4Entry && hostEntry->h_addr_list[addressIndex] != fpl_null; ++addressIndex) {
+		fplNetworkAddressIPv4 address;
+		fplMemoryCopy(hostEntry->h_addr_list[addressIndex], sizeof(address.bytes), address.bytes);
+
+		// Duplicates are found by comparing with the earlier list entries, the output array may be too small to hold them
+		bool isDuplicate = false;
+		for (size_t previousIndex = 0; previousIndex < addressIndex && !isDuplicate; ++previousIndex) {
+			fplNetworkAddressIPv4 previousAddress;
+			fplMemoryCopy(hostEntry->h_addr_list[previousIndex], sizeof(previousAddress.bytes), previousAddress.bytes);
+			isDuplicate = (previousAddress.value == address.value);
+		}
+		if (isDuplicate) {
+			continue;
+		}
+		if (outEndpoints != fpl_null && endpointCount < maxEndpointCount) {
+			outEndpoints[endpointCount] = fplNetworkMakeEndpointIPv4(address, port);
+		}
+		++endpointCount;
+	}
+	*outEndpointCount = endpointCount;
+	if (endpointCount == 0) {
+		fpl__NetworkLogResult("gethostbyname", fplNetworkResult_HostNotFound, 0);
+		return(fplNetworkResult_HostNotFound);
+	}
+	return(fplNetworkResult_Success);
+}
+
 fpl_platform_api fplNetworkResult fplNetworkResolve(const char *hostName, const uint16_t port, const fplNetworkResolveHints *hints, fplNetworkEndpoint *outEndpoints, const size_t maxEndpointCount, size_t *outEndpointCount) {
 	FPL__NetworkCheckInitialized();
 	FPL__CheckArgumentNull(outEndpointCount, fplNetworkResult_InvalidArguments);
@@ -32534,6 +32665,10 @@ fpl_platform_api fplNetworkResult fplNetworkResolve(const char *hostName, const 
 	bool isValidFamily = (family == fplNetworkAddressFamily_None) || (family == fplNetworkAddressFamily_IPv4) || (family == fplNetworkAddressFamily_IPv6);
 	FPL__CheckArgumentInvalid(hints, !isValidFamily, fplNetworkResult_InvalidArguments);
 	const fpl__Win32WinsockApi *winsockApi = fpl__Win32NetworkGetWinsockApi();
+	if (winsockApi->GetAddrInfoW == fpl_null) {
+		fplNetworkResult result = fpl__Win32NetworkResolveHostEntry(winsockApi, hostName, port, family, flags, outEndpoints, maxEndpointCount, outEndpointCount);
+		return(result);
+	}
 
 	ADDRINFOW addressHints;
 	fplClearStruct(&addressHints);
@@ -33483,7 +33618,8 @@ fpl_platform_api fplNetworkResult fplNetworkPing(const fplNetworkEndpoint *targe
 	if (isIPv6) {
 		hasIcmpFunctions = hasIcmpFunctions && (icmpApi->Icmp6CreateFile != fpl_null) && (icmpApi->Icmp6SendEcho2 != fpl_null);
 	} else {
-		hasIcmpFunctions = hasIcmpFunctions && (icmpApi->IcmpCreateFile != fpl_null) && (icmpApi->IcmpSendEcho2 != fpl_null);
+		bool hasSendFunction = (icmpApi->IcmpSendEcho2 != fpl_null) || (icmpApi->IcmpSendEcho != fpl_null);
+		hasIcmpFunctions = hasIcmpFunctions && (icmpApi->IcmpCreateFile != fpl_null) && hasSendFunction;
 	}
 	if (!hasIcmpFunctions) {
 		fpl__NetworkLogResult("ping", fplNetworkResult_NotSupported, ERROR_CALL_NOT_IMPLEMENTED);
@@ -33532,7 +33668,11 @@ fpl_platform_api fplNetworkResult fplNetworkPing(const fplNetworkEndpoint *targe
 		replyCount = icmpApi->Icmp6SendEcho2(icmpHandle, fpl_null, fpl_null, fpl_null, &sourceAddress.ipv6, &targetAddress.ipv6, request, requestSize, fpl_null, reply, replyBufferSize, icmpTimeout);
 	} else {
 		IPAddr destinationAddress = (IPAddr)targetEndpoint.ipv4.value;
-		replyCount = icmpApi->IcmpSendEcho2(icmpHandle, fpl_null, fpl_null, fpl_null, destinationAddress, request, requestSize, fpl_null, reply, replyBufferSize, icmpTimeout);
+		if (icmpApi->IcmpSendEcho2 != fpl_null) {
+			replyCount = icmpApi->IcmpSendEcho2(icmpHandle, fpl_null, fpl_null, fpl_null, destinationAddress, request, requestSize, fpl_null, reply, replyBufferSize, icmpTimeout);
+		} else {
+			replyCount = icmpApi->IcmpSendEcho(icmpHandle, destinationAddress, request, requestSize, fpl_null, reply, replyBufferSize, icmpTimeout);
+		}
 	}
 	fplTimestamp replyTime = fplTimestampQuery();
 	DWORD icmpStatus = IP_SUCCESS;
