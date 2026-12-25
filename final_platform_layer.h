@@ -187,6 +187,7 @@ SOFTWARE.
 	- Exact refresh rates and the current mode of a display, under XWayland from DRM/KMS
 	- Move and resize by the window manager for windows with an own frame, resizing without black frames on X11 (_NET_WM_SYNC_REQUEST)
 	- Windows XP support
+	- Windows 98 support for console, files, threads and time (experimental)
 	- The number of threads is no longer limited by a fixed array
 	- Several bugfixes
 
@@ -231,6 +232,7 @@ SOFTWARE.
 	- Fixed: fplX86CPUCapabilities.hasEM64T read bit 29 of CPUID leaf 1 (thermal monitor) instead of the long mode bit of the extended leaf 0x80000001, so it was always false on AMD CPUs
 	- Fixed: fplCPUID(), fplCPUGetCapabilities() and fplSetDefaultGamepadSettings() crashed on a null pointer
 	- Changed: [Win32] Windows XP is the minimum now, functions of Windows Vista or higher are loaded at runtime
+	- New: [Win32] Console, files, threads and time work on Windows 98 (experimental), it needs unicows.dll
 	- New: [Win32] fplMillisecondsQuery() handles the GetTickCount() wraparound on Windows XP
 	- New: [Win32] fplLocaleFormat_ISO639 works on Windows XP
 	- Fixed: [Win32] fplGetSystemLocale(), fplGetUserLocale() and fplGetInputLocale() read an uninitialized buffer on failure
@@ -2227,6 +2229,7 @@ SOFTWARE.
 	- Windows XP SP3 or higher, functions of Windows Vista or higher are loaded at runtime
 		- Windows XP 32 bit: MinGW-w64 with the msvcrt runtime (-mcrtdll=msvcrt-os), or MSVC with the v141_xp toolset
 		- MSVC 19.28 or newer (required for C17) cannot build for Windows XP anymore
+	- Windows 98 SE (experimental): console, files, threads and time only, needs MinGW-w64 with the msvcrt runtime and unicows.dll (Microsoft Layer for Unicode)
 	- Linux 2.6 or higher
 	- Unix/BSD
 	- Raspberry Pi (Partially)
@@ -14202,6 +14205,360 @@ fpl_internal const char *fpl__Win32FormatGuidString(char *buffer, const size_t m
 	return(buffer);
 }
 
+//
+// Win32 Kernel32 (functions that are missing or do not work on every Windows)
+//
+#define FPL__FUNC_WIN32_KERNEL32_InitializeConditionVariable(name) VOID WINAPI name(void *ConditionVariable)
+typedef FPL__FUNC_WIN32_KERNEL32_InitializeConditionVariable(fpl__win32_kernel_func_InitializeConditionVariable);
+#define FPL__FUNC_WIN32_KERNEL32_SleepConditionVariableCS(name) BOOL WINAPI name(void *ConditionVariable, CRITICAL_SECTION *CriticalSection, DWORD dwMilliseconds)
+typedef FPL__FUNC_WIN32_KERNEL32_SleepConditionVariableCS(fpl__win32_kernel_func_SleepConditionVariableCS);
+#define FPL__FUNC_WIN32_KERNEL32_WakeConditionVariable(name) VOID WINAPI name(void *ConditionVariable)
+typedef FPL__FUNC_WIN32_KERNEL32_WakeConditionVariable(fpl__win32_kernel_func_WakeConditionVariable);
+#define FPL__FUNC_WIN32_KERNEL32_WakeAllConditionVariable(name) VOID WINAPI name(void *ConditionVariable)
+typedef FPL__FUNC_WIN32_KERNEL32_WakeAllConditionVariable(fpl__win32_kernel_func_WakeAllConditionVariable);
+#define FPL__FUNC_WIN32_KERNEL32_GetTickCount64(name) ULONGLONG WINAPI name(void)
+typedef FPL__FUNC_WIN32_KERNEL32_GetTickCount64(fpl__win32_kernel_func_GetTickCount64);
+#define FPL__FUNC_WIN32_KERNEL32_InitializeProcThreadAttributeList(name) BOOL WINAPI name(void *lpAttributeList, DWORD dwAttributeCount, DWORD dwFlags, SIZE_T *lpSize)
+typedef FPL__FUNC_WIN32_KERNEL32_InitializeProcThreadAttributeList(fpl__win32_kernel_func_InitializeProcThreadAttributeList);
+#define FPL__FUNC_WIN32_KERNEL32_UpdateProcThreadAttribute(name) BOOL WINAPI name(void *lpAttributeList, DWORD dwFlags, DWORD_PTR Attribute, void *lpValue, SIZE_T cbSize, void *lpPreviousValue, SIZE_T *lpReturnSize)
+typedef FPL__FUNC_WIN32_KERNEL32_UpdateProcThreadAttribute(fpl__win32_kernel_func_UpdateProcThreadAttribute);
+#define FPL__FUNC_WIN32_KERNEL32_DeleteProcThreadAttributeList(name) VOID WINAPI name(void *lpAttributeList)
+typedef FPL__FUNC_WIN32_KERNEL32_DeleteProcThreadAttributeList(fpl__win32_kernel_func_DeleteProcThreadAttributeList);
+#define FPL__FUNC_WIN32_KERNEL32_CancelIoEx(name) BOOL WINAPI name(HANDLE hFile, LPOVERLAPPED lpOverlapped)
+typedef FPL__FUNC_WIN32_KERNEL32_CancelIoEx(fpl__win32_kernel_func_CancelIoEx);
+
+// Functions of Windows 2000 or higher
+#define FPL__FUNC_WIN32_KERNEL32_ConvertFiberToThread(name) BOOL WINAPI name(void)
+typedef FPL__FUNC_WIN32_KERNEL32_ConvertFiberToThread(fpl__win32_kernel_func_ConvertFiberToThread);
+#define FPL__FUNC_WIN32_KERNEL32_GetConsoleWindow(name) HWND WINAPI name(void)
+typedef FPL__FUNC_WIN32_KERNEL32_GetConsoleWindow(fpl__win32_kernel_func_GetConsoleWindow);
+#define FPL__FUNC_WIN32_KERNEL32_GetFileSizeEx(name) BOOL WINAPI name(HANDLE hFile, PLARGE_INTEGER lpFileSize)
+typedef FPL__FUNC_WIN32_KERNEL32_GetFileSizeEx(fpl__win32_kernel_func_GetFileSizeEx);
+#define FPL__FUNC_WIN32_KERNEL32_SetFilePointerEx(name) BOOL WINAPI name(HANDLE hFile, LARGE_INTEGER liDistanceToMove, PLARGE_INTEGER lpNewFilePointer, DWORD dwMoveMethod)
+typedef FPL__FUNC_WIN32_KERNEL32_SetFilePointerEx(fpl__win32_kernel_func_SetFilePointerEx);
+#define FPL__FUNC_WIN32_KERNEL32_GlobalMemoryStatusEx(name) BOOL WINAPI name(LPMEMORYSTATUSEX lpBuffer)
+typedef FPL__FUNC_WIN32_KERNEL32_GlobalMemoryStatusEx(fpl__win32_kernel_func_GlobalMemoryStatusEx);
+#define FPL__FUNC_WIN32_KERNEL32_IsWow64Process(name) BOOL WINAPI name(HANDLE hProcess, PBOOL Wow64Process)
+typedef FPL__FUNC_WIN32_KERNEL32_IsWow64Process(fpl__win32_kernel_func_IsWow64Process);
+#define FPL__FUNC_WIN32_KERNEL32_GetNativeSystemInfo(name) VOID WINAPI name(LPSYSTEM_INFO lpSystemInfo)
+typedef FPL__FUNC_WIN32_KERNEL32_GetNativeSystemInfo(fpl__win32_kernel_func_GetNativeSystemInfo);
+#define FPL__FUNC_WIN32_KERNEL32_CreateJobObjectW(name) HANDLE WINAPI name(LPSECURITY_ATTRIBUTES lpJobAttributes, LPCWSTR lpName)
+typedef FPL__FUNC_WIN32_KERNEL32_CreateJobObjectW(fpl__win32_kernel_func_CreateJobObjectW);
+#define FPL__FUNC_WIN32_KERNEL32_SetInformationJobObject(name) BOOL WINAPI name(HANDLE hJob, JOBOBJECTINFOCLASS JobObjectInformationClass, LPVOID lpJobObjectInformation, DWORD cbJobObjectInformationLength)
+typedef FPL__FUNC_WIN32_KERNEL32_SetInformationJobObject(fpl__win32_kernel_func_SetInformationJobObject);
+#define FPL__FUNC_WIN32_KERNEL32_AssignProcessToJobObject(name) BOOL WINAPI name(HANDLE hJob, HANDLE hProcess)
+typedef FPL__FUNC_WIN32_KERNEL32_AssignProcessToJobObject(fpl__win32_kernel_func_AssignProcessToJobObject);
+#define FPL__FUNC_WIN32_KERNEL32_TerminateJobObject(name) BOOL WINAPI name(HANDLE hJob, UINT uExitCode)
+typedef FPL__FUNC_WIN32_KERNEL32_TerminateJobObject(fpl__win32_kernel_func_TerminateJobObject);
+// Unicode functions, Windows 95/98/ME exports them from kernel32.dll as well, but they only fail there
+#define FPL__FUNC_WIN32_KERNEL32_CopyFileW(name) BOOL WINAPI name(LPCWSTR lpExistingFileName, LPCWSTR lpNewFileName, BOOL bFailIfExists)
+typedef FPL__FUNC_WIN32_KERNEL32_CopyFileW(fpl__win32_kernel_func_CopyFileW);
+#define FPL__FUNC_WIN32_KERNEL32_CreateDirectoryW(name) BOOL WINAPI name(LPCWSTR lpPathName, LPSECURITY_ATTRIBUTES lpSecurityAttributes)
+typedef FPL__FUNC_WIN32_KERNEL32_CreateDirectoryW(fpl__win32_kernel_func_CreateDirectoryW);
+#define FPL__FUNC_WIN32_KERNEL32_CreateFileW(name) HANDLE WINAPI name(LPCWSTR lpFileName, DWORD dwDesiredAccess, DWORD dwShareMode, LPSECURITY_ATTRIBUTES lpSecurityAttributes, DWORD dwCreationDisposition, DWORD dwFlagsAndAttributes, HANDLE hTemplateFile)
+typedef FPL__FUNC_WIN32_KERNEL32_CreateFileW(fpl__win32_kernel_func_CreateFileW);
+#define FPL__FUNC_WIN32_KERNEL32_CreateProcessW(name) BOOL WINAPI name(LPCWSTR lpApplicationName, LPWSTR lpCommandLine, LPSECURITY_ATTRIBUTES lpProcessAttributes, LPSECURITY_ATTRIBUTES lpThreadAttributes, BOOL bInheritHandles, DWORD dwCreationFlags, LPVOID lpEnvironment, LPCWSTR lpCurrentDirectory, LPSTARTUPINFOW lpStartupInfo, LPPROCESS_INFORMATION lpProcessInformation)
+typedef FPL__FUNC_WIN32_KERNEL32_CreateProcessW(fpl__win32_kernel_func_CreateProcessW);
+#define FPL__FUNC_WIN32_KERNEL32_DeleteFileW(name) BOOL WINAPI name(LPCWSTR lpFileName)
+typedef FPL__FUNC_WIN32_KERNEL32_DeleteFileW(fpl__win32_kernel_func_DeleteFileW);
+#define FPL__FUNC_WIN32_KERNEL32_FindFirstFileW(name) HANDLE WINAPI name(LPCWSTR lpFileName, LPWIN32_FIND_DATAW lpFindFileData)
+typedef FPL__FUNC_WIN32_KERNEL32_FindFirstFileW(fpl__win32_kernel_func_FindFirstFileW);
+#define FPL__FUNC_WIN32_KERNEL32_FindNextFileW(name) BOOL WINAPI name(HANDLE hFindFile, LPWIN32_FIND_DATAW lpFindFileData)
+typedef FPL__FUNC_WIN32_KERNEL32_FindNextFileW(fpl__win32_kernel_func_FindNextFileW);
+#define FPL__FUNC_WIN32_KERNEL32_GetEnvironmentVariableW(name) DWORD WINAPI name(LPCWSTR lpName, LPWSTR lpBuffer, DWORD nSize)
+typedef FPL__FUNC_WIN32_KERNEL32_GetEnvironmentVariableW(fpl__win32_kernel_func_GetEnvironmentVariableW);
+#define FPL__FUNC_WIN32_KERNEL32_GetFullPathNameW(name) DWORD WINAPI name(LPCWSTR lpFileName, DWORD nBufferLength, LPWSTR lpBuffer, LPWSTR *lpFilePart)
+typedef FPL__FUNC_WIN32_KERNEL32_GetFullPathNameW(fpl__win32_kernel_func_GetFullPathNameW);
+#define FPL__FUNC_WIN32_KERNEL32_GetLocaleInfoW(name) int WINAPI name(LCID Locale, LCTYPE LCType, LPWSTR lpLCData, int cchData)
+typedef FPL__FUNC_WIN32_KERNEL32_GetLocaleInfoW(fpl__win32_kernel_func_GetLocaleInfoW);
+#define FPL__FUNC_WIN32_KERNEL32_GetModuleFileNameW(name) DWORD WINAPI name(HMODULE hModule, LPWSTR lpFilename, DWORD nSize)
+typedef FPL__FUNC_WIN32_KERNEL32_GetModuleFileNameW(fpl__win32_kernel_func_GetModuleFileNameW);
+#define FPL__FUNC_WIN32_KERNEL32_LoadLibraryW(name) HMODULE WINAPI name(LPCWSTR lpLibFileName)
+typedef FPL__FUNC_WIN32_KERNEL32_LoadLibraryW(fpl__win32_kernel_func_LoadLibraryW);
+#define FPL__FUNC_WIN32_KERNEL32_MoveFileW(name) BOOL WINAPI name(LPCWSTR lpExistingFileName, LPCWSTR lpNewFileName)
+typedef FPL__FUNC_WIN32_KERNEL32_MoveFileW(fpl__win32_kernel_func_MoveFileW);
+#define FPL__FUNC_WIN32_KERNEL32_OutputDebugStringW(name) VOID WINAPI name(LPCWSTR lpOutputString)
+typedef FPL__FUNC_WIN32_KERNEL32_OutputDebugStringW(fpl__win32_kernel_func_OutputDebugStringW);
+#define FPL__FUNC_WIN32_KERNEL32_RemoveDirectoryW(name) BOOL WINAPI name(LPCWSTR lpPathName)
+typedef FPL__FUNC_WIN32_KERNEL32_RemoveDirectoryW(fpl__win32_kernel_func_RemoveDirectoryW);
+#define FPL__FUNC_WIN32_KERNEL32_SetConsoleTitleW(name) BOOL WINAPI name(LPCWSTR lpConsoleTitle)
+typedef FPL__FUNC_WIN32_KERNEL32_SetConsoleTitleW(fpl__win32_kernel_func_SetConsoleTitleW);
+#define FPL__FUNC_WIN32_KERNEL32_WriteConsoleW(name) BOOL WINAPI name(HANDLE hConsoleOutput, CONST VOID *lpBuffer, DWORD nNumberOfCharsToWrite, LPDWORD lpNumberOfCharsWritten, LPVOID lpReserved)
+typedef FPL__FUNC_WIN32_KERNEL32_WriteConsoleW(fpl__win32_kernel_func_WriteConsoleW);
+#define FPL__FUNC_WIN32_KERNEL32_lstrcmpW(name) int WINAPI name(LPCWSTR lpString1, LPCWSTR lpString2)
+typedef FPL__FUNC_WIN32_KERNEL32_lstrcmpW(fpl__win32_kernel_func_lstrcmpW);
+#define FPL__FUNC_WIN32_KERNEL32_lstrcpynW(name) LPWSTR WINAPI name(LPWSTR lpString1, LPCWSTR lpString2, int iMaxLength)
+typedef FPL__FUNC_WIN32_KERNEL32_lstrcpynW(fpl__win32_kernel_func_lstrcpynW);
+
+// Functions that not every Windows has are looked up at runtime, so the executable still starts on Windows 98 and XP - a missing function stays null.
+// The Unicode functions are never null, they come from kernel32.dll or on Windows 95/98/ME from unicows.dll (Microsoft Layer for Unicode).
+typedef struct fpl__Win32KernelApi {
+	fpl__win32_kernel_func_InitializeConditionVariable *InitializeConditionVariable;
+	fpl__win32_kernel_func_SleepConditionVariableCS *SleepConditionVariableCS;
+	fpl__win32_kernel_func_WakeConditionVariable *WakeConditionVariable;
+	fpl__win32_kernel_func_WakeAllConditionVariable *WakeAllConditionVariable;
+	fpl__win32_kernel_func_GetTickCount64 *GetTickCount64;
+	fpl__win32_kernel_func_InitializeProcThreadAttributeList *InitializeProcThreadAttributeList;
+	fpl__win32_kernel_func_UpdateProcThreadAttribute *UpdateProcThreadAttribute;
+	fpl__win32_kernel_func_DeleteProcThreadAttributeList *DeleteProcThreadAttributeList;
+	fpl__win32_kernel_func_CancelIoEx *CancelIoEx;
+	fpl__win32_kernel_func_ConvertFiberToThread *ConvertFiberToThread;
+	fpl__win32_kernel_func_GetConsoleWindow *GetConsoleWindow;
+	fpl__win32_kernel_func_GetFileSizeEx *GetFileSizeEx;
+	fpl__win32_kernel_func_SetFilePointerEx *SetFilePointerEx;
+	fpl__win32_kernel_func_GlobalMemoryStatusEx *GlobalMemoryStatusEx;
+	fpl__win32_kernel_func_IsWow64Process *IsWow64Process;
+	fpl__win32_kernel_func_GetNativeSystemInfo *GetNativeSystemInfo;
+	fpl__win32_kernel_func_CreateJobObjectW *CreateJobObjectW;
+	fpl__win32_kernel_func_SetInformationJobObject *SetInformationJobObject;
+	fpl__win32_kernel_func_AssignProcessToJobObject *AssignProcessToJobObject;
+	fpl__win32_kernel_func_TerminateJobObject *TerminateJobObject;
+	fpl__win32_kernel_func_CopyFileW *CopyFileW;
+	fpl__win32_kernel_func_CreateDirectoryW *CreateDirectoryW;
+	fpl__win32_kernel_func_CreateFileW *CreateFileW;
+	fpl__win32_kernel_func_CreateProcessW *CreateProcessW;
+	fpl__win32_kernel_func_DeleteFileW *DeleteFileW;
+	fpl__win32_kernel_func_FindFirstFileW *FindFirstFileW;
+	fpl__win32_kernel_func_FindNextFileW *FindNextFileW;
+	fpl__win32_kernel_func_GetEnvironmentVariableW *GetEnvironmentVariableW;
+	fpl__win32_kernel_func_GetFullPathNameW *GetFullPathNameW;
+	fpl__win32_kernel_func_GetLocaleInfoW *GetLocaleInfoW;
+	fpl__win32_kernel_func_GetModuleFileNameW *GetModuleFileNameW;
+	fpl__win32_kernel_func_LoadLibraryW *LoadLibraryW;
+	fpl__win32_kernel_func_MoveFileW *MoveFileW;
+	fpl__win32_kernel_func_OutputDebugStringW *OutputDebugStringW;
+	fpl__win32_kernel_func_RemoveDirectoryW *RemoveDirectoryW;
+	fpl__win32_kernel_func_SetConsoleTitleW *SetConsoleTitleW;
+	fpl__win32_kernel_func_WriteConsoleW *WriteConsoleW;
+	fpl__win32_kernel_func_lstrcmpW *lstrcmpW;
+	fpl__win32_kernel_func_lstrcpynW *lstrcpynW;
+	//! The Microsoft Layer for Unicode, loaded on Windows 95/98/ME only and never released.
+	HMODULE unicodeLayerLibrary;
+	fpl_b32 isWindows9x;
+	fpl_b32 hasConditionVariables;
+	fpl_b32 hasProcThreadAttributes;
+} fpl__Win32KernelApi;
+
+typedef enum fpl__Win32KernelApiState {
+	fpl__Win32KernelApiState_Unresolved = 0,
+	fpl__Win32KernelApiState_Resolving,
+	fpl__Win32KernelApiState_Resolved,
+} fpl__Win32KernelApiState;
+
+// Resolved on first use, because threading and timings work without fplPlatformInit()
+fpl_globalvar fpl__Win32KernelApi fpl__global__Win32KernelApi = fplZeroInit;
+fpl_globalvar volatile int32_t fpl__global__Win32KernelApiState = fpl__Win32KernelApiState_Unresolved;
+
+#define FPL__WIN32_GET_KERNEL_FUNCTION_ADDRESS(libHandle, target, type, name) \
+	(target)->name = (type *)(void *)GetProcAddress(libHandle, #name)
+
+// The highest bit of GetVersion() is set on Windows 95/98/ME only
+#define FPL__WIN32_VERSION_WINDOWS_9X_FLAG 0x80000000
+#define FPL__WIN32_UNICODE_LAYER_LIBRARY_NAME "unicows.dll"
+
+// Looks up a function in the library, on Windows 95/98/ME the Unicode variants come from the Unicode layer (null) when it has them
+fpl_internal FARPROC fpl__Win32LookupFunction(HMODULE unicodeLayerLibrary, HMODULE library, const char *name) {
+	size_t nameLength = fplGetStringLength(name);
+	bool isUnicodeFunction = (nameLength > 0) && (name[nameLength - 1] == 'W');
+	if ((unicodeLayerLibrary != fpl_null) && isUnicodeFunction) {
+		FARPROC layerFunction = GetProcAddress(unicodeLayerLibrary, name);
+		if (layerFunction != fpl_null) {
+			return(layerFunction);
+		}
+	}
+	FARPROC result = GetProcAddress(library, name);
+	return(result);
+}
+
+#define FPL__WIN32_GET_KERNEL_UNICODE_FUNCTION_ADDRESS(libHandle, target, type, name) \
+	(target)->name = (type *)(void *)fpl__Win32LookupFunction((target)->unicodeLayerLibrary, libHandle, #name)
+
+// Never logs anything, because the debug output needs the functions that are resolved here
+fpl_internal void fpl__Win32ResolveKernelApi(fpl__Win32KernelApi *kernelApi) {
+	// kernel32.dll is part of every process, so it is never loaded or released here
+	HMODULE kernelLibrary = GetModuleHandleA("kernel32.dll");
+	if (kernelLibrary == fpl_null) {
+		return;
+	}
+	DWORD windowsVersion = GetVersion();
+	kernelApi->isWindows9x = (windowsVersion & FPL__WIN32_VERSION_WINDOWS_9X_FLAG) == FPL__WIN32_VERSION_WINDOWS_9X_FLAG;
+	if (kernelApi->isWindows9x) {
+		kernelApi->unicodeLayerLibrary = LoadLibraryA(FPL__WIN32_UNICODE_LAYER_LIBRARY_NAME);
+	}
+	FPL__WIN32_GET_KERNEL_FUNCTION_ADDRESS(kernelLibrary, kernelApi, fpl__win32_kernel_func_InitializeConditionVariable, InitializeConditionVariable);
+	FPL__WIN32_GET_KERNEL_FUNCTION_ADDRESS(kernelLibrary, kernelApi, fpl__win32_kernel_func_SleepConditionVariableCS, SleepConditionVariableCS);
+	FPL__WIN32_GET_KERNEL_FUNCTION_ADDRESS(kernelLibrary, kernelApi, fpl__win32_kernel_func_WakeConditionVariable, WakeConditionVariable);
+	FPL__WIN32_GET_KERNEL_FUNCTION_ADDRESS(kernelLibrary, kernelApi, fpl__win32_kernel_func_WakeAllConditionVariable, WakeAllConditionVariable);
+	FPL__WIN32_GET_KERNEL_FUNCTION_ADDRESS(kernelLibrary, kernelApi, fpl__win32_kernel_func_GetTickCount64, GetTickCount64);
+	FPL__WIN32_GET_KERNEL_FUNCTION_ADDRESS(kernelLibrary, kernelApi, fpl__win32_kernel_func_InitializeProcThreadAttributeList, InitializeProcThreadAttributeList);
+	FPL__WIN32_GET_KERNEL_FUNCTION_ADDRESS(kernelLibrary, kernelApi, fpl__win32_kernel_func_UpdateProcThreadAttribute, UpdateProcThreadAttribute);
+	FPL__WIN32_GET_KERNEL_FUNCTION_ADDRESS(kernelLibrary, kernelApi, fpl__win32_kernel_func_DeleteProcThreadAttributeList, DeleteProcThreadAttributeList);
+	FPL__WIN32_GET_KERNEL_FUNCTION_ADDRESS(kernelLibrary, kernelApi, fpl__win32_kernel_func_CancelIoEx, CancelIoEx);
+	FPL__WIN32_GET_KERNEL_FUNCTION_ADDRESS(kernelLibrary, kernelApi, fpl__win32_kernel_func_ConvertFiberToThread, ConvertFiberToThread);
+	FPL__WIN32_GET_KERNEL_FUNCTION_ADDRESS(kernelLibrary, kernelApi, fpl__win32_kernel_func_GetConsoleWindow, GetConsoleWindow);
+	FPL__WIN32_GET_KERNEL_FUNCTION_ADDRESS(kernelLibrary, kernelApi, fpl__win32_kernel_func_GetFileSizeEx, GetFileSizeEx);
+	FPL__WIN32_GET_KERNEL_FUNCTION_ADDRESS(kernelLibrary, kernelApi, fpl__win32_kernel_func_SetFilePointerEx, SetFilePointerEx);
+	FPL__WIN32_GET_KERNEL_FUNCTION_ADDRESS(kernelLibrary, kernelApi, fpl__win32_kernel_func_GlobalMemoryStatusEx, GlobalMemoryStatusEx);
+	FPL__WIN32_GET_KERNEL_FUNCTION_ADDRESS(kernelLibrary, kernelApi, fpl__win32_kernel_func_IsWow64Process, IsWow64Process);
+	FPL__WIN32_GET_KERNEL_FUNCTION_ADDRESS(kernelLibrary, kernelApi, fpl__win32_kernel_func_GetNativeSystemInfo, GetNativeSystemInfo);
+	FPL__WIN32_GET_KERNEL_FUNCTION_ADDRESS(kernelLibrary, kernelApi, fpl__win32_kernel_func_CreateJobObjectW, CreateJobObjectW);
+	FPL__WIN32_GET_KERNEL_FUNCTION_ADDRESS(kernelLibrary, kernelApi, fpl__win32_kernel_func_SetInformationJobObject, SetInformationJobObject);
+	FPL__WIN32_GET_KERNEL_FUNCTION_ADDRESS(kernelLibrary, kernelApi, fpl__win32_kernel_func_AssignProcessToJobObject, AssignProcessToJobObject);
+	FPL__WIN32_GET_KERNEL_FUNCTION_ADDRESS(kernelLibrary, kernelApi, fpl__win32_kernel_func_TerminateJobObject, TerminateJobObject);
+	FPL__WIN32_GET_KERNEL_UNICODE_FUNCTION_ADDRESS(kernelLibrary, kernelApi, fpl__win32_kernel_func_CopyFileW, CopyFileW);
+	FPL__WIN32_GET_KERNEL_UNICODE_FUNCTION_ADDRESS(kernelLibrary, kernelApi, fpl__win32_kernel_func_CreateDirectoryW, CreateDirectoryW);
+	FPL__WIN32_GET_KERNEL_UNICODE_FUNCTION_ADDRESS(kernelLibrary, kernelApi, fpl__win32_kernel_func_CreateFileW, CreateFileW);
+	FPL__WIN32_GET_KERNEL_UNICODE_FUNCTION_ADDRESS(kernelLibrary, kernelApi, fpl__win32_kernel_func_CreateProcessW, CreateProcessW);
+	FPL__WIN32_GET_KERNEL_UNICODE_FUNCTION_ADDRESS(kernelLibrary, kernelApi, fpl__win32_kernel_func_DeleteFileW, DeleteFileW);
+	FPL__WIN32_GET_KERNEL_UNICODE_FUNCTION_ADDRESS(kernelLibrary, kernelApi, fpl__win32_kernel_func_FindFirstFileW, FindFirstFileW);
+	FPL__WIN32_GET_KERNEL_UNICODE_FUNCTION_ADDRESS(kernelLibrary, kernelApi, fpl__win32_kernel_func_FindNextFileW, FindNextFileW);
+	FPL__WIN32_GET_KERNEL_UNICODE_FUNCTION_ADDRESS(kernelLibrary, kernelApi, fpl__win32_kernel_func_GetEnvironmentVariableW, GetEnvironmentVariableW);
+	FPL__WIN32_GET_KERNEL_UNICODE_FUNCTION_ADDRESS(kernelLibrary, kernelApi, fpl__win32_kernel_func_GetFullPathNameW, GetFullPathNameW);
+	FPL__WIN32_GET_KERNEL_UNICODE_FUNCTION_ADDRESS(kernelLibrary, kernelApi, fpl__win32_kernel_func_GetLocaleInfoW, GetLocaleInfoW);
+	FPL__WIN32_GET_KERNEL_UNICODE_FUNCTION_ADDRESS(kernelLibrary, kernelApi, fpl__win32_kernel_func_GetModuleFileNameW, GetModuleFileNameW);
+	FPL__WIN32_GET_KERNEL_UNICODE_FUNCTION_ADDRESS(kernelLibrary, kernelApi, fpl__win32_kernel_func_LoadLibraryW, LoadLibraryW);
+	FPL__WIN32_GET_KERNEL_UNICODE_FUNCTION_ADDRESS(kernelLibrary, kernelApi, fpl__win32_kernel_func_MoveFileW, MoveFileW);
+	FPL__WIN32_GET_KERNEL_UNICODE_FUNCTION_ADDRESS(kernelLibrary, kernelApi, fpl__win32_kernel_func_OutputDebugStringW, OutputDebugStringW);
+	FPL__WIN32_GET_KERNEL_UNICODE_FUNCTION_ADDRESS(kernelLibrary, kernelApi, fpl__win32_kernel_func_RemoveDirectoryW, RemoveDirectoryW);
+	FPL__WIN32_GET_KERNEL_UNICODE_FUNCTION_ADDRESS(kernelLibrary, kernelApi, fpl__win32_kernel_func_SetConsoleTitleW, SetConsoleTitleW);
+	FPL__WIN32_GET_KERNEL_UNICODE_FUNCTION_ADDRESS(kernelLibrary, kernelApi, fpl__win32_kernel_func_WriteConsoleW, WriteConsoleW);
+	FPL__WIN32_GET_KERNEL_UNICODE_FUNCTION_ADDRESS(kernelLibrary, kernelApi, fpl__win32_kernel_func_lstrcmpW, lstrcmpW);
+	FPL__WIN32_GET_KERNEL_UNICODE_FUNCTION_ADDRESS(kernelLibrary, kernelApi, fpl__win32_kernel_func_lstrcpynW, lstrcpynW);
+	kernelApi->hasConditionVariables = (kernelApi->InitializeConditionVariable != fpl_null) && (kernelApi->SleepConditionVariableCS != fpl_null) && (kernelApi->WakeConditionVariable != fpl_null) && (kernelApi->WakeAllConditionVariable != fpl_null);
+	kernelApi->hasProcThreadAttributes = (kernelApi->InitializeProcThreadAttributeList != fpl_null) && (kernelApi->UpdateProcThreadAttribute != fpl_null) && (kernelApi->DeleteProcThreadAttributeList != fpl_null);
+}
+
+fpl_internal const fpl__Win32KernelApi *fpl__Win32GetKernelApi(void) {
+	int32_t state = fplAtomicLoadS32(&fpl__global__Win32KernelApiState);
+	if (state == fpl__Win32KernelApiState_Resolved) {
+		return(&fpl__global__Win32KernelApi);
+	}
+	bool isResolver = fplAtomicIsCompareAndSwapS32(&fpl__global__Win32KernelApiState, fpl__Win32KernelApiState_Unresolved, fpl__Win32KernelApiState_Resolving);
+	if (isResolver) {
+		fpl__Win32ResolveKernelApi(&fpl__global__Win32KernelApi);
+		fplAtomicStoreS32(&fpl__global__Win32KernelApiState, fpl__Win32KernelApiState_Resolved);
+	} else {
+		// Another thread resolves the functions right now, that takes only a few microseconds
+		while (fplAtomicLoadS32(&fpl__global__Win32KernelApiState) != fpl__Win32KernelApiState_Resolved) {
+			Sleep(0);
+		}
+	}
+	return(&fpl__global__Win32KernelApi);
+}
+
+// Looks up a function of any system library, on Windows 95/98/ME the Unicode variants come from the Unicode layer
+fpl_internal FARPROC fpl__Win32GetFunctionAddress(HMODULE library, const char *name) {
+	const fpl__Win32KernelApi *kernelApi = fpl__Win32GetKernelApi();
+	FARPROC result = fpl__Win32LookupFunction(kernelApi->unicodeLayerLibrary, library, name);
+	return(result);
+}
+
+// Windows 95/98/ME has no GetFileSizeEx
+fpl_internal bool fpl__Win32GetFileSize(HANDLE fileHandle, LARGE_INTEGER *outSize) {
+	const fpl__Win32KernelApi *kernelApi = fpl__Win32GetKernelApi();
+	if (kernelApi->GetFileSizeEx != fpl_null) {
+		bool result = kernelApi->GetFileSizeEx(fileHandle, outSize) == TRUE;
+		return(result);
+	}
+	DWORD highSize = 0;
+	SetLastError(NO_ERROR);
+	DWORD lowSize = GetFileSize(fileHandle, &highSize);
+	if ((lowSize == INVALID_FILE_SIZE) && (GetLastError() != NO_ERROR)) {
+		return(false);
+	}
+	outSize->LowPart = lowSize;
+	outSize->HighPart = (LONG)highSize;
+	return(true);
+}
+
+// Windows 95/98/ME has no SetFilePointerEx
+fpl_internal bool fpl__Win32SetFilePosition(HANDLE fileHandle, const LARGE_INTEGER distance, LARGE_INTEGER *outPosition, const DWORD moveMethod) {
+	const fpl__Win32KernelApi *kernelApi = fpl__Win32GetKernelApi();
+	if (kernelApi->SetFilePointerEx != fpl_null) {
+		bool result = kernelApi->SetFilePointerEx(fileHandle, distance, outPosition, moveMethod) == TRUE;
+		return(result);
+	}
+	LONG highPosition = distance.HighPart;
+	SetLastError(NO_ERROR);
+	DWORD lowPosition = SetFilePointer(fileHandle, (LONG)distance.LowPart, &highPosition, moveMethod);
+	if ((lowPosition == INVALID_SET_FILE_POINTER) && (GetLastError() != NO_ERROR)) {
+		return(false);
+	}
+	outPosition->LowPart = lowPosition;
+	outPosition->HighPart = highPosition;
+	return(true);
+}
+
+// Keeps child processes from inheriting the handle. Windows 95/98/ME has no SetHandleInformation, there the handle is replaced by a duplicate that is not inheritable.
+fpl_internal bool fpl__Win32DisableHandleInheritance(HANDLE *handle) {
+	const fpl__Win32KernelApi *kernelApi = fpl__Win32GetKernelApi();
+	if (!kernelApi->isWindows9x) {
+		bool result = SetHandleInformation(*handle, HANDLE_FLAG_INHERIT, 0) == TRUE;
+		return(result);
+	}
+	HANDLE currentProcess = GetCurrentProcess();
+	HANDLE privateHandle = fpl_null;
+	if (!DuplicateHandle(currentProcess, *handle, currentProcess, &privateHandle, 0, FALSE, DUPLICATE_SAME_ACCESS)) {
+		return(false);
+	}
+	CloseHandle(*handle);
+	*handle = privateHandle;
+	return(true);
+}
+
+// Windows 95/98/ME has no working TryEnterCriticalSection, there the storage of the critical section holds the handle of a recursive kernel mutex instead
+fpl_internal bool fpl__Win32CriticalSectionInit(CRITICAL_SECTION *criticalSection) {
+	const fpl__Win32KernelApi *kernelApi = fpl__Win32GetKernelApi();
+	if (!kernelApi->isWindows9x) {
+		InitializeCriticalSection(criticalSection);
+		return(true);
+	}
+	HANDLE mutexHandle = CreateMutexA(fpl_null, FALSE, fpl_null);
+	*(HANDLE *)criticalSection = mutexHandle;
+	return(mutexHandle != fpl_null);
+}
+
+fpl_internal void fpl__Win32CriticalSectionRelease(CRITICAL_SECTION *criticalSection) {
+	const fpl__Win32KernelApi *kernelApi = fpl__Win32GetKernelApi();
+	if (kernelApi->isWindows9x) {
+		HANDLE mutexHandle = *(HANDLE *)criticalSection;
+		CloseHandle(mutexHandle);
+	} else {
+		DeleteCriticalSection(criticalSection);
+	}
+}
+
+fpl_internal void fpl__Win32CriticalSectionEnter(CRITICAL_SECTION *criticalSection) {
+	const fpl__Win32KernelApi *kernelApi = fpl__Win32GetKernelApi();
+	if (kernelApi->isWindows9x) {
+		HANDLE mutexHandle = *(HANDLE *)criticalSection;
+		WaitForSingleObject(mutexHandle, INFINITE);
+	} else {
+		EnterCriticalSection(criticalSection);
+	}
+}
+
+fpl_internal bool fpl__Win32CriticalSectionTryEnter(CRITICAL_SECTION *criticalSection) {
+	const fpl__Win32KernelApi *kernelApi = fpl__Win32GetKernelApi();
+	if (kernelApi->isWindows9x) {
+		HANDLE mutexHandle = *(HANDLE *)criticalSection;
+		DWORD waitResult = WaitForSingleObject(mutexHandle, 0);
+		return((waitResult == WAIT_OBJECT_0) || (waitResult == WAIT_ABANDONED));
+	}
+	bool result = TryEnterCriticalSection(criticalSection) == TRUE;
+	return(result);
+}
+
+fpl_internal void fpl__Win32CriticalSectionLeave(CRITICAL_SECTION *criticalSection) {
+	const fpl__Win32KernelApi *kernelApi = fpl__Win32GetKernelApi();
+	if (kernelApi->isWindows9x) {
+		HANDLE mutexHandle = *(HANDLE *)criticalSection;
+		ReleaseMutex(mutexHandle);
+	} else {
+		LeaveCriticalSection(criticalSection);
+	}
+}
+
 // Little macro to not write 5 lines of code all the time
 #define FPL__WIN32_LOAD_LIBRARY_BREAK(mod, target, libName) \
 	(target) = LoadLibraryA(libName); \
@@ -14210,7 +14567,7 @@ fpl_internal const char *fpl__Win32FormatGuidString(char *buffer, const size_t m
 		break; \
 	}
 #define FPL__WIN32_GET_FUNCTION_ADDRESS_BREAK(mod, libHandle, libName, target, type, name) \
-	(target)->name = (type *)(void *)GetProcAddress(libHandle, #name); \
+	(target)->name = (type *)(void *)fpl__Win32GetFunctionAddress(libHandle, #name); \
 	if ((target)->name == fpl_null) { \
 		FPL__WARNING(mod, "Failed getting procedure address '%s' from library '%s'", #name, libName); \
 		break; \
@@ -14221,6 +14578,14 @@ fpl_internal const char *fpl__Win32FormatGuidString(char *buffer, const size_t m
 #else
 #	define FPL__WIN32_LOAD_LIBRARY(mod, target, libName)
 #	define FPL__WIN32_GET_FUNCTION_ADDRESS(mod, libHandle, libName, target, type, name) \
+		(target)->name = name
+#endif
+// A function that not every Windows has stays null, without runtime linking it is linked like all the others
+#if !defined(FPL_NO_RUNTIME_LINKING)
+#	define FPL__WIN32_GET_OPTIONAL_FUNCTION_ADDRESS(libHandle, target, type, name) \
+		(target)->name = (type *)(void *)fpl__Win32GetFunctionAddress(libHandle, #name)
+#else
+#	define FPL__WIN32_GET_OPTIONAL_FUNCTION_ADDRESS(libHandle, target, type, name) \
 		(target)->name = name
 #endif
 
@@ -14550,6 +14915,8 @@ typedef struct fpl__Win32GdiApi {
 
 typedef struct fpl__Win32ShellApi {
 	HMODULE shellLibrary;
+	//! The library of SHGetFolderPathW on Windows 98, null everywhere else.
+	HMODULE folderLibrary;
 	fpl__win32_func_SHGetFolderPathW *SHGetFolderPathW;
 	fpl__win32_func_DragQueryFileW *DragQueryFileW;
 	fpl__win32_func_DragAcceptFiles *DragAcceptFiles;
@@ -14741,6 +15108,9 @@ fpl_internal void fpl__Win32UnloadApi(fpl__Win32Api *wapi) {
 		FreeLibrary(wapi->user.userLibrary);
 	}
 	fplClearStruct(&wapi->user);
+	if (wapi->shell.folderLibrary != fpl_null) {
+		FreeLibrary(wapi->shell.folderLibrary);
+	}
 	if (wapi->shell.shellLibrary != fpl_null) {
 		FreeLibrary(wapi->shell.shellLibrary);
 	}
@@ -14758,7 +15128,14 @@ fpl_internal bool fpl__Win32LoadApi(fpl__Win32Api *wapi) {
 		HMODULE shellLibrary = fpl_null;
 		FPL__WIN32_LOAD_LIBRARY(FPL__MODULE_WIN32, shellLibrary, shellLibraryName);
 		wapi->shell.shellLibrary = shellLibrary;
-		FPL__WIN32_GET_FUNCTION_ADDRESS(FPL__MODULE_WIN32, shellLibrary, shellLibraryName, &wapi->shell, fpl__win32_func_SHGetFolderPathW, SHGetFolderPathW);
+		FPL__WIN32_GET_OPTIONAL_FUNCTION_ADDRESS(shellLibrary, &wapi->shell, fpl__win32_func_SHGetFolderPathW, SHGetFolderPathW);
+		if (wapi->shell.SHGetFolderPathW == fpl_null) {
+			// The shell32.dll of Windows 98 has no SHGetFolderPath, it comes with the Internet Explorer in its own library there
+			wapi->shell.folderLibrary = LoadLibraryA("shfolder.dll");
+			if (wapi->shell.folderLibrary != fpl_null) {
+				wapi->shell.SHGetFolderPathW = (fpl__win32_func_SHGetFolderPathW *)(void *)GetProcAddress(wapi->shell.folderLibrary, "SHGetFolderPathW");
+			}
+		}
 		FPL__WIN32_GET_FUNCTION_ADDRESS(FPL__MODULE_WIN32, shellLibrary, shellLibraryName, &wapi->shell, fpl__win32_func_DragQueryFileW, DragQueryFileW);
 		FPL__WIN32_GET_FUNCTION_ADDRESS(FPL__MODULE_WIN32, shellLibrary, shellLibraryName, &wapi->shell, fpl__win32_func_DragAcceptFiles, DragAcceptFiles);
 		FPL__WIN32_GET_FUNCTION_ADDRESS(FPL__MODULE_WIN32, shellLibrary, shellLibraryName, &wapi->shell, fpl__win32_func_DragFinish, DragFinish);
@@ -14827,12 +15204,12 @@ fpl_internal bool fpl__Win32LoadApi(fpl__Win32Api *wapi) {
 		FPL__WIN32_GET_FUNCTION_ADDRESS(FPL__MODULE_WIN32, userLibrary, userLibraryName, &wapi->user, fpl__win32_func_MonitorFromWindow, MonitorFromWindow);
 		FPL__WIN32_GET_FUNCTION_ADDRESS(FPL__MODULE_WIN32, userLibrary, userLibraryName, &wapi->user, fpl__win32_func_ClientToScreen, ClientToScreen);
 		FPL__WIN32_GET_FUNCTION_ADDRESS(FPL__MODULE_WIN32, userLibrary, userLibraryName, &wapi->user, fpl__win32_func_PtInRect, PtInRect);
-		FPL__WIN32_GET_FUNCTION_ADDRESS(FPL__MODULE_WIN32, userLibrary, userLibraryName, &wapi->user, fpl__win32_func_RegisterRawInputDevices, RegisterRawInputDevices);
-		FPL__WIN32_GET_FUNCTION_ADDRESS(FPL__MODULE_WIN32, userLibrary, userLibraryName, &wapi->user, fpl__win32_func_GetRawInputDeviceList, GetRawInputDeviceList);
-		FPL__WIN32_GET_FUNCTION_ADDRESS(FPL__MODULE_WIN32, userLibrary, userLibraryName, &wapi->user, fpl__win32_func_GetRawInputDeviceInfoW, GetRawInputDeviceInfoW);
+		FPL__WIN32_GET_OPTIONAL_FUNCTION_ADDRESS(userLibrary, &wapi->user, fpl__win32_func_RegisterRawInputDevices, RegisterRawInputDevices);
+		FPL__WIN32_GET_OPTIONAL_FUNCTION_ADDRESS(userLibrary, &wapi->user, fpl__win32_func_GetRawInputDeviceList, GetRawInputDeviceList);
+		FPL__WIN32_GET_OPTIONAL_FUNCTION_ADDRESS(userLibrary, &wapi->user, fpl__win32_func_GetRawInputDeviceInfoW, GetRawInputDeviceInfoW);
 		FPL__WIN32_GET_FUNCTION_ADDRESS(FPL__MODULE_WIN32, userLibrary, userLibraryName, &wapi->user, fpl__win32_func_ClipCursor, ClipCursor);
 		FPL__WIN32_GET_FUNCTION_ADDRESS(FPL__MODULE_WIN32, userLibrary, userLibraryName, &wapi->user, fpl__win32_func_GetClipCursor, GetClipCursor);
-		FPL__WIN32_GET_FUNCTION_ADDRESS(FPL__MODULE_WIN32, userLibrary, userLibraryName, &wapi->user, fpl__win32_func_GetRawInputData, GetRawInputData);
+		FPL__WIN32_GET_OPTIONAL_FUNCTION_ADDRESS(userLibrary, &wapi->user, fpl__win32_func_GetRawInputData, GetRawInputData);
 		FPL__WIN32_GET_FUNCTION_ADDRESS(FPL__MODULE_WIN32, userLibrary, userLibraryName, &wapi->user, fpl__win32_func_GetSystemMetrics, GetSystemMetrics);
 		FPL__WIN32_GET_FUNCTION_ADDRESS(FPL__MODULE_WIN32, userLibrary, userLibraryName, &wapi->user, fpl__win32_func_SetWindowsHookExW, SetWindowsHookExW);
 		FPL__WIN32_GET_FUNCTION_ADDRESS(FPL__MODULE_WIN32, userLibrary, userLibraryName, &wapi->user, fpl__win32_func_UnhookWindowsHookEx, UnhookWindowsHookEx);
@@ -14854,7 +15231,7 @@ fpl_internal bool fpl__Win32LoadApi(fpl__Win32Api *wapi) {
 		FPL__WIN32_GET_FUNCTION_ADDRESS(FPL__MODULE_WIN32, userLibrary, userLibraryName, &wapi->user, fpl__win32_func_SetTimer, SetTimer);
 		FPL__WIN32_GET_FUNCTION_ADDRESS(FPL__MODULE_WIN32, userLibrary, userLibraryName, &wapi->user, fpl__win32_func_GetSysColorBrush, GetSysColorBrush);
 		// The exact refresh rate of the current display mode, looked up without failing so the executable still starts before Windows 7. Without runtime linking user32.dll is linked, so it is loaded either way.
-		HMODULE displayConfigLibrary = GetModuleHandleW(L"user32.dll");
+		HMODULE displayConfigLibrary = GetModuleHandleA("user32.dll");
 		if (displayConfigLibrary != fpl_null) {
 			wapi->user.GetDisplayConfigBufferSizes = (fpl__win32_func_GetDisplayConfigBufferSizes *)(void *)GetProcAddress(displayConfigLibrary, "GetDisplayConfigBufferSizes");
 			wapi->user.QueryDisplayConfig = (fpl__win32_func_QueryDisplayConfig *)(void *)GetProcAddress(displayConfigLibrary, "QueryDisplayConfig");
@@ -18537,6 +18914,53 @@ fpl_internal bool fpl__IsZeroMemory(const void *memory, const size_t size) {
 //
 // Common Strings
 //
+// Decodes one code point from a UTF-8 sequence; writes it to outCodePoint and returns the bytes consumed, or 0 on a malformed/truncated sequence.
+fpl_internal size_t fpl__DecodeUTF8CodePoint(const char *source, const size_t available, uint32_t *outCodePoint) {
+	if (available == 0) {
+		return 0;
+	}
+	const unsigned char *bytes = (const unsigned char *)source;
+	unsigned char b0 = bytes[0];
+	if (b0 < 0x80) {
+		*outCodePoint = (uint32_t)b0;
+		return 1;
+	} else if ((b0 & 0xE0) == 0xC0 && available >= 2) {
+		*outCodePoint = (uint32_t)(((b0 & 0x1F) << 6) | (bytes[1] & 0x3F));
+		return 2;
+	} else if ((b0 & 0xF0) == 0xE0 && available >= 3) {
+		*outCodePoint = (uint32_t)(((b0 & 0x0F) << 12) | ((bytes[1] & 0x3F) << 6) | (bytes[2] & 0x3F));
+		return 3;
+	} else if ((b0 & 0xF8) == 0xF0 && available >= 4) {
+		*outCodePoint = (uint32_t)(((b0 & 0x07) << 18) | ((bytes[1] & 0x3F) << 12) | ((bytes[2] & 0x3F) << 6) | (bytes[3] & 0x3F));
+		return 4;
+	}
+	return 0;
+}
+
+// Encodes a single Unicode code point as UTF-8 into dest (which must hold at least 4 bytes); returns the bytes written, or 0 for an invalid code point.
+fpl_internal size_t fpl__EncodeUTF8CodePoint(const uint32_t codePoint, char *dest) {
+	if (codePoint < 0x80) {
+		dest[0] = (char)codePoint;
+		return 1;
+	} else if (codePoint < 0x800) {
+		dest[0] = (char)(0xC0 | (codePoint >> 6));
+		dest[1] = (char)(0x80 | (codePoint & 0x3F));
+		return 2;
+	} else if (codePoint < 0x10000) {
+		dest[0] = (char)(0xE0 | (codePoint >> 12));
+		dest[1] = (char)(0x80 | ((codePoint >> 6) & 0x3F));
+		dest[2] = (char)(0x80 | (codePoint & 0x3F));
+		return 3;
+	} else if (codePoint <= 0x10FFFF) {
+		dest[0] = (char)(0xF0 | (codePoint >> 18));
+		dest[1] = (char)(0x80 | ((codePoint >> 12) & 0x3F));
+		dest[2] = (char)(0x80 | ((codePoint >> 6) & 0x3F));
+		dest[3] = (char)(0x80 | (codePoint & 0x3F));
+		return 4;
+	}
+	return 0;
+}
+
 #if !defined(FPL__COMMON_STRINGS_DEFINED)
 #define FPL__COMMON_STRINGS_DEFINED
 
@@ -22069,9 +22493,10 @@ fpl_common_api const char *fplGetCPUCapabilitiesTypeName(const fplCPUCapabilitie
 //
 #if defined(FPL_PLATFORM_WINDOWS)
 fpl_platform_api void fplDebugOut(const char *text) {
+	const fpl__Win32KernelApi *kernelApi = fpl__Win32GetKernelApi();
 	wchar_t buffer[FPL_MAX_BUFFER_LENGTH];
 	fplUTF8StringToWideString(text, fplGetStringLength(text), buffer, fplArrayCount(buffer));
-	OutputDebugStringW(buffer);
+	kernelApi->OutputDebugStringW(buffer);
 }
 #else
 fpl_platform_api void fplDebugOut(const char *text) {
@@ -24074,6 +24499,9 @@ fpl_internal bool fpl__Win32WarpCursor(const fpl__Win32Api *wapi, const HWND win
 fpl_internal bool fpl__Win32StartRelativeMouse(fpl__PlatformAppState *appState) {
 	const fpl__Win32Api *wapi = &appState->win32.winApi;
 	fpl__Win32WindowState *windowState = &appState->window.win32;
+	if (wapi->user.RegisterRawInputDevices == fpl_null || wapi->user.GetRawInputData == fpl_null) {
+		return(false);
+	}
 	POINT cursorPosition;
 	if (!wapi->user.GetCursorPos(&cursorPosition) || !wapi->user.ScreenToClient(windowState->windowHandle, &cursorPosition)) {
 		return(false);
@@ -24103,7 +24531,7 @@ fpl_internal void fpl__Win32StopRelativeMouse(fpl__PlatformAppState *appState) {
 	rawMouseDevice.usUsage = FPL__WIN32_HID_USAGE_GENERIC_MOUSE;
 	rawMouseDevice.dwFlags = RIDEV_REMOVE;
 	rawMouseDevice.hwndTarget = fpl_null;
-	if (!wapi->user.RegisterRawInputDevices(&rawMouseDevice, 1, sizeof(rawMouseDevice))) {
+	if (wapi->user.RegisterRawInputDevices == fpl_null || !wapi->user.RegisterRawInputDevices(&rawMouseDevice, 1, sizeof(rawMouseDevice))) {
 		FPL_LOG_VERBOSE(FPL__MODULE_WIN32, "Failed to remove the raw mouse input");
 	}
 	windowState->isRelativeMouseActive = false;
@@ -24168,6 +24596,9 @@ fpl_internal void fpl__Win32HandleRawMouseInput(fpl__PlatformAppState *appState,
 	fpl__Win32WindowState *windowState = &appState->window.win32;
 	RAWINPUT rawInput;
 	UINT rawInputSize = sizeof(rawInput);
+	if (wapi->user.GetRawInputData == fpl_null) {
+		return;
+	}
 	UINT readSize = wapi->user.GetRawInputData(rawInputHandle, RID_INPUT, &rawInput, &rawInputSize, sizeof(RAWINPUTHEADER));
 	if (readSize == (UINT)-1 || rawInput.header.dwType != RIM_TYPEMOUSE) {
 		return;
@@ -25476,6 +25907,7 @@ fpl_internal fplKey fpl__Win32TranslateVirtualKey(const fpl__Win32Api *wapi, con
 }
 
 fpl_internal bool fpl__Win32InitWindow(fplWindowHandle *window, const fplSettings *initSettings, fplWindowSettings *currentWindowSettings, fpl__PlatformAppState *platAppState, fpl__Win32AppState *appState, fpl__Win32WindowState *windowState, const fpl__SetupWindowCallbacks *setupCallbacks) {
+	const fpl__Win32KernelApi *kernelApi = fpl__Win32GetKernelApi();
 	fplAssert(appState != fpl_null);
 	const fpl__Win32Api *wapi = &appState->winApi;
 	const fplWindowSettings *initWindowSettings = &initSettings->window;
@@ -25527,7 +25959,7 @@ fpl_internal bool fpl__Win32InitWindow(fplWindowHandle *window, const fplSetting
 	windowClass.hIconSm = fpl__Win32LoadIconFromImageSource(wapi, windowClass.hInstance, &initWindowSettings->icons[0]);
 	windowClass.hIcon = fpl__Win32LoadIconFromImageSource(wapi, windowClass.hInstance, &initWindowSettings->icons[1]);
 	if (window->isMain) {
-		lstrcpynW(windowState->windowClass, FPL__WIN32_CLASSNAME, fplArrayCount(windowState->windowClass));
+		kernelApi->lstrcpynW(windowState->windowClass, FPL__WIN32_CLASSNAME, fplArrayCount(windowState->windowClass));
 	} else {
 		// The icons and the background belong to the class, so every additional window has a class of its own
 		char classNameBuffer[FPL_MAX_NAME_LENGTH];
@@ -25550,7 +25982,7 @@ fpl_internal bool fpl__Win32InitWindow(fplWindowHandle *window, const fplSetting
 		fplUTF8StringToWideString(initWindowSettings->title, fplGetStringLength(initWindowSettings->title), windowTitleBuffer, fplArrayCount(windowTitleBuffer));
 	} else {
 		const wchar_t *defaultTitle = FPL__WIN32_UNNAMED_WINDOW;
-		lstrcpynW(windowTitleBuffer, defaultTitle, fplArrayCount(windowTitleBuffer));
+		kernelApi->lstrcpynW(windowTitleBuffer, defaultTitle, fplArrayCount(windowTitleBuffer));
 	}
 	wchar_t *windowTitle = windowTitleBuffer;
 	fplWideStringToUTF8String(windowTitle, lstrlenW(windowTitle), currentWindowSettings->title, fplArrayCount(currentWindowSettings->title));
@@ -25671,6 +26103,7 @@ fpl_internal bool fpl__Win32InitWindow(fplWindowHandle *window, const fplSetting
 }
 
 fpl_internal void fpl__Win32ReleaseWindow(const fpl__Win32InitState *initState, const fpl__Win32AppState *appState, fpl__Win32WindowState *windowState) {
+	const fpl__Win32KernelApi *kernelApi = fpl__Win32GetKernelApi();
 	const fpl__Win32Api *wapi = &appState->winApi;
 	if (windowState->deviceContext != fpl_null) {
 		wapi->user.ReleaseDC(windowState->windowHandle, windowState->deviceContext);
@@ -25694,7 +26127,9 @@ fpl_internal void fpl__Win32ReleaseWindow(const fpl__Win32InitState *initState, 
 		windowState->messageFiber = fpl_null;
 	}
 	if (windowState->mainFiber != fpl_null) {
-		ConvertFiberToThread();
+		if (kernelApi->ConvertFiberToThread != fpl_null) {
+			kernelApi->ConvertFiberToThread();
+		}
 		windowState->mainFiber = fpl_null;
 	}
 }
@@ -26473,7 +26908,7 @@ fpl_internal bool fpl__InputBackendDInput_Init(fpl__InputBackendDInput *backend)
 	if (backend->isInitialized) return true;
 	if (!fpl__Win32LoadDInputApi(&backend->api)) return false;
 
-	HINSTANCE hinst = GetModuleHandleW(fpl_null);
+	HINSTANCE hinst = GetModuleHandleA(fpl_null);
 	HRESULT hr = backend->api.DirectInput8Create(hinst, DIRECTINPUT_VERSION, fpl__DI_RefGuid(&fpl__IID_IDirectInput8W), (LPVOID *)&backend->iface, fpl_null);
 	if (FAILED(hr) || backend->iface == fpl_null) {
 		FPL__WARNING(FPL__MODULE_DINPUT, "DirectInput8Create failed (hr=0x%08lX)", (unsigned long)hr);
@@ -26561,7 +26996,7 @@ fpl_internal bool fpl__InputBackendWin32_Init(fpl__InputBackendWin32 *backend, c
 		WNDCLASSEXW wc = fplZeroInit;
 		wc.cbSize = sizeof(wc);
 		wc.lpfnWndProc = wapi->user.DefWindowProcW;
-		wc.hInstance = GetModuleHandleW(fpl_null);
+		wc.hInstance = GetModuleHandleA(fpl_null);
 		wc.lpszClassName = L"FPLInputMessageWindow";
 		ATOM cls = wapi->user.RegisterClassExW(&wc);
 		if (cls == 0) {
@@ -26589,7 +27024,7 @@ fpl_internal void fpl__InputBackendWin32_Release(fpl__InputBackendWin32 *backend
 	if (backend->messageWindow != fpl_null && appState != fpl_null) {
 		const fpl__Win32Api *wapi = &appState->win32.winApi;
 		wapi->user.DestroyWindow(backend->messageWindow);
-		wapi->user.UnregisterClassW(L"FPLInputMessageWindow", GetModuleHandleW(fpl_null));
+		wapi->user.UnregisterClassW(L"FPLInputMessageWindow", GetModuleHandleA(fpl_null));
 	}
 	fplClearStruct(backend);
 }
@@ -26897,6 +27332,7 @@ fpl_internal void fpl__Win32ReleasePlatform(fpl__PlatformInitState *initState, f
 }
 
 fpl_internal bool fpl__Win32InitPlatform(const fplInitFlags initFlags, const fplSettings *initSettings, fpl__PlatformInitState *initState, fpl__PlatformAppState *appState) {
+	const fpl__Win32KernelApi *kernelApi = fpl__Win32GetKernelApi();
 	fplAssert(initState != fpl_null);
 	fplAssert(appState != fpl_null);
 
@@ -26929,14 +27365,20 @@ fpl_internal bool fpl__Win32InitPlatform(const fplInitFlags initFlags, const fpl
 
 	// Show/Hide console
 	bool showConsole = fplIsMaskSet(initFlags, fplInitFlags_Console);
-	HWND consoleWindow = GetConsoleWindow();
+	if (kernelApi->isWindows9x && (kernelApi->unicodeLayerLibrary == fpl_null)) {
+		FPL__ERROR(FPL__MODULE_WIN32, "Windows 95/98/ME needs the Microsoft Layer for Unicode '%s'", FPL__WIN32_UNICODE_LAYER_LIBRARY_NAME);
+	}
+
+	// Windows 95/98/ME has no GetConsoleWindow, there the console cannot be shown or hidden, but it still gets its title
+	bool hasConsoleWindowQuery = kernelApi->GetConsoleWindow != fpl_null;
+	HWND consoleWindow = hasConsoleWindowQuery ? kernelApi->GetConsoleWindow() : fpl_null;
 	if (!showConsole) {
 		if (consoleWindow != fpl_null) {
 			win32AppState->winApi.user.ShowWindow(consoleWindow, SW_HIDE);
 		} else {
 			FreeConsole();
 		}
-	} else if (consoleWindow != fpl_null) {
+	} else if ((consoleWindow != fpl_null) || !hasConsoleWindowQuery) {
 		const fplConsoleSettings *initConsoleSettings = &initSettings->console;
 		fplConsoleSettings *currentConsoleSettings = &appState->currentSettings.console;
 
@@ -26946,13 +27388,15 @@ fpl_internal bool fpl__Win32InitPlatform(const fplInitFlags initFlags, const fpl
 			fplUTF8StringToWideString(initConsoleSettings->title, fplGetStringLength(initConsoleSettings->title), consoleTitleBuffer, fplArrayCount(consoleTitleBuffer));
 		} else {
 			const wchar_t *defaultTitle = FPL__WIN32_UNNAMED_CONSOLE;
-			lstrcpynW(consoleTitleBuffer, defaultTitle, fplArrayCount(consoleTitleBuffer));
+			kernelApi->lstrcpynW(consoleTitleBuffer, defaultTitle, fplArrayCount(consoleTitleBuffer));
 		}
 		wchar_t *windowTitle = consoleTitleBuffer;
 		fplWideStringToUTF8String(windowTitle, lstrlenW(windowTitle), currentConsoleSettings->title, fplArrayCount(currentConsoleSettings->title));
-		SetConsoleTitleW(windowTitle);
+		kernelApi->SetConsoleTitleW(windowTitle);
 
-		win32AppState->winApi.user.ShowWindow(consoleWindow, SW_SHOW);
+		if (consoleWindow != fpl_null) {
+			win32AppState->winApi.user.ShowWindow(consoleWindow, SW_SHOW);
+		}
 	}
 
 	return (true);
@@ -27139,7 +27583,13 @@ fpl_platform_api void fplAtomicStoreS64(volatile int64_t *dest, const int64_t va
 //
 fpl_internal const char *fpl__Win32GetVersionName(DWORD major, DWORD minor) {
 	const char *result;
-	if (major == 5 && minor == 0) {
+	if (major == 4 && minor == 0) {
+		result = "Windows 95";
+	} else if (major == 4 && minor == 10) {
+		result = "Windows 98";
+	} else if (major == 4 && minor == 90) {
+		result = "Windows ME";
+	} else if (major == 5 && minor == 0) {
 		result = "Windows 2000";
 	} else if (major == 5 && minor == 1) {
 		result = "Windows XP";
@@ -27247,7 +27697,7 @@ fpl_platform_api size_t fplSessionGetUsername(char *nameBuffer, const size_t max
 		FPL__ERROR(FPL__MODULE_WIN32, "Failed loading library '%s'", libName);
 		return false;
 	}
-	fpl__func_adv32_GetUserNameW *getUserNameProc = (fpl__func_adv32_GetUserNameW *)(void *)GetProcAddress(adv32Lib, "GetUserNameW");
+	fpl__func_adv32_GetUserNameW *getUserNameProc = (fpl__func_adv32_GetUserNameW *)(void *)fpl__Win32GetFunctionAddress(adv32Lib, "GetUserNameW");
 	size_t result = 0;
 	if (getUserNameProc != fpl_null) {
 		wchar_t wideBuffer[FPL_MAX_BUFFER_LENGTH];
@@ -27273,14 +27723,18 @@ fpl_platform_api size_t fplCPUGetCoreCount(void) {
 
 #define FPL__WIN32_PROCESSOR_ARCHITECTURE_ARM64 12
 fpl_platform_api fplCPUArchType fplCPUGetArchitecture(void) {
+	const fpl__Win32KernelApi *kernelApi = fpl__Win32GetKernelApi();
 	fplCPUArchType result;
 	SYSTEM_INFO sysInfo = fplZeroInit;
-	BOOL isWow64;
-	if (IsWow64Process(GetCurrentProcess(), &isWow64)) {
-		if (isWow64)
-			GetNativeSystemInfo(&sysInfo);
-		else
-			GetSystemInfo(&sysInfo);
+	BOOL isWow64 = FALSE;
+	if (kernelApi->IsWow64Process != fpl_null) {
+		HANDLE currentProcess = GetCurrentProcess();
+		if (!kernelApi->IsWow64Process(currentProcess, &isWow64)) {
+			isWow64 = FALSE;
+		}
+	}
+	if (isWow64 && (kernelApi->GetNativeSystemInfo != fpl_null)) {
+		kernelApi->GetNativeSystemInfo(&sysInfo);
 	} else {
 		GetSystemInfo(&sysInfo);
 	}
@@ -27311,6 +27765,7 @@ fpl_platform_api fplCPUArchType fplCPUGetArchitecture(void) {
 #define FPL__FUNC_WIN32_KERNEL32_GetPhysicallyInstalledSystemMemory(name) BOOL WINAPI name(PULONGLONG TotalMemoryInKilobytes)
 typedef FPL__FUNC_WIN32_KERNEL32_GetPhysicallyInstalledSystemMemory(fpl__win32_kernel_func_GetPhysicallyInstalledSystemMemory);
 fpl_platform_api bool fplMemoryGetUsage(fplMemoryInfos *outInfos) {
+	const fpl__Win32KernelApi *kernelApi = fpl__Win32GetKernelApi();
 	FPL__CheckArgumentNull(outInfos, false);
 	bool result = false;
 
@@ -27332,7 +27787,23 @@ fpl_platform_api bool fplMemoryGetUsage(fplMemoryInfos *outInfos) {
 	MEMORYSTATUSEX statex = fplZeroInit;
 	statex.dwLength = sizeof(statex);
 
-	if (GlobalMemoryStatusEx(&statex)) {
+	bool hasMemoryStatus = false;
+	if (kernelApi->GlobalMemoryStatusEx != fpl_null) {
+		hasMemoryStatus = kernelApi->GlobalMemoryStatusEx(&statex) == TRUE;
+	} else {
+		// Windows 95/98/ME knows the 32-bit sizes only
+		MEMORYSTATUS status = fplZeroInit;
+		status.dwLength = sizeof(status);
+		GlobalMemoryStatus(&status);
+		statex.ullTotalPhys = status.dwTotalPhys;
+		statex.ullAvailPhys = status.dwAvailPhys;
+		statex.ullTotalVirtual = status.dwTotalVirtual;
+		statex.ullAvailVirtual = status.dwAvailVirtual;
+		statex.ullTotalPageFile = status.dwTotalPageFile;
+		statex.ullAvailPageFile = status.dwAvailPageFile;
+		hasMemoryStatus = true;
+	}
+	if (hasMemoryStatus) {
 		fplClearStruct(outInfos);
 		outInfos->installedPhysicalSize = installedMemorySize * 1024ull;
 		outInfos->totalPhysicalSize = statex.ullTotalPhys;
@@ -27347,93 +27818,6 @@ fpl_platform_api bool fplMemoryGetUsage(fplMemoryInfos *outInfos) {
 		result = true;
 	}
 	return(result);
-}
-
-//
-// Win32 Kernel32 (functions of Windows Vista or higher)
-//
-#define FPL__FUNC_WIN32_KERNEL32_InitializeConditionVariable(name) VOID WINAPI name(void *ConditionVariable)
-typedef FPL__FUNC_WIN32_KERNEL32_InitializeConditionVariable(fpl__win32_kernel_func_InitializeConditionVariable);
-#define FPL__FUNC_WIN32_KERNEL32_SleepConditionVariableCS(name) BOOL WINAPI name(void *ConditionVariable, CRITICAL_SECTION *CriticalSection, DWORD dwMilliseconds)
-typedef FPL__FUNC_WIN32_KERNEL32_SleepConditionVariableCS(fpl__win32_kernel_func_SleepConditionVariableCS);
-#define FPL__FUNC_WIN32_KERNEL32_WakeConditionVariable(name) VOID WINAPI name(void *ConditionVariable)
-typedef FPL__FUNC_WIN32_KERNEL32_WakeConditionVariable(fpl__win32_kernel_func_WakeConditionVariable);
-#define FPL__FUNC_WIN32_KERNEL32_WakeAllConditionVariable(name) VOID WINAPI name(void *ConditionVariable)
-typedef FPL__FUNC_WIN32_KERNEL32_WakeAllConditionVariable(fpl__win32_kernel_func_WakeAllConditionVariable);
-#define FPL__FUNC_WIN32_KERNEL32_GetTickCount64(name) ULONGLONG WINAPI name(void)
-typedef FPL__FUNC_WIN32_KERNEL32_GetTickCount64(fpl__win32_kernel_func_GetTickCount64);
-#define FPL__FUNC_WIN32_KERNEL32_InitializeProcThreadAttributeList(name) BOOL WINAPI name(void *lpAttributeList, DWORD dwAttributeCount, DWORD dwFlags, SIZE_T *lpSize)
-typedef FPL__FUNC_WIN32_KERNEL32_InitializeProcThreadAttributeList(fpl__win32_kernel_func_InitializeProcThreadAttributeList);
-#define FPL__FUNC_WIN32_KERNEL32_UpdateProcThreadAttribute(name) BOOL WINAPI name(void *lpAttributeList, DWORD dwFlags, DWORD_PTR Attribute, void *lpValue, SIZE_T cbSize, void *lpPreviousValue, SIZE_T *lpReturnSize)
-typedef FPL__FUNC_WIN32_KERNEL32_UpdateProcThreadAttribute(fpl__win32_kernel_func_UpdateProcThreadAttribute);
-#define FPL__FUNC_WIN32_KERNEL32_DeleteProcThreadAttributeList(name) VOID WINAPI name(void *lpAttributeList)
-typedef FPL__FUNC_WIN32_KERNEL32_DeleteProcThreadAttributeList(fpl__win32_kernel_func_DeleteProcThreadAttributeList);
-#define FPL__FUNC_WIN32_KERNEL32_CancelIoEx(name) BOOL WINAPI name(HANDLE hFile, LPOVERLAPPED lpOverlapped)
-typedef FPL__FUNC_WIN32_KERNEL32_CancelIoEx(fpl__win32_kernel_func_CancelIoEx);
-
-// Functions of Windows Vista or higher are looked up at runtime, so the executable still starts on Windows XP - a missing function stays null
-typedef struct fpl__Win32KernelApi {
-	fpl__win32_kernel_func_InitializeConditionVariable *InitializeConditionVariable;
-	fpl__win32_kernel_func_SleepConditionVariableCS *SleepConditionVariableCS;
-	fpl__win32_kernel_func_WakeConditionVariable *WakeConditionVariable;
-	fpl__win32_kernel_func_WakeAllConditionVariable *WakeAllConditionVariable;
-	fpl__win32_kernel_func_GetTickCount64 *GetTickCount64;
-	fpl__win32_kernel_func_InitializeProcThreadAttributeList *InitializeProcThreadAttributeList;
-	fpl__win32_kernel_func_UpdateProcThreadAttribute *UpdateProcThreadAttribute;
-	fpl__win32_kernel_func_DeleteProcThreadAttributeList *DeleteProcThreadAttributeList;
-	fpl__win32_kernel_func_CancelIoEx *CancelIoEx;
-	fpl_b32 hasConditionVariables;
-	fpl_b32 hasProcThreadAttributes;
-} fpl__Win32KernelApi;
-
-typedef enum fpl__Win32KernelApiState {
-	fpl__Win32KernelApiState_Unresolved = 0,
-	fpl__Win32KernelApiState_Resolving,
-	fpl__Win32KernelApiState_Resolved,
-} fpl__Win32KernelApiState;
-
-// Resolved on first use, because threading and timings work without fplPlatformInit()
-fpl_globalvar fpl__Win32KernelApi fpl__global__Win32KernelApi = fplZeroInit;
-fpl_globalvar volatile int32_t fpl__global__Win32KernelApiState = fpl__Win32KernelApiState_Unresolved;
-
-#define FPL__WIN32_GET_KERNEL_FUNCTION_ADDRESS(libHandle, target, type, name) \
-	(target)->name = (type *)(void *)GetProcAddress(libHandle, #name)
-
-fpl_internal void fpl__Win32ResolveKernelApi(fpl__Win32KernelApi *kernelApi) {
-	// kernel32.dll is part of every process, so it is never loaded or released here
-	HMODULE kernelLibrary = GetModuleHandleW(L"kernel32.dll");
-	if (kernelLibrary == fpl_null) {
-		return;
-	}
-	FPL__WIN32_GET_KERNEL_FUNCTION_ADDRESS(kernelLibrary, kernelApi, fpl__win32_kernel_func_InitializeConditionVariable, InitializeConditionVariable);
-	FPL__WIN32_GET_KERNEL_FUNCTION_ADDRESS(kernelLibrary, kernelApi, fpl__win32_kernel_func_SleepConditionVariableCS, SleepConditionVariableCS);
-	FPL__WIN32_GET_KERNEL_FUNCTION_ADDRESS(kernelLibrary, kernelApi, fpl__win32_kernel_func_WakeConditionVariable, WakeConditionVariable);
-	FPL__WIN32_GET_KERNEL_FUNCTION_ADDRESS(kernelLibrary, kernelApi, fpl__win32_kernel_func_WakeAllConditionVariable, WakeAllConditionVariable);
-	FPL__WIN32_GET_KERNEL_FUNCTION_ADDRESS(kernelLibrary, kernelApi, fpl__win32_kernel_func_GetTickCount64, GetTickCount64);
-	FPL__WIN32_GET_KERNEL_FUNCTION_ADDRESS(kernelLibrary, kernelApi, fpl__win32_kernel_func_InitializeProcThreadAttributeList, InitializeProcThreadAttributeList);
-	FPL__WIN32_GET_KERNEL_FUNCTION_ADDRESS(kernelLibrary, kernelApi, fpl__win32_kernel_func_UpdateProcThreadAttribute, UpdateProcThreadAttribute);
-	FPL__WIN32_GET_KERNEL_FUNCTION_ADDRESS(kernelLibrary, kernelApi, fpl__win32_kernel_func_DeleteProcThreadAttributeList, DeleteProcThreadAttributeList);
-	FPL__WIN32_GET_KERNEL_FUNCTION_ADDRESS(kernelLibrary, kernelApi, fpl__win32_kernel_func_CancelIoEx, CancelIoEx);
-	kernelApi->hasConditionVariables = (kernelApi->InitializeConditionVariable != fpl_null) && (kernelApi->SleepConditionVariableCS != fpl_null) && (kernelApi->WakeConditionVariable != fpl_null) && (kernelApi->WakeAllConditionVariable != fpl_null);
-	kernelApi->hasProcThreadAttributes = (kernelApi->InitializeProcThreadAttributeList != fpl_null) && (kernelApi->UpdateProcThreadAttribute != fpl_null) && (kernelApi->DeleteProcThreadAttributeList != fpl_null);
-}
-
-fpl_internal const fpl__Win32KernelApi *fpl__Win32GetKernelApi(void) {
-	int32_t state = fplAtomicLoadS32(&fpl__global__Win32KernelApiState);
-	if (state == fpl__Win32KernelApiState_Resolved) {
-		return(&fpl__global__Win32KernelApi);
-	}
-	bool isResolver = fplAtomicIsCompareAndSwapS32(&fpl__global__Win32KernelApiState, fpl__Win32KernelApiState_Unresolved, fpl__Win32KernelApiState_Resolving);
-	if (isResolver) {
-		fpl__Win32ResolveKernelApi(&fpl__global__Win32KernelApi);
-		fplAtomicStoreS32(&fpl__global__Win32KernelApiState, fpl__Win32KernelApiState_Resolved);
-	} else {
-		// Another thread resolves the functions right now, that takes only a few microseconds
-		while (fplAtomicLoadS32(&fpl__global__Win32KernelApiState) != fpl__Win32KernelApiState_Resolved) {
-			Sleep(0);
-		}
-	}
-	return(&fpl__global__Win32KernelApi);
 }
 
 // Windows XP has no GetTickCount64, there the 32-bit tick count is extended by its wraparounds (every 49.7 days) in the upper 32 bits
@@ -27656,7 +28040,10 @@ fpl_platform_api bool fplMutexInit(fplMutexHandle *mutex) {
 	mutex->isValid = true;
 	fplAssert(sizeof(mutex->internalHandle.win32CriticalSection) >= sizeof(CRITICAL_SECTION));
 	CRITICAL_SECTION *critSection = (CRITICAL_SECTION *)&mutex->internalHandle.win32CriticalSection;
-	InitializeCriticalSection(critSection);
+	if (!fpl__Win32CriticalSectionInit(critSection)) {
+		FPL__ERROR(FPL__MODULE_THREADING, "Failed creating the mutex '%p'", mutex);
+		return false;
+	}
 	return true;
 }
 
@@ -27665,7 +28052,7 @@ fpl_platform_api void fplMutexDestroy(fplMutexHandle *mutex) {
 	if (mutex->isValid) {
 		fplAssert(sizeof(mutex->internalHandle.win32CriticalSection) >= sizeof(CRITICAL_SECTION));
 		CRITICAL_SECTION *critSection = (CRITICAL_SECTION *)&mutex->internalHandle.win32CriticalSection;
-		DeleteCriticalSection(critSection);
+		fpl__Win32CriticalSectionRelease(critSection);
 		fplClearStruct(mutex);
 	}
 }
@@ -27678,7 +28065,7 @@ fpl_platform_api bool fplMutexLock(fplMutexHandle *mutex) {
 	}
 	fplAssert(sizeof(mutex->internalHandle.win32CriticalSection) >= sizeof(CRITICAL_SECTION));
 	CRITICAL_SECTION *critSection = (CRITICAL_SECTION *)&mutex->internalHandle.win32CriticalSection;
-	EnterCriticalSection(critSection);
+	fpl__Win32CriticalSectionEnter(critSection);
 	return true;
 }
 
@@ -27690,7 +28077,7 @@ fpl_platform_api bool fplMutexTryLock(fplMutexHandle *mutex) {
 	}
 	fplAssert(sizeof(mutex->internalHandle.win32CriticalSection) >= sizeof(CRITICAL_SECTION));
 	CRITICAL_SECTION *critSection = (CRITICAL_SECTION *)&mutex->internalHandle.win32CriticalSection;
-	bool result = TryEnterCriticalSection(critSection) == TRUE;
+	bool result = fpl__Win32CriticalSectionTryEnter(critSection);
 	return(result);
 }
 
@@ -27702,7 +28089,7 @@ fpl_platform_api bool fplMutexUnlock(fplMutexHandle *mutex) {
 	}
 	fplAssert(sizeof(mutex->internalHandle.win32CriticalSection) >= sizeof(CRITICAL_SECTION));
 	CRITICAL_SECTION *critSection = (CRITICAL_SECTION *)&mutex->internalHandle.win32CriticalSection;
-	LeaveCriticalSection(critSection);
+	fpl__Win32CriticalSectionLeave(critSection);
 	return true;
 }
 
@@ -27792,9 +28179,9 @@ fpl_internal void fpl__Win32FallbackConditionRelease(fpl__Win32ConditionVariable
 }
 
 fpl_internal bool fpl__Win32FallbackConditionInit(fpl__Win32ConditionVariable *condVar) {
-	condVar->fallbackLock = CreateMutexW(fpl_null, FALSE, fpl_null);
-	condVar->fallbackWaitSemaphore = CreateSemaphoreW(fpl_null, 0, INT32_MAX, fpl_null);
-	condVar->fallbackDoneSemaphore = CreateSemaphoreW(fpl_null, 0, INT32_MAX, fpl_null);
+	condVar->fallbackLock = CreateMutexA(fpl_null, FALSE, fpl_null);
+	condVar->fallbackWaitSemaphore = CreateSemaphoreA(fpl_null, 0, INT32_MAX, fpl_null);
+	condVar->fallbackDoneSemaphore = CreateSemaphoreA(fpl_null, 0, INT32_MAX, fpl_null);
 	if ((condVar->fallbackLock == fpl_null) || (condVar->fallbackWaitSemaphore == fpl_null) || (condVar->fallbackDoneSemaphore == fpl_null)) {
 		fpl__Win32FallbackConditionRelease(condVar);
 		return(false);
@@ -27809,7 +28196,7 @@ fpl_internal bool fpl__Win32FallbackConditionWait(fpl__Win32ConditionVariable *c
 	++condVar->fallbackWaitingCount;
 	ReleaseMutex(condVar->fallbackLock);
 
-	LeaveCriticalSection(criticalSection);
+	fpl__Win32CriticalSectionLeave(criticalSection);
 	DWORD waitResult = WaitForSingleObject(condVar->fallbackWaitSemaphore, milliseconds);
 
 	WaitForSingleObject(condVar->fallbackLock, INFINITE);
@@ -27826,7 +28213,7 @@ fpl_internal bool fpl__Win32FallbackConditionWait(fpl__Win32ConditionVariable *c
 	}
 	ReleaseMutex(condVar->fallbackLock);
 
-	EnterCriticalSection(criticalSection);
+	fpl__Win32CriticalSectionEnter(criticalSection);
 	return(isWokenUp);
 }
 
@@ -28021,6 +28408,7 @@ fpl_platform_api bool fplSemaphoreRelease(fplSemaphoreHandle *semaphore) {
 // WriteConsoleW only works on a real console screen buffer. As soon as the stream is redirected into a pipe
 // or a file it fails and writes nothing at all, so the raw UTF-8 bytes go out through WriteFile instead.
 fpl_internal void fpl__Win32ConsoleWrite(const DWORD stdHandleId, const char *text) {
+	const fpl__Win32KernelApi *kernelApi = fpl__Win32GetKernelApi();
 	if (text == fpl_null) {
 		return;
 	}
@@ -28054,7 +28442,7 @@ fpl_internal void fpl__Win32ConsoleWrite(const DWORD stdHandleId, const char *te
 			break;
 		}
 		DWORD writtenChars = 0;
-		WriteConsoleW(handle, wideBuffer, (DWORD)wideLen, &writtenChars, fpl_null);
+		kernelApi->WriteConsoleW(handle, wideBuffer, (DWORD)wideLen, &writtenChars, fpl_null);
 		textOffset += chunkLen;
 	}
 }
@@ -28139,11 +28527,12 @@ fpl_internal fplFileTimeStamp fpl__Win32ConvertFileTimeToUnixTimestamp(const FIL
 }
 
 fpl_platform_api bool fplFileOpenBinary(const char *filePath, fplFileHandle *outHandle) {
+	const fpl__Win32KernelApi *kernelApi = fpl__Win32GetKernelApi();
 	FPL__CheckArgumentNull(outHandle, false);
 	if (filePath != fpl_null) {
 		wchar_t filePathWide[FPL_MAX_PATH_LENGTH];
 		fplUTF8StringToWideString(filePath, fplGetStringLength(filePath), filePathWide, fplArrayCount(filePathWide));
-		HANDLE win32FileHandle = CreateFileW(filePathWide, GENERIC_READ, FILE_SHARE_READ, fpl_null, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, fpl_null);
+		HANDLE win32FileHandle = kernelApi->CreateFileW(filePathWide, GENERIC_READ, FILE_SHARE_READ, fpl_null, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, fpl_null);
 		if (win32FileHandle != INVALID_HANDLE_VALUE) {
 			fplClearStruct(outHandle);
 			outHandle->isValid = true;
@@ -28155,11 +28544,12 @@ fpl_platform_api bool fplFileOpenBinary(const char *filePath, fplFileHandle *out
 }
 
 fpl_platform_api bool fplFileCreateBinary(const char *filePath, fplFileHandle *outHandle) {
+	const fpl__Win32KernelApi *kernelApi = fpl__Win32GetKernelApi();
 	FPL__CheckArgumentNull(outHandle, false);
 	if (filePath != fpl_null) {
 		wchar_t filePathWide[FPL_MAX_PATH_LENGTH];
 		fplUTF8StringToWideString(filePath, fplGetStringLength(filePath), filePathWide, fplArrayCount(filePathWide));
-		HANDLE win32FileHandle = CreateFileW(filePathWide, GENERIC_WRITE, FILE_SHARE_WRITE, fpl_null, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, fpl_null);
+		HANDLE win32FileHandle = kernelApi->CreateFileW(filePathWide, GENERIC_WRITE, FILE_SHARE_WRITE, fpl_null, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, fpl_null);
 		if (win32FileHandle != INVALID_HANDLE_VALUE) {
 			fplClearStruct(outHandle);
 			outHandle->isValid = true;
@@ -28171,12 +28561,18 @@ fpl_platform_api bool fplFileCreateBinary(const char *filePath, fplFileHandle *o
 }
 
 fpl_platform_api bool fplFileAppendBinary(const char *filePath, fplFileHandle *outHandle) {
+	const fpl__Win32KernelApi *kernelApi = fpl__Win32GetKernelApi();
 	FPL__CheckArgumentNull(outHandle, false);
 	if (filePath != fpl_null) {
 		wchar_t filePathWide[FPL_MAX_PATH_LENGTH];
 		fplUTF8StringToWideString(filePath, fplGetStringLength(filePath), filePathWide, fplArrayCount(filePathWide));
-		HANDLE win32FileHandle = CreateFileW(filePathWide, FILE_APPEND_DATA, FILE_SHARE_WRITE, fpl_null, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, fpl_null);
+		// Windows 95/98/ME does not know FILE_APPEND_DATA, there the file is written from its end on
+		DWORD appendAccess = kernelApi->isWindows9x ? GENERIC_WRITE : FILE_APPEND_DATA;
+		HANDLE win32FileHandle = kernelApi->CreateFileW(filePathWide, appendAccess, FILE_SHARE_WRITE, fpl_null, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, fpl_null);
 		if (win32FileHandle != INVALID_HANDLE_VALUE) {
+			if (kernelApi->isWindows9x) {
+				SetFilePointer(win32FileHandle, 0, fpl_null, FILE_END);
+			}
 			fplClearStruct(outHandle);
 			outHandle->isValid = true;
 			outHandle->internalHandle.win32FileHandle = (void *)win32FileHandle;
@@ -28303,7 +28699,7 @@ fpl_platform_api uint32_t fplFileSetPosition32(const fplFileHandle *fileHandle, 
 		LARGE_INTEGER r = fplZeroInit;
 		LARGE_INTEGER li;
 		li.QuadPart = (LONGLONG)position;
-		if (SetFilePointerEx(win32FileHandle, li, &r, moveMethod) == TRUE) {
+		if (fpl__Win32SetFilePosition(win32FileHandle, li, &r, moveMethod)) {
 			if (r.QuadPart > (LONGLONG)UINT32_MAX) {
 				result = UINT32_MAX;
 			} else {
@@ -28328,7 +28724,7 @@ fpl_platform_api uint64_t fplFileSetPosition64(const fplFileHandle *fileHandle, 
 		LARGE_INTEGER r = fplZeroInit;
 		LARGE_INTEGER li;
 		li.QuadPart = position;
-		if (SetFilePointerEx(win32FileHandle, li, &r, moveMethod) == TRUE) {
+		if (fpl__Win32SetFilePosition(win32FileHandle, li, &r, moveMethod)) {
 			result = (uint64_t)r.QuadPart;
 		}
 	}
@@ -28355,7 +28751,7 @@ fpl_platform_api uint64_t fplFileGetPosition64(const fplFileHandle *fileHandle) 
 		LARGE_INTEGER r = fplZeroInit;
 		LARGE_INTEGER li;
 		li.QuadPart = 0;
-		if (SetFilePointerEx(win32FileHandle, li, &r, FILE_CURRENT) == TRUE) {
+		if (fpl__Win32SetFilePosition(win32FileHandle, li, &r, FILE_CURRENT)) {
 			result = (uint64_t)r.QuadPart;
 		}
 	}
@@ -28381,14 +28777,15 @@ fpl_platform_api void fplFileClose(fplFileHandle *fileHandle) {
 }
 
 fpl_platform_api uint32_t fplFileGetSizeFromPath32(const char *filePath) {
+	const fpl__Win32KernelApi *kernelApi = fpl__Win32GetKernelApi();
 	uint32_t result = 0;
 	if (filePath != fpl_null) {
 		wchar_t filePathWide[FPL_MAX_PATH_LENGTH];
 		fplUTF8StringToWideString(filePath, fplGetStringLength(filePath), filePathWide, fplArrayCount(filePathWide));
-		HANDLE win32FileHandle = CreateFileW(filePathWide, GENERIC_READ, FILE_SHARE_READ, fpl_null, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, fpl_null);
+		HANDLE win32FileHandle = kernelApi->CreateFileW(filePathWide, GENERIC_READ, FILE_SHARE_READ, fpl_null, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, fpl_null);
 		if (win32FileHandle != INVALID_HANDLE_VALUE) {
 			LARGE_INTEGER li = fplZeroInit;
-			if (GetFileSizeEx(win32FileHandle, &li) == TRUE) {
+			if (fpl__Win32GetFileSize(win32FileHandle, &li)) {
 				if (li.QuadPart > (LONGLONG)UINT32_MAX) {
 					result = UINT32_MAX;
 				} else {
@@ -28402,14 +28799,15 @@ fpl_platform_api uint32_t fplFileGetSizeFromPath32(const char *filePath) {
 }
 
 fpl_platform_api uint64_t fplFileGetSizeFromPath64(const char *filePath) {
+	const fpl__Win32KernelApi *kernelApi = fpl__Win32GetKernelApi();
 	uint64_t result = 0;
 	if (filePath != fpl_null) {
 		wchar_t filePathWide[FPL_MAX_PATH_LENGTH];
 		fplUTF8StringToWideString(filePath, fplGetStringLength(filePath), filePathWide, fplArrayCount(filePathWide));
-		HANDLE win32FileHandle = CreateFileW(filePathWide, GENERIC_READ, FILE_SHARE_READ, fpl_null, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, fpl_null);
+		HANDLE win32FileHandle = kernelApi->CreateFileW(filePathWide, GENERIC_READ, FILE_SHARE_READ, fpl_null, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, fpl_null);
 		if (win32FileHandle != INVALID_HANDLE_VALUE) {
 			LARGE_INTEGER li = fplZeroInit;
-			if (GetFileSizeEx(win32FileHandle, &li) == TRUE) {
+			if (fpl__Win32GetFileSize(win32FileHandle, &li)) {
 				result = (uint64_t)li.QuadPart;
 			}
 			CloseHandle(win32FileHandle);
@@ -28424,7 +28822,7 @@ fpl_platform_api uint32_t fplFileGetSizeFromHandle32(const fplFileHandle *fileHa
 	if (FPL__WIN32_IS_VALID_FILE_HANDLE(fileHandle->internalHandle.win32FileHandle)) {
 		HANDLE win32FileHandle = (void *)fileHandle->internalHandle.win32FileHandle;
 		LARGE_INTEGER li = fplZeroInit;
-		if (GetFileSizeEx(win32FileHandle, &li) == TRUE) {
+		if (fpl__Win32GetFileSize(win32FileHandle, &li)) {
 			if (li.QuadPart > (LONGLONG)UINT32_MAX) {
 				result = UINT32_MAX;
 			} else {
@@ -28436,15 +28834,16 @@ fpl_platform_api uint32_t fplFileGetSizeFromHandle32(const fplFileHandle *fileHa
 }
 
 fpl_platform_api bool fplFileTryGetSizeFromPath(const char *filePath, uint64_t *outSize) {
+	const fpl__Win32KernelApi *kernelApi = fpl__Win32GetKernelApi();
 	FPL__CheckArgumentNull(filePath, false);
 	FPL__CheckArgumentNull(outSize, false);
 	bool result = false;
 	wchar_t filePathWide[FPL_MAX_PATH_LENGTH];
 	fplUTF8StringToWideString(filePath, fplGetStringLength(filePath), filePathWide, fplArrayCount(filePathWide));
-	HANDLE win32FileHandle = CreateFileW(filePathWide, GENERIC_READ, FILE_SHARE_READ, fpl_null, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, fpl_null);
+	HANDLE win32FileHandle = kernelApi->CreateFileW(filePathWide, GENERIC_READ, FILE_SHARE_READ, fpl_null, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, fpl_null);
 	if (win32FileHandle != INVALID_HANDLE_VALUE) {
 		LARGE_INTEGER li = fplZeroInit;
-		if (GetFileSizeEx(win32FileHandle, &li) == TRUE) {
+		if (fpl__Win32GetFileSize(win32FileHandle, &li)) {
 			*outSize = (uint64_t)li.QuadPart;
 			result = true;
 		}
@@ -28460,7 +28859,7 @@ fpl_platform_api bool fplFileTryGetSizeFromHandle(const fplFileHandle *fileHandl
 	if (FPL__WIN32_IS_VALID_FILE_HANDLE(fileHandle->internalHandle.win32FileHandle)) {
 		HANDLE win32FileHandle = (void *)fileHandle->internalHandle.win32FileHandle;
 		LARGE_INTEGER li = fplZeroInit;
-		if (GetFileSizeEx(win32FileHandle, &li) == TRUE) {
+		if (fpl__Win32GetFileSize(win32FileHandle, &li)) {
 			*outSize = (uint64_t)li.QuadPart;
 			result = true;
 		}
@@ -28474,7 +28873,7 @@ fpl_platform_api uint64_t fplFileGetSizeFromHandle64(const fplFileHandle *fileHa
 	if (FPL__WIN32_IS_VALID_FILE_HANDLE(fileHandle->internalHandle.win32FileHandle)) {
 		HANDLE win32FileHandle = (void *)fileHandle->internalHandle.win32FileHandle;
 		LARGE_INTEGER li = fplZeroInit;
-		if (GetFileSizeEx(win32FileHandle, &li) == TRUE) {
+		if (fpl__Win32GetFileSize(win32FileHandle, &li)) {
 			result = (uint64_t)li.QuadPart;
 		}
 	}
@@ -28482,11 +28881,12 @@ fpl_platform_api uint64_t fplFileGetSizeFromHandle64(const fplFileHandle *fileHa
 }
 
 fpl_platform_api bool fplFileGetTimestampsFromPath(const char *filePath, fplFileTimeStamps *outStamps) {
+	const fpl__Win32KernelApi *kernelApi = fpl__Win32GetKernelApi();
 	FPL__CheckArgumentNull(outStamps, false);
 	if (filePath != fpl_null) {
 		wchar_t filePathWide[FPL_MAX_PATH_LENGTH];
 		fplUTF8StringToWideString(filePath, fplGetStringLength(filePath), filePathWide, fplArrayCount(filePathWide));
-		HANDLE win32FileHandle = CreateFileW(filePathWide, GENERIC_READ, FILE_SHARE_READ, fpl_null, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, fpl_null);
+		HANDLE win32FileHandle = kernelApi->CreateFileW(filePathWide, GENERIC_READ, FILE_SHARE_READ, fpl_null, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, fpl_null);
 		bool result = false;
 		if (win32FileHandle != INVALID_HANDLE_VALUE) {
 			FILETIME times[3];
@@ -28522,12 +28922,13 @@ fpl_platform_api bool fplFileGetTimestampsFromHandle(const fplFileHandle *fileHa
 }
 
 fpl_platform_api bool fplFileExists(const char *filePath) {
+	const fpl__Win32KernelApi *kernelApi = fpl__Win32GetKernelApi();
 	bool result = false;
 	if (filePath != fpl_null) {
 		wchar_t filePathWide[FPL_MAX_PATH_LENGTH];
 		fplUTF8StringToWideString(filePath, fplGetStringLength(filePath), filePathWide, fplArrayCount(filePathWide));
 		WIN32_FIND_DATAW findData;
-		HANDLE searchHandle = FindFirstFileW(filePathWide, &findData);
+		HANDLE searchHandle = kernelApi->FindFirstFileW(filePathWide, &findData);
 		if (searchHandle != INVALID_HANDLE_VALUE) {
 			result = !fplIsMaskSet(findData.dwFileAttributes, FILE_ATTRIBUTE_DIRECTORY);
 			FindClose(searchHandle);
@@ -28537,23 +28938,58 @@ fpl_platform_api bool fplFileExists(const char *filePath) {
 }
 
 fpl_platform_api bool fplFileCopy(const char *sourceFilePath, const char *targetFilePath, const bool overwrite) {
+	const fpl__Win32KernelApi *kernelApi = fpl__Win32GetKernelApi();
 	FPL__CheckArgumentNull(sourceFilePath, false);
 	FPL__CheckArgumentNull(targetFilePath, false);
 	wchar_t sourceFilePathWide[FPL_MAX_PATH_LENGTH];
 	wchar_t targetFilePathWide[FPL_MAX_PATH_LENGTH];
 	fplUTF8StringToWideString(sourceFilePath, fplGetStringLength(sourceFilePath), sourceFilePathWide, fplArrayCount(sourceFilePathWide));
 	fplUTF8StringToWideString(targetFilePath, fplGetStringLength(targetFilePath), targetFilePathWide, fplArrayCount(targetFilePathWide));
-	bool result = (CopyFileW(sourceFilePathWide, targetFilePathWide, !overwrite) == TRUE);
+	bool result = (kernelApi->CopyFileW(sourceFilePathWide, targetFilePathWide, !overwrite) == TRUE);
+	return(result);
+}
+
+// Windows 95/98/ME cannot replace a file with a move, so the target steps aside under another name until the source took its place and comes back when that fails
+fpl_internal bool fpl__Win32MoveFileWithBackup(const wchar_t *sourceFilePath, const wchar_t *targetFilePath) {
+	const fpl__Win32KernelApi *kernelApi = fpl__Win32GetKernelApi();
+	const wchar_t backupExtension[] = L".fplbak";
+	const size_t backupExtensionLength = fplArrayCount(backupExtension) - 1;
+	size_t targetLength = (size_t)lstrlenW(targetFilePath);
+	wchar_t backupFilePath[FPL_MAX_PATH_LENGTH];
+	if (targetLength + backupExtensionLength >= fplArrayCount(backupFilePath)) {
+		return(false);
+	}
+	fplMemoryCopy(targetFilePath, targetLength * sizeof(wchar_t), backupFilePath);
+	fplMemoryCopy(backupExtension, sizeof(backupExtension), backupFilePath + targetLength);
+	if (!kernelApi->MoveFileW(targetFilePath, backupFilePath)) {
+		return(false);
+	}
+	bool result = kernelApi->MoveFileW(sourceFilePath, targetFilePath) == TRUE;
+	if (result) {
+		kernelApi->DeleteFileW(backupFilePath);
+	} else {
+		DWORD moveError = GetLastError();
+		kernelApi->MoveFileW(backupFilePath, targetFilePath);
+		SetLastError(moveError);
+	}
 	return(result);
 }
 
 fpl_platform_api bool fplFileMove(const char *sourceFilePath, const char *targetFilePath, const bool overwrite) {
+	const fpl__Win32KernelApi *kernelApi = fpl__Win32GetKernelApi();
 	FPL__CheckArgumentNull(sourceFilePath, false);
 	FPL__CheckArgumentNull(targetFilePath, false);
 	wchar_t sourceFilePathWide[FPL_MAX_PATH_LENGTH];
 	wchar_t targetFilePathWide[FPL_MAX_PATH_LENGTH];
 	fplUTF8StringToWideString(sourceFilePath, fplGetStringLength(sourceFilePath), sourceFilePathWide, fplArrayCount(sourceFilePathWide));
 	fplUTF8StringToWideString(targetFilePath, fplGetStringLength(targetFilePath), targetFilePathWide, fplArrayCount(targetFilePathWide));
+	if (kernelApi->isWindows9x) {
+		bool isMoved = kernelApi->MoveFileW(sourceFilePathWide, targetFilePathWide) == TRUE;
+		if (!isMoved && overwrite && (GetLastError() == ERROR_ALREADY_EXISTS)) {
+			isMoved = fpl__Win32MoveFileWithBackup(sourceFilePathWide, targetFilePathWide);
+		}
+		return(isMoved);
+	}
 	// MOVEFILE_COPY_ALLOWED is what MoveFileW() does, a move to another volume copies the file
 	DWORD moveFlags = MOVEFILE_COPY_ALLOWED;
 	if (overwrite) {
@@ -28564,20 +29000,22 @@ fpl_platform_api bool fplFileMove(const char *sourceFilePath, const char *target
 }
 
 fpl_platform_api bool fplFileDelete(const char *filePath) {
+	const fpl__Win32KernelApi *kernelApi = fpl__Win32GetKernelApi();
 	FPL__CheckArgumentNull(filePath, false);
 	wchar_t filePathWide[FPL_MAX_PATH_LENGTH];
 	fplUTF8StringToWideString(filePath, fplGetStringLength(filePath), filePathWide, fplArrayCount(filePathWide));
-	bool result = (DeleteFileW(filePathWide) == TRUE);
+	bool result = (kernelApi->DeleteFileW(filePathWide) == TRUE);
 	return(result);
 }
 
 fpl_platform_api bool fplDirectoryExists(const char *path) {
+	const fpl__Win32KernelApi *kernelApi = fpl__Win32GetKernelApi();
 	bool result = false;
 	if (path != fpl_null) {
 		wchar_t pathWide[FPL_MAX_PATH_LENGTH];
 		fplUTF8StringToWideString(path, fplGetStringLength(path), pathWide, fplArrayCount(pathWide));
 		WIN32_FIND_DATAW findData;
-		HANDLE searchHandle = FindFirstFileW(pathWide, &findData);
+		HANDLE searchHandle = kernelApi->FindFirstFileW(pathWide, &findData);
 		if (searchHandle != INVALID_HANDLE_VALUE) {
 			result = fplIsMaskSet(findData.dwFileAttributes, FILE_ATTRIBUTE_DIRECTORY);
 			FindClose(searchHandle);
@@ -28587,6 +29025,7 @@ fpl_platform_api bool fplDirectoryExists(const char *path) {
 }
 
 fpl_platform_api bool fplDirectoriesCreate(const char *path) {
+	const fpl__Win32KernelApi *kernelApi = fpl__Win32GetKernelApi();
 	FPL__CheckArgumentNull(path, false);
 	wchar_t pathWide[FPL_MAX_PATH_LENGTH];
 	fplUTF8StringToWideString(path, fplGetStringLength(path), pathWide, fplArrayCount(pathWide));
@@ -28599,10 +29038,10 @@ fpl_platform_api bool fplDirectoriesCreate(const char *path) {
 			continue;
 		}
 		pathWide[charIndex] = 0;
-		CreateDirectoryW(pathWide, fpl_null);
+		kernelApi->CreateDirectoryW(pathWide, fpl_null);
 		pathWide[charIndex] = L'\\';
 	}
-	bool result = CreateDirectoryW(pathWide, fpl_null) > 0;
+	bool result = kernelApi->CreateDirectoryW(pathWide, fpl_null) > 0;
 	if (!result) {
 		DWORD lastError = GetLastError();
 		result = (lastError == ERROR_ALREADY_EXISTS);
@@ -28611,10 +29050,11 @@ fpl_platform_api bool fplDirectoriesCreate(const char *path) {
 }
 
 fpl_platform_api bool fplDirectoryRemove(const char *path) {
+	const fpl__Win32KernelApi *kernelApi = fpl__Win32GetKernelApi();
 	FPL__CheckArgumentNull(path, false);
 	wchar_t pathWide[FPL_MAX_PATH_LENGTH];
 	fplUTF8StringToWideString(path, fplGetStringLength(path), pathWide, fplArrayCount(pathWide));
-	bool result = RemoveDirectoryW(pathWide) > 0;
+	bool result = kernelApi->RemoveDirectoryW(pathWide) > 0;
 	return(result);
 }
 
@@ -28670,6 +29110,7 @@ fpl_internal void fpl__Win32FillFileEntry(const char *rootPath, const WIN32_FIND
 }
 
 fpl_platform_api bool fplDirectoryListBegin(const char *path, const char *filter, fplFileEntry *entry) {
+	const fpl__Win32KernelApi *kernelApi = fpl__Win32GetKernelApi();
 	FPL__CheckArgumentNull(path, false);
 	FPL__CheckArgumentNull(entry, false);
 	// Cleared up front, so fplDirectoryListEnd() is safe even when nothing is found
@@ -28684,7 +29125,7 @@ fpl_platform_api bool fplDirectoryListBegin(const char *path, const char *filter
 	wchar_t pathAndFilterWide[MAX_PATH + 1];
 	fplUTF8StringToWideString(pathAndFilter, fplGetStringLength(pathAndFilter), pathAndFilterWide, fplArrayCount(pathAndFilterWide));
 	WIN32_FIND_DATAW findData;
-	HANDLE searchHandle = FindFirstFileW(pathAndFilterWide, &findData);
+	HANDLE searchHandle = kernelApi->FindFirstFileW(pathAndFilterWide, &findData);
 	bool result = false;
 	if (searchHandle != INVALID_HANDLE_VALUE) {
 		entry->internalHandle.win32FileHandle = searchHandle;
@@ -28692,8 +29133,8 @@ fpl_platform_api bool fplDirectoryListBegin(const char *path, const char *filter
 		fplCopyString(filter, entry->internalRoot.filter, fplArrayCount(entry->internalRoot.filter));
 		bool foundFirst = true;
 		while (foundFirst) {
-			if (lstrcmpW(findData.cFileName, L".") == 0 || lstrcmpW(findData.cFileName, L"..") == 0) {
-				foundFirst = FindNextFileW(searchHandle, &findData) == TRUE;
+			if (kernelApi->lstrcmpW(findData.cFileName, L".") == 0 || kernelApi->lstrcmpW(findData.cFileName, L"..") == 0) {
+				foundFirst = kernelApi->FindNextFileW(searchHandle, &findData) == TRUE;
 			} else {
 				result = true;
 				fpl__Win32FillFileEntry(path, &findData, entry);
@@ -28710,6 +29151,7 @@ fpl_platform_api bool fplDirectoryListBegin(const char *path, const char *filter
 }
 
 fpl_platform_api bool fplDirectoryListNext(fplFileEntry *entry) {
+	const fpl__Win32KernelApi *kernelApi = fpl__Win32GetKernelApi();
 	FPL__CheckArgumentNull(entry, false);
 	bool result = false;
 	if (FPL__WIN32_IS_VALID_FILE_HANDLE(entry->internalHandle.win32FileHandle)) {
@@ -28717,9 +29159,9 @@ fpl_platform_api bool fplDirectoryListNext(fplFileEntry *entry) {
 		WIN32_FIND_DATAW findData;
 		bool foundNext;
 		do {
-			foundNext = FindNextFileW(searchHandle, &findData) == TRUE;
+			foundNext = kernelApi->FindNextFileW(searchHandle, &findData) == TRUE;
 			if (foundNext) {
-				if (lstrcmpW(findData.cFileName, L".") == 0 || lstrcmpW(findData.cFileName, L"..") == 0) {
+				if (kernelApi->lstrcmpW(findData.cFileName, L".") == 0 || kernelApi->lstrcmpW(findData.cFileName, L"..") == 0) {
 					continue;
 				}
 				fpl__Win32FillFileEntry(entry->internalRoot.rootPath, &findData, entry);
@@ -28749,9 +29191,10 @@ fpl_platform_api void fplDirectoryListEnd(fplFileEntry *entry) {
 // Win32 Path/Directories
 //
 fpl_platform_api size_t fplGetExecutableFilePath(char *destPath, const size_t maxDestLen) {
+	const fpl__Win32KernelApi *kernelApi = fpl__Win32GetKernelApi();
 	size_t result = 0;
 	wchar_t modulePath[MAX_PATH];
-	DWORD written = GetModuleFileNameW(fpl_null, modulePath, MAX_PATH);
+	DWORD written = kernelApi->GetModuleFileNameW(fpl_null, modulePath, MAX_PATH);
 	if (written == 0) {
 		FPL__ERROR(FPL__MODULE_PATHS, "GetModuleFileNameW failed (last error %lu)", GetLastError());
 		return(result);
@@ -28767,13 +29210,20 @@ fpl_platform_api size_t fplGetExecutableFilePath(char *destPath, const size_t ma
 }
 
 fpl_platform_api size_t fplGetHomePath(char *destPath, const size_t maxDestLen) {
+	const fpl__Win32KernelApi *kernelApi = fpl__Win32GetKernelApi();
 	FPL__CheckPlatform(0);
 	const fpl__Win32Api *wapi = &fpl__global__AppState->win32.winApi;
 	size_t result = 0;
+	if (wapi->shell.SHGetFolderPathW == fpl_null) {
+		FPL__ERROR(FPL__MODULE_PATHS, "SHGetFolderPathW is not available");
+		return(result);
+	}
 	wchar_t homePath[MAX_PATH];
-	HRESULT hr = wapi->shell.SHGetFolderPathW(fpl_null, CSIDL_PROFILE, fpl_null, 0, homePath);
+	// Windows 95/98/ME has no profile folder, the documents folder comes closest
+	int homeFolderId = kernelApi->isWindows9x ? CSIDL_PERSONAL : CSIDL_PROFILE;
+	HRESULT hr = wapi->shell.SHGetFolderPathW(fpl_null, homeFolderId, fpl_null, 0, homePath);
 	if (!SUCCEEDED(hr)) {
-		FPL__ERROR(FPL__MODULE_PATHS, "SHGetFolderPathW(CSIDL_PROFILE) failed (HRESULT 0x%08lx)", (unsigned long)hr);
+		FPL__ERROR(FPL__MODULE_PATHS, "SHGetFolderPathW(%d) failed (HRESULT 0x%08lx)", homeFolderId, (unsigned long)hr);
 		return(result);
 	}
 	size_t homePathLen = lstrlenW(homePath);
@@ -28782,6 +29232,7 @@ fpl_platform_api size_t fplGetHomePath(char *destPath, const size_t maxDestLen) 
 }
 
 fpl_platform_api size_t fplPathNormalize(const char *sourcePath, char *destPath, const size_t maxDestLen) {
+	const fpl__Win32KernelApi *kernelApi = fpl__Win32GetKernelApi();
 	size_t sourceLen = fplGetStringLength(sourcePath);
 	if (sourceLen == 0) {
 		return 0;
@@ -28801,7 +29252,7 @@ fpl_platform_api size_t fplPathNormalize(const char *sourcePath, char *destPath,
 	// Without a buffer GetFullPathNameW returns the required number of characters including the null-terminator
 	DWORD requiredCapacity = 0;
 	if (convertedLen > 0) {
-		requiredCapacity = GetFullPathNameW(sourcePathWide, 0, fpl_null, fpl_null);
+		requiredCapacity = kernelApi->GetFullPathNameW(sourcePathWide, 0, fpl_null, fpl_null);
 	}
 	if (requiredCapacity > 0) {
 		// A relative path depends on the current directory, which can change between the two calls, so the buffer is a bit larger.
@@ -28810,7 +29261,7 @@ fpl_platform_api size_t fplPathNormalize(const char *sourcePath, char *destPath,
 		DWORD fullPathCapacity = requiredCapacity + reserveForChangedDirectory;
 		wchar_t *fullPath = (wchar_t *)fpl__AllocateTemporaryMemory(sizeof(wchar_t) * fullPathCapacity, fpl__MinAlignment);
 		if (fullPath != fpl_null) {
-			DWORD fullPathLen = GetFullPathNameW(sourcePathWide, fullPathCapacity, fullPath, fpl_null);
+			DWORD fullPathLen = kernelApi->GetFullPathNameW(sourcePathWide, fullPathCapacity, fullPath, fpl_null);
 			bool isFitting = fullPathLen > 0 && fullPathLen < fullPathCapacity;
 			if (isFitting) {
 				result = fplWideStringToUTF8String(fullPath, fullPathLen, destPath, maxDestLen);
@@ -28867,7 +29318,6 @@ fpl_platform_api fplMilliseconds fplMillisecondsQuery(void) {
 #define FPL__WIN32_FILETIME_UNIX_EPOCH_DIFFERENCE 116444736000000000ULL
 #define FPL__WIN32_FILETIME_INTERVALS_PER_MILLISECOND 10000ULL
 #define FPL__WIN32_FILETIME_INTERVALS_PER_SECOND 10000000ULL
-#define FPL__WIN32_FILETIME_INTERVALS_PER_MINUTE 600000000ULL
 
 fpl_internal uint64_t fpl__Win32IntervalsFromFileTime(const FILETIME fileTime) {
 	ULARGE_INTEGER value = fplZeroInit;
@@ -28886,8 +29336,77 @@ fpl_internal FILETIME fpl__Win32FileTimeFromIntervals(const uint64_t intervals) 
 	return result;
 }
 
+#define FPL__WIN32_FILETIME_INTERVALS_PER_MINUTE 600000000ULL
+#define FPL__WIN32_FILETIME_INTERVALS_PER_DAY 864000000000ull
+
+// Returns the moment a time zone rule applies in the given year, as intervals of the local time. The rule names a weekday of a month, the fifth one is the last.
+fpl_internal uint64_t fpl__Win32GetTimeZoneTransition(const SYSTEMTIME *rule, const WORD year) {
+	const uint64_t daysPerWeek = 7;
+	SYSTEMTIME firstDayTime = *rule;
+	firstDayTime.wYear = year;
+	firstDayTime.wDay = 1;
+	FILETIME firstDayFileTime = fplZeroInit;
+	SystemTimeToFileTime(&firstDayTime, &firstDayFileTime);
+	// The way back fills in the weekday
+	FileTimeToSystemTime(&firstDayFileTime, &firstDayTime);
+	uint64_t firstDayIntervals = fpl__Win32IntervalsFromFileTime(firstDayFileTime);
+	uint64_t daysToWeekday = (rule->wDayOfWeek + daysPerWeek - firstDayTime.wDayOfWeek) % daysPerWeek;
+	uint64_t weekCount = (rule->wDay > 0) ? (uint64_t)(rule->wDay - 1) : 0;
+	uint64_t result = firstDayIntervals + (daysToWeekday + weekCount * daysPerWeek) * FPL__WIN32_FILETIME_INTERVALS_PER_DAY;
+	for (;;) {
+		FILETIME resultFileTime = fpl__Win32FileTimeFromIntervals(result);
+		SYSTEMTIME resultTime = fplZeroInit;
+		FileTimeToSystemTime(&resultFileTime, &resultTime);
+		if (resultTime.wMonth == rule->wMonth || weekCount == 0) {
+			break;
+		}
+		result -= daysPerWeek * FPL__WIN32_FILETIME_INTERVALS_PER_DAY;
+		--weekCount;
+	}
+	return(result);
+}
+
+// Windows 95/98/ME has no working SystemTimeToTzSpecificLocalTime, so the rules of the time zone are applied here
+fpl_internal bool fpl__Win32ApplyTimeZone(const FILETIME utcFileTime, SYSTEMTIME *outLocalTime) {
+	TIME_ZONE_INFORMATION timeZone = fplZeroInit;
+	if (GetTimeZoneInformation(&timeZone) == TIME_ZONE_ID_INVALID) {
+		return(false);
+	}
+	const int64_t intervalsPerMinute = (int64_t)FPL__WIN32_FILETIME_INTERVALS_PER_MINUTE;
+	int64_t utcIntervals = (int64_t)fpl__Win32IntervalsFromFileTime(utcFileTime);
+	int64_t standardIntervals = utcIntervals - (int64_t)(timeZone.Bias + timeZone.StandardBias) * intervalsPerMinute;
+	int64_t daylightIntervals = utcIntervals - (int64_t)(timeZone.Bias + timeZone.DaylightBias) * intervalsPerMinute;
+	int64_t localIntervals = standardIntervals;
+	bool hasDaylightTime = (timeZone.StandardDate.wMonth != 0) && (timeZone.DaylightDate.wMonth != 0);
+	if (hasDaylightTime) {
+		FILETIME standardFileTime = fpl__Win32FileTimeFromIntervals((uint64_t)standardIntervals);
+		SYSTEMTIME standardTime = fplZeroInit;
+		if (!FileTimeToSystemTime(&standardFileTime, &standardTime)) {
+			return(false);
+		}
+		// The daylight time begins at a standard time and ends at a daylight time
+		int64_t daylightBegin = (int64_t)fpl__Win32GetTimeZoneTransition(&timeZone.DaylightDate, standardTime.wYear);
+		int64_t daylightEnd = (int64_t)fpl__Win32GetTimeZoneTransition(&timeZone.StandardDate, standardTime.wYear);
+		bool isAfterBegin = standardIntervals >= daylightBegin;
+		bool isBeforeEnd = daylightIntervals < daylightEnd;
+		// On the southern half of the world the daylight time goes over the turn of the year
+		bool isDaylightTime = (daylightBegin < daylightEnd) ? (isAfterBegin && isBeforeEnd) : (isAfterBegin || isBeforeEnd);
+		if (isDaylightTime) {
+			localIntervals = daylightIntervals;
+		}
+	}
+	FILETIME localFileTime = fpl__Win32FileTimeFromIntervals((uint64_t)localIntervals);
+	bool result = FileTimeToSystemTime(&localFileTime, outLocalTime) == TRUE;
+	return(result);
+}
+
 // Converts a UTC time into the local wall clock time of this machine, with the daylight saving time that applies at that moment
 fpl_internal bool fpl__Win32UTCToLocalSystemTime(const FILETIME utcFileTime, SYSTEMTIME *outLocalTime) {
+	const fpl__Win32KernelApi *kernelApi = fpl__Win32GetKernelApi();
+	if (kernelApi->isWindows9x) {
+		bool isApplied = fpl__Win32ApplyTimeZone(utcFileTime, outLocalTime);
+		return isApplied;
+	}
 	SYSTEMTIME utcSystemTime;
 	if (!FileTimeToSystemTime(&utcFileTime, &utcSystemTime)) {
 		return false;
@@ -28963,6 +29482,96 @@ fpl_platform_api fplDateTimeResult fplFormatDateTime(const fplDateTime dateTime,
 //
 // Win32 Strings
 //
+// Windows 95/98/ME converts characters above U+FFFF into two separate UTF-8 sequences and does not read them back, so the conversion is done here.
+// Both functions return the number of written units or the required number without a destination, and zero when the destination is too small. Broken text turns into the replacement character like on newer Windows.
+#define FPL__WIN32_UNICODE_REPLACEMENT_CHARACTER 0xFFFD
+#define FPL__WIN32_HIGH_SURROGATE_FIRST 0xD800
+#define FPL__WIN32_LOW_SURROGATE_FIRST 0xDC00
+#define FPL__WIN32_LOW_SURROGATE_LAST 0xDFFF
+#define FPL__WIN32_SURROGATE_PAYLOAD_BITS 10
+#define FPL__WIN32_SURROGATE_PAYLOAD_MASK 0x3FF
+#define FPL__WIN32_SUPPLEMENTARY_FIRST 0x10000
+
+fpl_internal int fpl__Win32ConvertWideToUTF8(const wchar_t *source, const int sourceLength, char *dest, const int maxDestLength) {
+	const fpl__Win32KernelApi *kernelApi = fpl__Win32GetKernelApi();
+	if (!kernelApi->isWindows9x) {
+		int apiResult = WideCharToMultiByte(CP_UTF8, 0, source, sourceLength, dest, maxDestLength, fpl_null, fpl_null);
+		return(apiResult);
+	}
+	int result = 0;
+	int sourceIndex = 0;
+	while (sourceIndex < sourceLength) {
+		uint32_t codePoint = (uint32_t)source[sourceIndex++];
+		bool isSurrogate = (codePoint >= FPL__WIN32_HIGH_SURROGATE_FIRST) && (codePoint <= FPL__WIN32_LOW_SURROGATE_LAST);
+		if (isSurrogate) {
+			uint32_t lowSurrogate = (sourceIndex < sourceLength) ? (uint32_t)source[sourceIndex] : 0;
+			bool isPair = (codePoint < FPL__WIN32_LOW_SURROGATE_FIRST) && (lowSurrogate >= FPL__WIN32_LOW_SURROGATE_FIRST) && (lowSurrogate <= FPL__WIN32_LOW_SURROGATE_LAST);
+			if (isPair) {
+				uint32_t highPayload = (codePoint & FPL__WIN32_SURROGATE_PAYLOAD_MASK) << FPL__WIN32_SURROGATE_PAYLOAD_BITS;
+				codePoint = FPL__WIN32_SUPPLEMENTARY_FIRST + (highPayload | (lowSurrogate & FPL__WIN32_SURROGATE_PAYLOAD_MASK));
+				++sourceIndex;
+			} else {
+				codePoint = FPL__WIN32_UNICODE_REPLACEMENT_CHARACTER;
+			}
+		}
+		char encoded[4];
+		int encodedLength = (int)fpl__EncodeUTF8CodePoint(codePoint, encoded);
+		if (dest != fpl_null) {
+			if (encodedLength > maxDestLength - result) {
+				return(0);
+			}
+			for (int encodedIndex = 0; encodedIndex < encodedLength; ++encodedIndex) {
+				dest[result + encodedIndex] = encoded[encodedIndex];
+			}
+		}
+		result += encodedLength;
+	}
+	return(result);
+}
+
+fpl_internal int fpl__Win32ConvertUTF8ToWide(const char *source, const int sourceLength, wchar_t *dest, const int maxDestLength) {
+	const fpl__Win32KernelApi *kernelApi = fpl__Win32GetKernelApi();
+	if (!kernelApi->isWindows9x) {
+		int apiResult = MultiByteToWideChar(CP_UTF8, 0, source, sourceLength, dest, maxDestLength);
+		return(apiResult);
+	}
+	const uint32_t lastCodePoint = 0x10FFFF;
+	int result = 0;
+	int sourceIndex = 0;
+	while (sourceIndex < sourceLength) {
+		uint32_t codePoint = 0;
+		size_t remainingLength = (size_t)(sourceLength - sourceIndex);
+		int consumedLength = (int)fpl__DecodeUTF8CodePoint(source + sourceIndex, remainingLength, &codePoint);
+		// Every byte after the first one has to be a continuation byte
+		bool isValid = consumedLength > 0;
+		for (int byteIndex = 1; isValid && (byteIndex < consumedLength); ++byteIndex) {
+			isValid = (source[sourceIndex + byteIndex] & 0xC0) == 0x80;
+		}
+		bool isSurrogate = (codePoint >= FPL__WIN32_HIGH_SURROGATE_FIRST) && (codePoint <= FPL__WIN32_LOW_SURROGATE_LAST);
+		if (!isValid || isSurrogate || (codePoint > lastCodePoint)) {
+			codePoint = FPL__WIN32_UNICODE_REPLACEMENT_CHARACTER;
+			consumedLength = 1;
+		}
+		sourceIndex += consumedLength;
+		bool needsPair = codePoint >= FPL__WIN32_SUPPLEMENTARY_FIRST;
+		int unitCount = needsPair ? 2 : 1;
+		if (dest != fpl_null) {
+			if (unitCount > maxDestLength - result) {
+				return(0);
+			}
+			if (needsPair) {
+				uint32_t payload = codePoint - FPL__WIN32_SUPPLEMENTARY_FIRST;
+				dest[result] = (wchar_t)(FPL__WIN32_HIGH_SURROGATE_FIRST + (payload >> FPL__WIN32_SURROGATE_PAYLOAD_BITS));
+				dest[result + 1] = (wchar_t)(FPL__WIN32_LOW_SURROGATE_FIRST + (payload & FPL__WIN32_SURROGATE_PAYLOAD_MASK));
+			} else {
+				dest[result] = (wchar_t)codePoint;
+			}
+		}
+		result += unitCount;
+	}
+	return(result);
+}
+
 fpl_platform_api size_t fplWideStringToUTF8String(const wchar_t *wideSource, const size_t wideSourceLen, char *utf8Dest, const size_t maxUtf8DestLen) {
 	// Every failure leaves an empty destination, never the content of an earlier call
 	if (utf8Dest != fpl_null && maxUtf8DestLen > 0) {
@@ -28974,7 +29583,7 @@ fpl_platform_api size_t fplWideStringToUTF8String(const wchar_t *wideSource, con
 		FPL__ERROR(FPL__MODULE_STRINGS, "Wide source length %zu exceeds INT_MAX", wideSourceLen);
 		return(0);
 	}
-	int sizeRes = WideCharToMultiByte(CP_UTF8, 0, wideSource, (int)wideSourceLen, fpl_null, 0, fpl_null, fpl_null);
+	int sizeRes = fpl__Win32ConvertWideToUTF8(wideSource, (int)wideSourceLen, fpl_null, 0);
 	if (sizeRes <= 0) {
 		FPL__ERROR(FPL__MODULE_STRINGS, "Failed to convert wide-string to UTF-8 (size query)");
 		return(0);
@@ -28984,7 +29593,7 @@ fpl_platform_api size_t fplWideStringToUTF8String(const wchar_t *wideSource, con
 		size_t minRequiredLen = result + 1;
 		FPL__CheckArgumentMin(maxUtf8DestLen, minRequiredLen, 0);
 		int destClamp = (maxUtf8DestLen > (size_t)INT_MAX) ? INT_MAX : (int)maxUtf8DestLen;
-		int writeRes = WideCharToMultiByte(CP_UTF8, 0, wideSource, (int)wideSourceLen, utf8Dest, destClamp, fpl_null, fpl_null);
+		int writeRes = fpl__Win32ConvertWideToUTF8(wideSource, (int)wideSourceLen, utf8Dest, destClamp);
 		if (writeRes <= 0) {
 			FPL__ERROR(FPL__MODULE_STRINGS, "Failed to convert wide-string to UTF-8 (write)");
 			utf8Dest[0] = 0;
@@ -29005,7 +29614,7 @@ fpl_platform_api size_t fplUTF8StringToWideString(const char *utf8Source, const 
 		FPL__ERROR(FPL__MODULE_STRINGS, "UTF-8 source length %zu exceeds INT_MAX", utf8SourceLen);
 		return(0);
 	}
-	int sizeRes = MultiByteToWideChar(CP_UTF8, 0, utf8Source, (int)utf8SourceLen, fpl_null, 0);
+	int sizeRes = fpl__Win32ConvertUTF8ToWide(utf8Source, (int)utf8SourceLen, fpl_null, 0);
 	if (sizeRes <= 0) {
 		FPL__ERROR(FPL__MODULE_STRINGS, "Failed to convert UTF-8 to wide-string (size query)");
 		return(0);
@@ -29015,7 +29624,7 @@ fpl_platform_api size_t fplUTF8StringToWideString(const char *utf8Source, const 
 		size_t minRequiredLen = result + 1;
 		FPL__CheckArgumentMin(maxWideDestLen, minRequiredLen, 0);
 		int destClamp = (maxWideDestLen > (size_t)INT_MAX) ? INT_MAX : (int)maxWideDestLen;
-		int writeRes = MultiByteToWideChar(CP_UTF8, 0, utf8Source, (int)utf8SourceLen, wideDest, destClamp);
+		int writeRes = fpl__Win32ConvertUTF8ToWide(utf8Source, (int)utf8SourceLen, wideDest, destClamp);
 		if (writeRes <= 0) {
 			FPL__ERROR(FPL__MODULE_STRINGS, "Failed to convert UTF-8 to wide-string (write)");
 			wideDest[0] = 0;
@@ -29030,11 +29639,12 @@ fpl_platform_api size_t fplUTF8StringToWideString(const char *utf8Source, const 
 // Win32 Library
 //
 fpl_platform_api bool fplDynamicLibraryLoad(const char *libraryFilePath, fplDynamicLibraryHandle *outHandle) {
+	const fpl__Win32KernelApi *kernelApi = fpl__Win32GetKernelApi();
 	bool result = false;
 	if (libraryFilePath != fpl_null && outHandle != fpl_null) {
 		wchar_t libraryFilePathWide[FPL_MAX_PATH_LENGTH];
 		fplUTF8StringToWideString(libraryFilePath, fplGetStringLength(libraryFilePath), libraryFilePathWide, fplArrayCount(libraryFilePathWide));
-		HMODULE libModule = LoadLibraryW(libraryFilePathWide);
+		HMODULE libModule = kernelApi->LoadLibraryW(libraryFilePathWide);
 		if (libModule != fpl_null) {
 			fplClearStruct(outHandle);
 			outHandle->internalHandle.win32LibraryHandle = libModule;
@@ -29976,6 +30586,7 @@ fpl_internal void fpl__Win32SetDisplayModeWholeRefreshRate(const DWORD displayFr
 
 // The exact refresh rate of the active mode on the display with the GDI device name (Windows 7 or higher)
 fpl_internal bool fpl__Win32GetExactRefreshRate(const fpl__Win32UserApi *user, const wchar_t *deviceName, fpl__Win32DisplayConfigRational *outRate) {
+	const fpl__Win32KernelApi *kernelApi = fpl__Win32GetKernelApi();
 	if (user->GetDisplayConfigBufferSizes == fpl_null || user->QueryDisplayConfig == fpl_null || user->DisplayConfigGetDeviceInfo == fpl_null) {
 		return(false);
 	}
@@ -30009,7 +30620,7 @@ fpl_internal bool fpl__Win32GetExactRefreshRate(const fpl__Win32UserApi *user, c
 				if (user->DisplayConfigGetDeviceInfo(&sourceName.header) != ERROR_SUCCESS) {
 					continue;
 				}
-				if (lstrcmpW(sourceName.viewGdiDeviceName, deviceName) != 0) {
+				if (kernelApi->lstrcmpW(sourceName.viewGdiDeviceName, deviceName) != 0) {
 					continue;
 				}
 				const fpl__Win32DisplayConfigRational *rate = &path->targetInfo.refreshRate;
@@ -30104,17 +30715,18 @@ fpl_platform_api bool fplQueryCursorPosition(int32_t *outX, int32_t *outY) {
 
 // Gets the locale in the given format as a wide string, returns its length without the terminator or zero on failure
 fpl_internal size_t fpl__Win32GetLocaleString(const LCID localeId, const fplLocaleFormat format, wchar_t *bufferWide, const int maxBufferWideLen) {
+	const fpl__Win32KernelApi *kernelApi = fpl__Win32GetKernelApi();
 	if (format != fplLocaleFormat_ISO639) {
-		int abbreviationLength = GetLocaleInfoW(localeId, LOCALE_SABBREVLANGNAME, bufferWide, maxBufferWideLen);
+		int abbreviationLength = kernelApi->GetLocaleInfoW(localeId, LOCALE_SABBREVLANGNAME, bufferWide, maxBufferWideLen);
 		size_t result = (abbreviationLength > 0) ? (size_t)(abbreviationLength - 1) : 0;
 		return(result);
 	}
-	int nameLength = GetLocaleInfoW(localeId, FPL__WIN32_LOCALE_SNAME, bufferWide, maxBufferWideLen);
+	int nameLength = kernelApi->GetLocaleInfoW(localeId, FPL__WIN32_LOCALE_SNAME, bufferWide, maxBufferWideLen);
 	if (nameLength > 0) {
 		return((size_t)(nameLength - 1));
 	}
 	// Windows XP has no LOCALE_SNAME, the name is built from the language and the country code there (e.g. de-DE)
-	int languageLength = GetLocaleInfoW(localeId, LOCALE_SISO639LANGNAME, bufferWide, maxBufferWideLen);
+	int languageLength = kernelApi->GetLocaleInfoW(localeId, LOCALE_SISO639LANGNAME, bufferWide, maxBufferWideLen);
 	if (languageLength <= 0) {
 		return(0);
 	}
@@ -30126,7 +30738,7 @@ fpl_internal size_t fpl__Win32GetLocaleString(const LCID localeId, const fplLoca
 	if (maxCountryLen < minCountryLen) {
 		return((size_t)separatorIndex);
 	}
-	int countryLength = GetLocaleInfoW(localeId, LOCALE_SISO3166CTRYNAME, bufferWide + countryIndex, maxCountryLen);
+	int countryLength = kernelApi->GetLocaleInfoW(localeId, LOCALE_SISO3166CTRYNAME, bufferWide + countryIndex, maxCountryLen);
 	if (countryLength <= 0) {
 		return((size_t)separatorIndex);
 	}
@@ -30435,6 +31047,7 @@ fpl_internal size_t fpl__Win32BuildCommandLine(const fplProcessContext *context,
 // Determines the shell to start the command line with. The path of the default shell comes from the
 // environment, so a system with a different command processor is honored.
 fpl_internal void fpl__Win32GetProcessShell(const fplProcessContext *context, fpl__Win32ProcessShell *outShell) {
+	const fpl__Win32KernelApi *kernelApi = fpl__Win32GetKernelApi();
 	fplClearStruct(outShell);
 	if (context->shellMode == fplProcessShellMode_None) {
 		return;
@@ -30446,7 +31059,7 @@ fpl_internal void fpl__Win32GetProcessShell(const fplProcessContext *context, fp
 	}
 	outShell->path = FPL__WIN32_PROCESS_DEFAULT_SHELL_PATH;
 	wchar_t shellPathWide[FPL_MAX_PATH_LENGTH];
-	DWORD shellPathWideLen = GetEnvironmentVariableW(FPL__WIN32_PROCESS_SHELL_ENVIRONMENT_NAME, shellPathWide, (DWORD)fplArrayCount(shellPathWide));
+	DWORD shellPathWideLen = kernelApi->GetEnvironmentVariableW(FPL__WIN32_PROCESS_SHELL_ENVIRONMENT_NAME, shellPathWide, (DWORD)fplArrayCount(shellPathWide));
 	if ((shellPathWideLen > 0) && (shellPathWideLen < (DWORD)fplArrayCount(shellPathWide))) {
 		size_t writtenLen = fplWideStringToUTF8String(shellPathWide, (size_t)shellPathWideLen, outShell->pathBuffer, fplArrayCount(outShell->pathBuffer));
 		if (writtenLen > 0) {
@@ -30659,7 +31272,7 @@ fpl_internal bool fpl__Win32CreateProcessPipe(HANDLE *outReadHandle, HANDLE *out
 	if (!CreatePipe(outReadHandle, outWriteHandle, &pipeSecurity, 0)) {
 		return(false);
 	}
-	SetHandleInformation(*outReadHandle, HANDLE_FLAG_INHERIT, 0);
+	fpl__Win32DisableHandleInheritance(outReadHandle);
 	return(true);
 }
 
@@ -30672,7 +31285,7 @@ fpl_internal bool fpl__Win32CreateProcessInputPipe(HANDLE *outReadHandle, HANDLE
 	if (!CreatePipe(outReadHandle, outWriteHandle, &pipeSecurity, FPL__WIN32_PROCESS_INPUT_PIPE_SIZE)) {
 		return(false);
 	}
-	SetHandleInformation(*outWriteHandle, HANDLE_FLAG_INHERIT, 0);
+	fpl__Win32DisableHandleInheritance(outWriteHandle);
 	// An anonymous pipe cannot do overlapped IO, so a WriteFile into a full pipe would block until the child
 	// reads - and that deadlocks as soon as the child itself blocks on its full output pipe. PIPE_NOWAIT makes
 	// WriteFile return a short write instead. It is an old mode, so a failure here is only a warning.
@@ -30734,11 +31347,12 @@ fpl_internal void fpl__Win32CloseProcessPipe(HANDLE *readHandle, HANDLE *writeHa
 // because CreateProcessW needs all three handles to be valid as soon as STARTF_USESTDHANDLES is used.
 // Returns an inheritable handle to the null device. It is created once and shared by every stream that needs it.
 fpl_internal HANDLE fpl__Win32GetNullDeviceHandle(HANDLE *outCreatedNullHandle) {
+	const fpl__Win32KernelApi *kernelApi = fpl__Win32GetKernelApi();
 	if (*outCreatedNullHandle == fpl_null) {
 		SECURITY_ATTRIBUTES securityAttributes = fplZeroInit;
 		securityAttributes.nLength = sizeof(securityAttributes);
 		securityAttributes.bInheritHandle = TRUE;
-		*outCreatedNullHandle = CreateFileW(L"NUL", GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, &securityAttributes, OPEN_EXISTING, 0, fpl_null);
+		*outCreatedNullHandle = kernelApi->CreateFileW(L"NUL", GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, &securityAttributes, OPEN_EXISTING, 0, fpl_null);
 		if (*outCreatedNullHandle == INVALID_HANDLE_VALUE) {
 			*outCreatedNullHandle = fpl_null;
 		}
@@ -30759,18 +31373,31 @@ fpl_internal HANDLE fpl__Win32GetInheritableStdHandle(const DWORD stdHandleId, H
 // that is still in it. A second job would be needed for the process tree anyway, so it is kept separate.
 fpl_globalvar volatile void *fpl__global__Win32KillOnParentExitJobHandle = fpl_null;
 
+// Windows 95/98/ME has no job objects, fails with the matching error code for the log then
+fpl_internal bool fpl__Win32HasJobObjects(const fpl__Win32KernelApi *kernelApi) {
+	bool result = (kernelApi->CreateJobObjectW != fpl_null) && (kernelApi->SetInformationJobObject != fpl_null) && (kernelApi->AssignProcessToJobObject != fpl_null) && (kernelApi->TerminateJobObject != fpl_null);
+	if (!result) {
+		SetLastError(ERROR_CALL_NOT_IMPLEMENTED);
+	}
+	return(result);
+}
+
 fpl_internal HANDLE fpl__Win32GetKillOnParentExitJob(void) {
+	const fpl__Win32KernelApi *kernelApi = fpl__Win32GetKernelApi();
 	HANDLE existingJobHandle = (HANDLE)fplAtomicLoadPtr(&fpl__global__Win32KillOnParentExitJobHandle);
 	if (existingJobHandle != fpl_null) {
 		return(existingJobHandle);
 	}
-	HANDLE jobHandle = CreateJobObjectW(fpl_null, fpl_null);
+	if (!fpl__Win32HasJobObjects(kernelApi)) {
+		return(fpl_null);
+	}
+	HANDLE jobHandle = kernelApi->CreateJobObjectW(fpl_null, fpl_null);
 	if (jobHandle == fpl_null) {
 		return(fpl_null);
 	}
 	JOBOBJECT_EXTENDED_LIMIT_INFORMATION jobLimits = fplZeroInit;
 	jobLimits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-	if (!SetInformationJobObject(jobHandle, JobObjectExtendedLimitInformation, &jobLimits, sizeof(jobLimits))) {
+	if (!kernelApi->SetInformationJobObject(jobHandle, JobObjectExtendedLimitInformation, &jobLimits, sizeof(jobLimits))) {
 		CloseHandle(jobHandle);
 		return(fpl_null);
 	}
@@ -30844,6 +31471,7 @@ fpl_internal bool fpl__Win32UpdateProcessExitState(fplProcessHandle *handle, con
 }
 
 fpl_platform_api bool fplProcessStart(const fplProcessContext *context, fplProcessHandle *outHandle, fplProcessResult *outResult) {
+	const fpl__Win32KernelApi *kernelApi = fpl__Win32GetKernelApi();
 	FPL__CheckArgumentNull(context, false);
 	FPL__CheckArgumentNull(outHandle, false);
 	FPL__CheckArgumentNull(context->name, false);
@@ -30879,7 +31507,9 @@ fpl_platform_api bool fplProcessStart(const fplProcessContext *context, fplProce
 	bool useProcessTree = (context->flags & fplProcessFlags_KillProcessTree) == fplProcessFlags_KillProcessTree;
 	HANDLE jobHandle = fpl_null;
 	if (useProcessTree) {
-		jobHandle = CreateJobObjectW(fpl_null, fpl_null);
+		if (fpl__Win32HasJobObjects(kernelApi)) {
+			jobHandle = kernelApi->CreateJobObjectW(fpl_null, fpl_null);
+		}
 		if (jobHandle == fpl_null) {
 			FPL__WARNING(FPL__MODULE_PROCESS, "Failed creating a job object with code %lu, the process tree cannot be stopped", GetLastError());
 		}
@@ -31017,7 +31647,6 @@ fpl_platform_api bool fplProcessStart(const fplProcessContext *context, fplProce
 		inheritableHandleCount = fpl__Win32CollectInheritableHandles(startupInfo, inheritableHandles, fplArrayCount(inheritableHandles));
 	}
 	// Windows XP has no handle list, the child inherits every inheritable handle there
-	const fpl__Win32KernelApi *kernelApi = fpl__Win32GetKernelApi();
 	void *attributeList = fpl_null;
 	bool isAttributeListInitialized = false;
 	if ((inheritableHandleCount > 0) && kernelApi->hasProcThreadAttributes) {
@@ -31049,7 +31678,7 @@ fpl_platform_api bool fplProcessStart(const fplProcessContext *context, fplProce
 	}
 
 	PROCESS_INFORMATION processInfo = fplZeroInit;
-	BOOL createResult = CreateProcessW(fpl_null, startArgs.commandLine, fpl_null, fpl_null, inheritHandles, creationFlags, fpl_null, startArgs.workDir, startupInfo, &processInfo);
+	BOOL createResult = kernelApi->CreateProcessW(fpl_null, startArgs.commandLine, fpl_null, fpl_null, inheritHandles, creationFlags, fpl_null, startArgs.workDir, startupInfo, &processInfo);
 	if (!createResult && (startupInfoEx.lpAttributeList != fpl_null)) {
 		// Not every handle is allowed in a handle list, a console handle for example. Falling back to the
 		// plain inheritance keeps the process startable, it just inherits more than we would like.
@@ -31060,7 +31689,7 @@ fpl_platform_api bool fplProcessStart(const fplProcessContext *context, fplProce
 		creationFlags &= ~(DWORD)FPL__WIN32_EXTENDED_STARTUPINFO_PRESENT;
 		// CreateProcessW is allowed to write into the command line, so the second attempt gets the copy
 		fpl__Win32RestoreProcessCommandLine(&startArgs);
-		createResult = CreateProcessW(fpl_null, startArgs.commandLine, fpl_null, fpl_null, inheritHandles, creationFlags, fpl_null, startArgs.workDir, startupInfo, &processInfo);
+		createResult = kernelApi->CreateProcessW(fpl_null, startArgs.commandLine, fpl_null, fpl_null, inheritHandles, creationFlags, fpl_null, startArgs.workDir, startupInfo, &processInfo);
 	}
 	if (attributeList != fpl_null) {
 		if (isAttributeListInitialized) {
@@ -31110,7 +31739,7 @@ fpl_platform_api bool fplProcessStart(const fplProcessContext *context, fplProce
 	}
 
 	if (jobHandle != fpl_null) {
-		if (!AssignProcessToJobObject(jobHandle, processInfo.hProcess)) {
+		if (!kernelApi->AssignProcessToJobObject(jobHandle, processInfo.hProcess)) {
 			FPL__WARNING(FPL__MODULE_PROCESS, "Failed assigning the process to the job object with code %lu", GetLastError());
 			CloseHandle(jobHandle);
 			jobHandle = fpl_null;
@@ -31119,7 +31748,7 @@ fpl_platform_api bool fplProcessStart(const fplProcessContext *context, fplProce
 	if (killOnParentExitJobHandle != fpl_null) {
 		// A process can be part of more than one job since Windows 8 only, on anything older this is the
 		// second job and the assignment fails
-		if (!AssignProcessToJobObject(killOnParentExitJobHandle, processInfo.hProcess)) {
+		if (!kernelApi->AssignProcessToJobObject(killOnParentExitJobHandle, processInfo.hProcess)) {
 			FPL__WARNING(FPL__MODULE_PROCESS, "Failed assigning the process '%s' to the kill-on-parent-exit job object with code %lu, it will survive this process", context->name, GetLastError());
 		}
 	}
@@ -31292,6 +31921,7 @@ fpl_platform_api bool fplProcessRequestStop(const fplProcessHandle *handle) {
 }
 
 fpl_platform_api bool fplProcessStop(const fplProcessHandle *handle) {
+	const fpl__Win32KernelApi *kernelApi = fpl__Win32GetKernelApi();
 	FPL__CheckArgumentNull(handle, false);
 	FPL__CheckArgumentInvalid(handle, !handle->isValid, false);
 	if (handle->hasExited) {
@@ -31300,7 +31930,7 @@ fpl_platform_api bool fplProcessStop(const fplProcessHandle *handle) {
 	HANDLE jobHandle = (HANDLE)handle->internalHandle.win32.jobHandle;
 	bool useProcessTree = (handle->flags & fplProcessFlags_KillProcessTree) == fplProcessFlags_KillProcessTree;
 	if (useProcessTree && (jobHandle != fpl_null)) {
-		if (!TerminateJobObject(jobHandle, FPL__WIN32_PROCESS_STOP_EXIT_CODE)) {
+		if (!kernelApi->TerminateJobObject(jobHandle, FPL__WIN32_PROCESS_STOP_EXIT_CODE)) {
 			FPL__ERROR(FPL__MODULE_PROCESS, "Failed terminating the job object of process '%llu' with code %lu", (unsigned long long)handle->id, GetLastError());
 			return(false);
 		}
@@ -37774,53 +38404,6 @@ fpl_platform_api fplNetworkResult fplNetworkPing(const fplNetworkEndpoint *targe
 // ############################################################################
 #if defined(FPL_SUBPLATFORM_STD_STRINGS)
 // @NOTE(final): stdio.h is already included
-
-// Decodes one code point from a UTF-8 sequence; writes it to outCodePoint and returns the bytes consumed, or 0 on a malformed/truncated sequence.
-fpl_internal size_t fpl__DecodeUTF8CodePoint(const char *source, const size_t available, uint32_t *outCodePoint) {
-	if (available == 0) {
-		return 0;
-	}
-	const unsigned char *bytes = (const unsigned char *)source;
-	unsigned char b0 = bytes[0];
-	if (b0 < 0x80) {
-		*outCodePoint = (uint32_t)b0;
-		return 1;
-	} else if ((b0 & 0xE0) == 0xC0 && available >= 2) {
-		*outCodePoint = (uint32_t)(((b0 & 0x1F) << 6) | (bytes[1] & 0x3F));
-		return 2;
-	} else if ((b0 & 0xF0) == 0xE0 && available >= 3) {
-		*outCodePoint = (uint32_t)(((b0 & 0x0F) << 12) | ((bytes[1] & 0x3F) << 6) | (bytes[2] & 0x3F));
-		return 3;
-	} else if ((b0 & 0xF8) == 0xF0 && available >= 4) {
-		*outCodePoint = (uint32_t)(((b0 & 0x07) << 18) | ((bytes[1] & 0x3F) << 12) | ((bytes[2] & 0x3F) << 6) | (bytes[3] & 0x3F));
-		return 4;
-	}
-	return 0;
-}
-
-// Encodes a single Unicode code point as UTF-8 into dest (which must hold at least 4 bytes); returns the bytes written, or 0 for an invalid code point.
-fpl_internal size_t fpl__EncodeUTF8CodePoint(const uint32_t codePoint, char *dest) {
-	if (codePoint < 0x80) {
-		dest[0] = (char)codePoint;
-		return 1;
-	} else if (codePoint < 0x800) {
-		dest[0] = (char)(0xC0 | (codePoint >> 6));
-		dest[1] = (char)(0x80 | (codePoint & 0x3F));
-		return 2;
-	} else if (codePoint < 0x10000) {
-		dest[0] = (char)(0xE0 | (codePoint >> 12));
-		dest[1] = (char)(0x80 | ((codePoint >> 6) & 0x3F));
-		dest[2] = (char)(0x80 | (codePoint & 0x3F));
-		return 3;
-	} else if (codePoint <= 0x10FFFF) {
-		dest[0] = (char)(0xF0 | (codePoint >> 18));
-		dest[1] = (char)(0x80 | ((codePoint >> 12) & 0x3F));
-		dest[2] = (char)(0x80 | ((codePoint >> 6) & 0x3F));
-		dest[3] = (char)(0x80 | (codePoint & 0x3F));
-		return 4;
-	}
-	return 0;
-}
 
 // @NOTE(final): These conversions are locale independent; on POSIX each wchar_t holds a full Unicode code point (UTF-32).
 fpl_platform_api size_t fplWideStringToUTF8String(const wchar_t *wideSource, const size_t wideSourceLen, char *utf8Dest, const size_t maxUtf8DestLen)
@@ -45295,7 +45878,7 @@ fpl_internal FPL__FUNC_VIDEO_BACKEND_PREPAREWINDOW(fpl__VideoBackend_Win32OpenGL
 			windowClass.cbSize = sizeof(windowClass);
 			windowClass.style = CS_HREDRAW | CS_VREDRAW | CS_OWNDC;
 			windowClass.lpfnWndProc = fpl__Win32OpenGLTemporaryWindowProc;
-			windowClass.hInstance = GetModuleHandleW(fpl_null);
+			windowClass.hInstance = GetModuleHandleA(fpl_null);
 			windowClass.hCursor = fpl__win32_LoadCursor(fpl_null, IDC_ARROW);
 			windowClass.lpszClassName = L"FPL_Temp_GL_Window";
 			if (wapi->user.RegisterClassExW(&windowClass)) {
@@ -49741,7 +50324,7 @@ fpl_internal FPL_AUDIO_BACKEND_INITIALIZE_DEVICE_FUNC(fpl__AudioBackendWasapiIni
 	impl->isExclusive = useExclusive;
 
 	// Event handle for the WASAPI buffer-available signal.
-	impl->bufferEvent = CreateEventW(fpl_null, FALSE, FALSE, fpl_null);
+	impl->bufferEvent = CreateEventA(fpl_null, FALSE, FALSE, fpl_null);
 	if (impl->bufferEvent == fpl_null) {
 		FPL__WASAPI_INIT_ERROR(fplAudioResultType_DeviceFailure, "Unable to create WASAPI buffer event");
 	}
@@ -49760,7 +50343,7 @@ fpl_internal FPL_AUDIO_BACKEND_INITIALIZE_DEVICE_FUNC(fpl__AudioBackendWasapiIni
 	}
 
 	// Stop event: manual-reset, used to break the main loop.
-	impl->stopEvent = CreateEventW(fpl_null, TRUE, FALSE, fpl_null);
+	impl->stopEvent = CreateEventA(fpl_null, TRUE, FALSE, fpl_null);
 	if (impl->stopEvent == fpl_null) {
 		FPL__WASAPI_INIT_ERROR(fplAudioResultType_DeviceFailure, "Unable to create WASAPI stop event");
 	}
@@ -57823,23 +58406,41 @@ fpl_internal fpl__Win32CommandLineUTF8Arguments fpl__Win32ParseAnsiArguments(LPS
 #	include <stdio.h>
 #endif
 
+#define FPL__FUNC_WIN32_ENTRY_GetConsoleWindow(name) HWND WINAPI name(void)
+typedef FPL__FUNC_WIN32_ENTRY_GetConsoleWindow(fpl__win32_entry_func_GetConsoleWindow);
+#define FPL__FUNC_WIN32_ENTRY_AttachConsole(name) BOOL WINAPI name(DWORD dwProcessId)
+typedef FPL__FUNC_WIN32_ENTRY_AttachConsole(fpl__win32_entry_func_AttachConsole);
+
+// GetConsoleWindow needs Windows 2000 or higher, without it there is never a console window
+fpl_internal HWND fpl__Win32EntryGetConsoleWindow(void) {
+	HMODULE kernelLibrary = GetModuleHandleA("kernel32.dll");
+	fpl__win32_entry_func_GetConsoleWindow *getConsoleWindow = (fpl__win32_entry_func_GetConsoleWindow *)(void *)GetProcAddress(kernelLibrary, "GetConsoleWindow");
+	HWND result = (getConsoleWindow != fpl_null) ? getConsoleWindow() : fpl_null;
+	return(result);
+}
+
 fpl_internal void fpl__Win32FreeConsole(void) {
-	HWND consoleHandle = GetConsoleWindow();
+	HWND consoleHandle = fpl__Win32EntryGetConsoleWindow();
 	if (consoleHandle != fpl_null) {
 		FreeConsole();
 	}
 }
 
 fpl_internal void fpl__Win32InitConsole(void) {
-	HWND consoleHandle = GetConsoleWindow();
+	HWND consoleHandle = fpl__Win32EntryGetConsoleWindow();
 	if (consoleHandle == fpl_null) {
 		// Create or attach console
 		AllocConsole();
-		AttachConsole(GetCurrentProcessId());
+		HMODULE kernelLibrary = GetModuleHandleA("kernel32.dll");
+		fpl__win32_entry_func_AttachConsole *attachConsole = (fpl__win32_entry_func_AttachConsole *)(void *)GetProcAddress(kernelLibrary, "AttachConsole");
+		if (attachConsole != fpl_null) {
+			DWORD currentProcessId = GetCurrentProcessId();
+			attachConsole(currentProcessId);
+		}
 
 		// Redirect out/in/err to console
-		HANDLE hConOut = CreateFileW(L"CONOUT$", GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
-		HANDLE hConIn = CreateFileW(L"CONIN$", GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+		HANDLE hConOut = CreateFileA("CONOUT$", GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+		HANDLE hConIn = CreateFileA("CONIN$", GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
 		SetStdHandle(STD_OUTPUT_HANDLE, hConOut);
 		SetStdHandle(STD_ERROR_HANDLE, hConOut);
 		SetStdHandle(STD_INPUT_HANDLE, hConIn);
@@ -57869,7 +58470,7 @@ fpl_internal void fpl__Win32InitConsole(void) {
 void __stdcall wWinMainCRTStartup(void) {
 	fpl__Win32InitConsole();
 	LPWSTR argsW = GetCommandLineW();
-	int result = wWinMain(GetModuleHandleW(fpl_null), fpl_null, argsW, SW_SHOW);
+	int result = wWinMain(GetModuleHandleA(fpl_null), fpl_null, argsW, SW_SHOW);
 	fpl__Win32FreeConsole();
 	ExitProcess(result);
 }

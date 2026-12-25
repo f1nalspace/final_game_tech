@@ -80,6 +80,7 @@
 
 	@subsection subsection_intro_supported_platforms Which platforms are supported by FPL?
 	- Windows XP SP3 or higher (x86/x64), functions of Windows Vista or higher are loaded at runtime
+	- Windows 98 SE (experimental, x86): console, files, threads and time only, needs unicows.dll (Microsoft Layer for Unicode)
 	- Linux (x86/x64/arm)
 	- Unix/BSD (x86/x64)
 

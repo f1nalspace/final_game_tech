@@ -132,6 +132,7 @@ The main platform abstraction layer that provides:
 ### Supported Platforms
 
 - Windows XP SP3 or higher, functions of Windows Vista or higher are loaded at runtime (local network sockets from Windows 10 version 1803)
+- Windows 98 SE (experimental): console, files, threads and time only, needs unicows.dll
 - Linux
 - Unix/BSD (partially)
 
