@@ -187,7 +187,7 @@ SOFTWARE.
 	- Exact refresh rates and the current mode of a display, under XWayland from DRM/KMS
 	- Move and resize by the window manager for windows with an own frame, resizing without black frames on X11 (_NET_WM_SYNC_REQUEST)
 	- Windows XP support
-	- Windows 98 support for console, files, threads and time (experimental)
+	- Windows 98 support for console, files, threads, time, window, input, OpenGL and software video (experimental)
 	- The number of threads is no longer limited by a fixed array
 	- Several bugfixes
 
@@ -232,7 +232,7 @@ SOFTWARE.
 	- Fixed: fplX86CPUCapabilities.hasEM64T read bit 29 of CPUID leaf 1 (thermal monitor) instead of the long mode bit of the extended leaf 0x80000001, so it was always false on AMD CPUs
 	- Fixed: fplCPUID(), fplCPUGetCapabilities() and fplSetDefaultGamepadSettings() crashed on a null pointer
 	- Changed: [Win32] Windows XP is the minimum now, functions of Windows Vista or higher are loaded at runtime
-	- New: [Win32] Console, files, threads and time work on Windows 98 (experimental), it needs unicows.dll
+	- New: [Win32] Console, files, threads, time, window, input, OpenGL and software video work on Windows 98 (experimental), it needs unicows.dll
 	- New: [Win32] fplMillisecondsQuery() handles the GetTickCount() wraparound on Windows XP
 	- New: [Win32] fplLocaleFormat_ISO639 works on Windows XP
 	- Fixed: [Win32] fplGetSystemLocale(), fplGetUserLocale() and fplGetInputLocale() read an uninitialized buffer on failure
@@ -302,6 +302,7 @@ SOFTWARE.
 	- Fixed: [POSIX] fplThreadSleep(1000) did not sleep at all, because exactly one second ended up as 1000000000 nanoseconds in tv_nsec and nanosleep rejected it with EINVAL
 	- Fixed: [POSIX] fplThreadSleep returned early when a signal interrupted the sleep, the time that is left is slept again now
 	- Improved: All thread waits now spin briefly and then sleep in 1 ms slices - [POSIX] fplThreadWaitForAll/Any slept 10 ms per thread and per round instead of 10 ms per round, [Win32] they busy spun on YieldProcessor for the whole wait without ever sleeping
+	- Fixed: [Win32] A successful system call that returns another value than TRUE counted as a failure (Windows 98)
 	- New: [Win32] Condition variable fallback for Windows XP
 	- Fixed: [POSIX] ThreadSanitizer and other interposers see the pthread calls
 	- Fixed: A new thread could end and hand its slot to the next thread before its creator had stored the handle and the identifier
@@ -2229,7 +2230,7 @@ SOFTWARE.
 	- Windows XP SP3 or higher, functions of Windows Vista or higher are loaded at runtime
 		- Windows XP 32 bit: MinGW-w64 with the msvcrt runtime (-mcrtdll=msvcrt-os), or MSVC with the v141_xp toolset
 		- MSVC 19.28 or newer (required for C17) cannot build for Windows XP anymore
-	- Windows 98 SE (experimental): console, files, threads and time only, needs MinGW-w64 with the msvcrt runtime and unicows.dll (Microsoft Layer for Unicode)
+	- Windows 98 SE (experimental): console, files, threads, time, window, input, OpenGL and software video only, needs MinGW-w64 with the msvcrt runtime and unicows.dll (Microsoft Layer for Unicode)
 	- Linux 2.6 or higher
 	- Unix/BSD
 	- Raspberry Pi (Partially)
@@ -11440,6 +11441,7 @@ fpl_common_api bool fplIsWindowMouseGrabbed(void);
 * @note While the mode is active, every mouse event carries the position where the mode started in @ref fplMouseEvent.mouseX and @ref fplMouseEvent.mouseY. @ref fplWarpWindowCursor() moves that position instead of the hidden cursor.
 * @note When the relative mode ends, the cursor appears again at that position.
 * @note [X11] The raw movement needs XInput2 (libXi). Without it, or with FPL_NO_X11_XINPUT2, FPL warps the cursor back to the window center and the deltas are accelerated like the cursor.
+* @note [Win32] Windows 98 has no raw input, there the cursor is warped back to the window center in the same way.
 * @see @ref section_category_window_style_cursor_relative
 * @see @ref section_category_window_style_input_capture
 */
@@ -14457,7 +14459,7 @@ fpl_internal FARPROC fpl__Win32GetFunctionAddress(HMODULE library, const char *n
 fpl_internal bool fpl__Win32GetFileSize(HANDLE fileHandle, LARGE_INTEGER *outSize) {
 	const fpl__Win32KernelApi *kernelApi = fpl__Win32GetKernelApi();
 	if (kernelApi->GetFileSizeEx != fpl_null) {
-		bool result = kernelApi->GetFileSizeEx(fileHandle, outSize) == TRUE;
+		bool result = kernelApi->GetFileSizeEx(fileHandle, outSize) != FALSE;
 		return(result);
 	}
 	DWORD highSize = 0;
@@ -14475,7 +14477,7 @@ fpl_internal bool fpl__Win32GetFileSize(HANDLE fileHandle, LARGE_INTEGER *outSiz
 fpl_internal bool fpl__Win32SetFilePosition(HANDLE fileHandle, const LARGE_INTEGER distance, LARGE_INTEGER *outPosition, const DWORD moveMethod) {
 	const fpl__Win32KernelApi *kernelApi = fpl__Win32GetKernelApi();
 	if (kernelApi->SetFilePointerEx != fpl_null) {
-		bool result = kernelApi->SetFilePointerEx(fileHandle, distance, outPosition, moveMethod) == TRUE;
+		bool result = kernelApi->SetFilePointerEx(fileHandle, distance, outPosition, moveMethod) != FALSE;
 		return(result);
 	}
 	LONG highPosition = distance.HighPart;
@@ -14493,7 +14495,7 @@ fpl_internal bool fpl__Win32SetFilePosition(HANDLE fileHandle, const LARGE_INTEG
 fpl_internal bool fpl__Win32DisableHandleInheritance(HANDLE *handle) {
 	const fpl__Win32KernelApi *kernelApi = fpl__Win32GetKernelApi();
 	if (!kernelApi->isWindows9x) {
-		bool result = SetHandleInformation(*handle, HANDLE_FLAG_INHERIT, 0) == TRUE;
+		bool result = SetHandleInformation(*handle, HANDLE_FLAG_INHERIT, 0) != FALSE;
 		return(result);
 	}
 	HANDLE currentProcess = GetCurrentProcess();
@@ -14545,7 +14547,7 @@ fpl_internal bool fpl__Win32CriticalSectionTryEnter(CRITICAL_SECTION *criticalSe
 		DWORD waitResult = WaitForSingleObject(mutexHandle, 0);
 		return((waitResult == WAIT_OBJECT_0) || (waitResult == WAIT_ABANDONED));
 	}
-	bool result = TryEnterCriticalSection(criticalSection) == TRUE;
+	bool result = TryEnterCriticalSection(criticalSection) != FALSE;
 	return(result);
 }
 
@@ -24249,7 +24251,25 @@ fpl_internal bool fpl__Win32SetWindowFullscreen(fplWindowHandle *window, const b
 
 #if defined(FPL__ENABLE_WINDOW) || defined(FPL__ENABLE_INPUT_WIN32)
 fpl_internal bool fpl__Win32IsKeyDown(const fpl__Win32Api *wapi, const int virtualKey) {
-	bool result = (wapi->user.GetAsyncKeyState(virtualKey) & 0x8000) != 0;
+	const fpl__Win32KernelApi *kernelApi = fpl__Win32GetKernelApi();
+	int queriedKey = virtualKey;
+	if (kernelApi->isWindows9x) {
+		// Windows 95/98/ME does not tell the left and the right modifier keys apart, there both count as the left one
+		switch (virtualKey) {
+			case VK_LSHIFT:
+				queriedKey = VK_SHIFT;
+				break;
+			case VK_LCONTROL:
+				queriedKey = VK_CONTROL;
+				break;
+			case VK_LMENU:
+				queriedKey = VK_MENU;
+				break;
+			default:
+				break;
+		}
+	}
+	bool result = (wapi->user.GetAsyncKeyState(queriedKey) & 0x8000) != 0;
 	return(result);
 }
 
@@ -24275,7 +24295,7 @@ fpl_internal bool fpl__Win32IsCursorInWindow(const fpl__Win32Api *wapi, const fp
 
 	wapi->user.ClientToScreen(win32Window->windowHandle, (LPPOINT)&area.left);
 	wapi->user.ClientToScreen(win32Window->windowHandle, (LPPOINT)&area.right);
-	bool result = wapi->user.PtInRect(&area, pos) == TRUE;
+	bool result = wapi->user.PtInRect(&area, pos) != FALSE;
 
 	return(result);
 }
@@ -24434,16 +24454,23 @@ fpl_internal void fpl__Win32ReleaseClipCursor(const fpl__Win32Api *wapi, fpl__Wi
 	POINT lastCorner = fplZeroInit;
 	lastCorner.x = currentClipRect.right - 1;
 	lastCorner.y = currentClipRect.bottom - 1;
-	bool isFirstCornerInside = wapi->user.PtInRect(&windowState->appliedClipRect, firstCorner) == TRUE;
-	bool isLastCornerInside = wapi->user.PtInRect(&windowState->appliedClipRect, lastCorner) == TRUE;
+	bool isFirstCornerInside = wapi->user.PtInRect(&windowState->appliedClipRect, firstCorner) != FALSE;
+	bool isLastCornerInside = wapi->user.PtInRect(&windowState->appliedClipRect, lastCorner) != FALSE;
 	if (isFirstCornerInside && isLastCornerInside) {
 		wapi->user.ClipCursor(fpl_null);
 	}
 }
 
-// The rectangle a mouse lock confines the cursor to: the client area for the mouse grab, one pixel in its middle for the relative mode, so clicks land in the window and the hidden cursor goes nowhere
-fpl_internal void fpl__Win32GetMouseLockRect(const RECT *clientScreenRect, const fpl__MouseLockState lockState, RECT *outRect) {
-	if (lockState == fpl__MouseLockState_Relative) {
+// Raw input needs Windows XP or higher
+fpl_internal bool fpl__Win32HasRawMouseInput(const fpl__Win32Api *wapi) {
+	bool result = (wapi->user.RegisterRawInputDevices != fpl_null) && (wapi->user.GetRawInputData != fpl_null);
+	return(result);
+}
+
+// The rectangle a mouse lock confines the cursor to: the client area for the mouse grab, one pixel in its middle for the relative mode, so clicks land in the window and the hidden cursor goes nowhere.
+// Without raw input the relative mode measures the movement of the cursor, so it needs the whole client area too.
+fpl_internal void fpl__Win32GetMouseLockRect(const RECT *clientScreenRect, const fpl__MouseLockState lockState, const bool hasRawMouseInput, RECT *outRect) {
+	if (lockState == fpl__MouseLockState_Relative && hasRawMouseInput) {
 		LONG centerX = (clientScreenRect->left + clientScreenRect->right) / 2;
 		LONG centerY = (clientScreenRect->top + clientScreenRect->bottom) / 2;
 		outRect->left = centerX;
@@ -24467,9 +24494,10 @@ fpl_internal bool fpl__Win32ApplyClipRect(const fpl__Win32Api *wapi, fpl__Win32W
 		return(true);
 	}
 	RECT lockRect;
-	fpl__Win32GetMouseLockRect(&clientScreenRect, lockState, &lockRect);
+	bool hasRawMouseInput = fpl__Win32HasRawMouseInput(wapi);
+	fpl__Win32GetMouseLockRect(&clientScreenRect, lockState, hasRawMouseInput, &lockRect);
 	RECT currentClipRect;
-	bool hasCurrentClipRect = wapi->user.GetClipCursor(&currentClipRect) == TRUE;
+	bool hasCurrentClipRect = wapi->user.GetClipCursor(&currentClipRect) != FALSE;
 	bool isAlreadyApplied = hasCurrentClipRect && fpl__Win32IsRectEqual(&currentClipRect, &lockRect);
 	if (!isAlreadyApplied && !wapi->user.ClipCursor(&lockRect)) {
 		return(false);
@@ -24487,8 +24515,31 @@ fpl_internal bool fpl__Win32WarpCursor(const fpl__Win32Api *wapi, const HWND win
 	if (!wapi->user.ClientToScreen(windowHandle, &screenPosition)) {
 		return(false);
 	}
-	bool result = wapi->user.SetCursorPos(screenPosition.x, screenPosition.y) == TRUE;
+	bool result = wapi->user.SetCursorPos(screenPosition.x, screenPosition.y) != FALSE;
 	return(result);
+}
+
+// The relative mode without raw input: every movement of the cursor away from the window center is reported, and the cursor goes back there, so it never ends at an edge.
+// The current cursor position is taken instead of the one in the message, a message from before the warp would count twice otherwise. These deltas are accelerated like the cursor.
+fpl_internal void fpl__Win32HandleWarpRelativeMouse(fpl__PlatformAppState *appState, const bool isReported) {
+	const fpl__Win32Api *wapi = &appState->win32.winApi;
+	HWND windowHandle = appState->window.win32.windowHandle;
+	RECT clientRect;
+	POINT cursorPosition;
+	if (!wapi->user.GetClientRect(windowHandle, &clientRect) || !wapi->user.GetCursorPos(&cursorPosition) || !wapi->user.ScreenToClient(windowHandle, &cursorPosition)) {
+		return;
+	}
+	int32_t centerX = (int32_t)(clientRect.right / 2);
+	int32_t centerY = (int32_t)(clientRect.bottom / 2);
+	int32_t deltaX = (int32_t)cursorPosition.x - centerX;
+	int32_t deltaY = (int32_t)cursorPosition.y - centerY;
+	if (deltaX == 0 && deltaY == 0) {
+		return;
+	}
+	bool isWarped = fpl__Win32WarpCursor(wapi, windowHandle, centerX, centerY);
+	if (isWarped && isReported) {
+		fpl__HandleRelativeMouseMotion(appState, (double)deltaX, (double)deltaY);
+	}
 }
 
 // Raw input of the generic desktop page, mouse usage
@@ -24499,12 +24550,16 @@ fpl_internal bool fpl__Win32WarpCursor(const fpl__Win32Api *wapi, const HWND win
 fpl_internal bool fpl__Win32StartRelativeMouse(fpl__PlatformAppState *appState) {
 	const fpl__Win32Api *wapi = &appState->win32.winApi;
 	fpl__Win32WindowState *windowState = &appState->window.win32;
-	if (wapi->user.RegisterRawInputDevices == fpl_null || wapi->user.GetRawInputData == fpl_null) {
-		return(false);
-	}
 	POINT cursorPosition;
 	if (!wapi->user.GetCursorPos(&cursorPosition) || !wapi->user.ScreenToClient(windowState->windowHandle, &cursorPosition)) {
 		return(false);
+	}
+	if (!fpl__Win32HasRawMouseInput(wapi)) {
+		fpl__FreezeMousePosition(&appState->window.inputGrab, cursorPosition.x, cursorPosition.y);
+		windowState->isRelativeMouseActive = true;
+		// The way to the center is no movement of the mouse
+		fpl__Win32HandleWarpRelativeMouse(appState, false);
+		return(true);
 	}
 	// Without RIDEV_NOLEGACY the button, wheel and key messages keep coming, without RIDEV_INPUTSINK only while the window is in the foreground
 	RAWINPUTDEVICE rawMouseDevice = fplZeroInit;
@@ -24531,7 +24586,7 @@ fpl_internal void fpl__Win32StopRelativeMouse(fpl__PlatformAppState *appState) {
 	rawMouseDevice.usUsage = FPL__WIN32_HID_USAGE_GENERIC_MOUSE;
 	rawMouseDevice.dwFlags = RIDEV_REMOVE;
 	rawMouseDevice.hwndTarget = fpl_null;
-	if (wapi->user.RegisterRawInputDevices == fpl_null || !wapi->user.RegisterRawInputDevices(&rawMouseDevice, 1, sizeof(rawMouseDevice))) {
+	if (fpl__Win32HasRawMouseInput(wapi) && !wapi->user.RegisterRawInputDevices(&rawMouseDevice, 1, sizeof(rawMouseDevice))) {
 		FPL_LOG_VERBOSE(FPL__MODULE_WIN32, "Failed to remove the raw mouse input");
 	}
 	windowState->isRelativeMouseActive = false;
@@ -25476,7 +25531,10 @@ LRESULT CALLBACK fpl__Win32MessageProc(HWND hwnd, UINT msg, WPARAM wParam, LPARA
 				trackMouseEvent.cbSize = sizeof(trackMouseEvent);
 				trackMouseEvent.dwFlags = TME_LEAVE;
 				trackMouseEvent.hwndTrack = hwnd;
-				win32Window->isTrackingMouseLeave = wapi->user.TrackMouseEvent(&trackMouseEvent) == TRUE;
+				win32Window->isTrackingMouseLeave = wapi->user.TrackMouseEvent(&trackMouseEvent) != FALSE;
+			}
+			if (msg == WM_MOUSEMOVE && win32Window->isRelativeMouseActive && !fpl__Win32HasRawMouseInput(wapi)) {
+				fpl__Win32HandleWarpRelativeMouse(appState, true);
 			}
 #if defined(FPL__ENABLE_INPUT)
 			MSG forwarded = fplZeroInit;
@@ -27058,7 +27116,7 @@ fpl_internal bool fpl__InputBackendWin32_PollMouse(fpl__InputBackendWin32 *backe
 	const fpl__Win32AppState *appState = &fpl__global__AppState->win32;
 	const fpl__Win32Api *wapi = &appState->winApi;
 	POINT p;
-	if (wapi->user.GetCursorPos(&p) != TRUE) return false;
+	if (wapi->user.GetCursorPos(&p) == FALSE) return false;
 #	if defined(FPL__ENABLE_WINDOW)
 	if (!backend->detached) {
 		const fpl__Win32WindowState *windowState = &fpl__global__AppState->window.win32;
@@ -27108,6 +27166,11 @@ fpl_internal void fpl__Win32ReleaseKeyWhenThreadHasItUp(fpl__PlatformAppState *a
 // Windows loses the release of the Shift key that is let go first while both are down, only the one let go last gets its WM_KEYUP.
 // The key state of the thread knows it is up as of the key message that was just handled, so a Shift that is still down for FPL gets its release right after that message, like SDL does it.
 fpl_internal void fpl__Win32ReleaseLostShiftKeys(fpl__PlatformAppState *appState, fpl__PlatformWindowState *windowState) {
+	const fpl__Win32KernelApi *kernelApi = fpl__Win32GetKernelApi();
+	if (kernelApi->isWindows9x) {
+		// There the side of a modifier key is never down in the key state, so a held Shift would be released right away
+		return;
+	}
 	fpl__Win32ReleaseKeyWhenThreadHasItUp(appState, windowState, FPL__SCANCODE_LEFT_SHIFT, VK_LSHIFT);
 	fpl__Win32ReleaseKeyWhenThreadHasItUp(appState, windowState, FPL__SCANCODE_RIGHT_SHIFT, VK_RSHIFT);
 }
@@ -27653,7 +27716,7 @@ fpl_platform_api bool fplOSGetVersionInfos(fplOSVersionInfos *outInfos) {
 	if (getVersionExProc != fpl_null) {
 		OSVERSIONINFOEXW infoEx = fplZeroInit;
 		infoEx.dwOSVersionInfoSize = sizeof(infoEx);
-		if (getVersionExProc(&infoEx) == TRUE) {
+		if (getVersionExProc(&infoEx) != FALSE) {
 			fplS32ToString((int32_t)infoEx.dwMajorVersion, outInfos->osVersion.version.parts.major, fplArrayCount(outInfos->osVersion.version.parts.major));
 			fplS32ToString((int32_t)infoEx.dwMinorVersion, outInfos->osVersion.version.parts.minor, fplArrayCount(outInfos->osVersion.version.parts.minor));
 			fplS32ToString(0, outInfos->osVersion.version.parts.fix, fplArrayCount(outInfos->osVersion.version.parts.fix));
@@ -27702,7 +27765,7 @@ fpl_platform_api size_t fplSessionGetUsername(char *nameBuffer, const size_t max
 	if (getUserNameProc != fpl_null) {
 		wchar_t wideBuffer[FPL_MAX_BUFFER_LENGTH];
 		DWORD size = (DWORD)fplArrayCount(wideBuffer);
-		if (getUserNameProc(wideBuffer, &size) == TRUE) {
+		if (getUserNameProc(wideBuffer, &size) != FALSE) {
 			result = fplWideStringToUTF8String(wideBuffer, size, nameBuffer, maxNameBufferLen);
 		}
 	}
@@ -27789,7 +27852,7 @@ fpl_platform_api bool fplMemoryGetUsage(fplMemoryInfos *outInfos) {
 
 	bool hasMemoryStatus = false;
 	if (kernelApi->GlobalMemoryStatusEx != fpl_null) {
-		hasMemoryStatus = kernelApi->GlobalMemoryStatusEx(&statex) == TRUE;
+		hasMemoryStatus = kernelApi->GlobalMemoryStatusEx(&statex) != FALSE;
 	} else {
 		// Windows 95/98/ME knows the 32-bit sizes only
 		MEMORYSTATUS status = fplZeroInit;
@@ -27901,7 +27964,7 @@ fpl_internal bool fpl__Win32SetThreadPriority(HANDLE threadHandle, const fplThre
 			FPL__ERROR(FPL__MODULE_THREADING, "The thread priority %d is not supported", newPriority);
 			return(false);
 	}
-	bool result = SetThreadPriority(threadHandle, win32Priority) == TRUE;
+	bool result = SetThreadPriority(threadHandle, win32Priority) != FALSE;
 	return(result);
 }
 
@@ -28148,7 +28211,7 @@ fpl_platform_api bool fplSignalSet(fplSignalHandle *signal) {
 		return false;
 	}
 	HANDLE handle = signal->internalHandle.win32EventHandle;
-	bool result = SetEvent(handle) == TRUE;
+	bool result = SetEvent(handle) != FALSE;
 	return(result);
 }
 
@@ -28159,7 +28222,7 @@ fpl_platform_api bool fplSignalReset(fplSignalHandle *signal) {
 		return false;
 	}
 	HANDLE handle = signal->internalHandle.win32EventHandle;
-	bool result = ResetEvent(handle) == TRUE;
+	bool result = ResetEvent(handle) != FALSE;
 	return(result);
 }
 
@@ -28595,7 +28658,7 @@ fpl_platform_api uint32_t fplFileReadBlock32(const fplFileHandle *fileHandle, co
 	uint32_t result = 0;
 	HANDLE win32FileHandle = (HANDLE)fileHandle->internalHandle.win32FileHandle;
 	DWORD bytesRead = 0;
-	if (ReadFile(win32FileHandle, targetBuffer, (DWORD)actualToRead, &bytesRead, fpl_null) == TRUE) {
+	if (ReadFile(win32FileHandle, targetBuffer, (DWORD)actualToRead, &bytesRead, fpl_null) != FALSE) {
 		result = bytesRead;
 	}
 	return(result);
@@ -28622,7 +28685,7 @@ fpl_platform_api uint64_t fplFileReadBlock64(const fplFileHandle *fileHandle, co
 		uint8_t *target = (uint8_t *)targetBuffer + bufferPos;
 		uint64_t size = fplMin(remainingSize, MaxDWORD);
 		fplAssert(size <= MaxDWORD);
-		if (ReadFile(win32FileHandle, target, (DWORD)size, &bytesRead, fpl_null) == TRUE) {
+		if (ReadFile(win32FileHandle, target, (DWORD)size, &bytesRead, fpl_null) != FALSE) {
 			result += bytesRead;
 		} else {
 			break;
@@ -28647,7 +28710,7 @@ fpl_platform_api uint32_t fplFileWriteBlock32(const fplFileHandle *fileHandle, c
 	HANDLE win32FileHandle = (HANDLE)fileHandle->internalHandle.win32FileHandle;
 	uint32_t result = 0;
 	DWORD bytesWritten = 0;
-	if (WriteFile(win32FileHandle, sourceBuffer, (DWORD)sourceSize, &bytesWritten, fpl_null) == TRUE) {
+	if (WriteFile(win32FileHandle, sourceBuffer, (DWORD)sourceSize, &bytesWritten, fpl_null) != FALSE) {
 		result = bytesWritten;
 	}
 	return(result);
@@ -28671,7 +28734,7 @@ fpl_platform_api uint64_t fplFileWriteBlock64(const fplFileHandle *fileHandle, c
 		uint64_t size = fplMin(remainingSize, MaxDWORD);
 		fplAssert(size <= MaxDWORD);
 		DWORD bytesWritten = 0;
-		if (WriteFile(win32FileHandle, source, (DWORD)size, &bytesWritten, fpl_null) == TRUE) {
+		if (WriteFile(win32FileHandle, source, (DWORD)size, &bytesWritten, fpl_null) != FALSE) {
 			result += bytesWritten;
 		} else {
 			break;
@@ -28762,7 +28825,7 @@ fpl_platform_api bool fplFileFlush(fplFileHandle *fileHandle) {
 	FPL__CheckArgumentNull(fileHandle, false);
 	if (FPL__WIN32_IS_VALID_FILE_HANDLE(fileHandle->internalHandle.win32FileHandle)) {
 		HANDLE win32FileHandle = (void *)fileHandle->internalHandle.win32FileHandle;
-		bool result = FlushFileBuffers(win32FileHandle) == TRUE;
+		bool result = FlushFileBuffers(win32FileHandle) != FALSE;
 		return(result);
 	}
 	return(false);
@@ -28890,7 +28953,7 @@ fpl_platform_api bool fplFileGetTimestampsFromPath(const char *filePath, fplFile
 		bool result = false;
 		if (win32FileHandle != INVALID_HANDLE_VALUE) {
 			FILETIME times[3];
-			if (GetFileTime(win32FileHandle, &times[0], &times[1], &times[2]) == TRUE) {
+			if (GetFileTime(win32FileHandle, &times[0], &times[1], &times[2]) != FALSE) {
 				fplClearStruct(outStamps);
 				outStamps->creationTime = fpl__Win32ConvertFileTimeToUnixTimestamp(&times[0]);
 				outStamps->lastAccessTime = fpl__Win32ConvertFileTimeToUnixTimestamp(&times[1]);
@@ -28910,7 +28973,7 @@ fpl_platform_api bool fplFileGetTimestampsFromHandle(const fplFileHandle *fileHa
 	if (FPL__WIN32_IS_VALID_FILE_HANDLE(fileHandle->internalHandle.win32FileHandle)) {
 		HANDLE win32FileHandle = (void *)fileHandle->internalHandle.win32FileHandle;
 		FILETIME times[3];
-		if (GetFileTime(win32FileHandle, &times[0], &times[1], &times[2]) == TRUE) {
+		if (GetFileTime(win32FileHandle, &times[0], &times[1], &times[2]) != FALSE) {
 			fplClearStruct(outStamps);
 			outStamps->creationTime = fpl__Win32ConvertFileTimeToUnixTimestamp(&times[0]);
 			outStamps->lastAccessTime = fpl__Win32ConvertFileTimeToUnixTimestamp(&times[1]);
@@ -28945,7 +29008,7 @@ fpl_platform_api bool fplFileCopy(const char *sourceFilePath, const char *target
 	wchar_t targetFilePathWide[FPL_MAX_PATH_LENGTH];
 	fplUTF8StringToWideString(sourceFilePath, fplGetStringLength(sourceFilePath), sourceFilePathWide, fplArrayCount(sourceFilePathWide));
 	fplUTF8StringToWideString(targetFilePath, fplGetStringLength(targetFilePath), targetFilePathWide, fplArrayCount(targetFilePathWide));
-	bool result = (kernelApi->CopyFileW(sourceFilePathWide, targetFilePathWide, !overwrite) == TRUE);
+	bool result = (kernelApi->CopyFileW(sourceFilePathWide, targetFilePathWide, !overwrite) != FALSE);
 	return(result);
 }
 
@@ -28964,7 +29027,7 @@ fpl_internal bool fpl__Win32MoveFileWithBackup(const wchar_t *sourceFilePath, co
 	if (!kernelApi->MoveFileW(targetFilePath, backupFilePath)) {
 		return(false);
 	}
-	bool result = kernelApi->MoveFileW(sourceFilePath, targetFilePath) == TRUE;
+	bool result = kernelApi->MoveFileW(sourceFilePath, targetFilePath) != FALSE;
 	if (result) {
 		kernelApi->DeleteFileW(backupFilePath);
 	} else {
@@ -28984,7 +29047,7 @@ fpl_platform_api bool fplFileMove(const char *sourceFilePath, const char *target
 	fplUTF8StringToWideString(sourceFilePath, fplGetStringLength(sourceFilePath), sourceFilePathWide, fplArrayCount(sourceFilePathWide));
 	fplUTF8StringToWideString(targetFilePath, fplGetStringLength(targetFilePath), targetFilePathWide, fplArrayCount(targetFilePathWide));
 	if (kernelApi->isWindows9x) {
-		bool isMoved = kernelApi->MoveFileW(sourceFilePathWide, targetFilePathWide) == TRUE;
+		bool isMoved = kernelApi->MoveFileW(sourceFilePathWide, targetFilePathWide) != FALSE;
 		if (!isMoved && overwrite && (GetLastError() == ERROR_ALREADY_EXISTS)) {
 			isMoved = fpl__Win32MoveFileWithBackup(sourceFilePathWide, targetFilePathWide);
 		}
@@ -28995,7 +29058,7 @@ fpl_platform_api bool fplFileMove(const char *sourceFilePath, const char *target
 	if (overwrite) {
 		moveFlags |= MOVEFILE_REPLACE_EXISTING;
 	}
-	bool result = (MoveFileExW(sourceFilePathWide, targetFilePathWide, moveFlags) == TRUE);
+	bool result = (MoveFileExW(sourceFilePathWide, targetFilePathWide, moveFlags) != FALSE);
 	return(result);
 }
 
@@ -29004,7 +29067,7 @@ fpl_platform_api bool fplFileDelete(const char *filePath) {
 	FPL__CheckArgumentNull(filePath, false);
 	wchar_t filePathWide[FPL_MAX_PATH_LENGTH];
 	fplUTF8StringToWideString(filePath, fplGetStringLength(filePath), filePathWide, fplArrayCount(filePathWide));
-	bool result = (kernelApi->DeleteFileW(filePathWide) == TRUE);
+	bool result = (kernelApi->DeleteFileW(filePathWide) != FALSE);
 	return(result);
 }
 
@@ -29134,7 +29197,7 @@ fpl_platform_api bool fplDirectoryListBegin(const char *path, const char *filter
 		bool foundFirst = true;
 		while (foundFirst) {
 			if (kernelApi->lstrcmpW(findData.cFileName, L".") == 0 || kernelApi->lstrcmpW(findData.cFileName, L"..") == 0) {
-				foundFirst = kernelApi->FindNextFileW(searchHandle, &findData) == TRUE;
+				foundFirst = kernelApi->FindNextFileW(searchHandle, &findData) != FALSE;
 			} else {
 				result = true;
 				fpl__Win32FillFileEntry(path, &findData, entry);
@@ -29159,7 +29222,7 @@ fpl_platform_api bool fplDirectoryListNext(fplFileEntry *entry) {
 		WIN32_FIND_DATAW findData;
 		bool foundNext;
 		do {
-			foundNext = kernelApi->FindNextFileW(searchHandle, &findData) == TRUE;
+			foundNext = kernelApi->FindNextFileW(searchHandle, &findData) != FALSE;
 			if (foundNext) {
 				if (kernelApi->lstrcmpW(findData.cFileName, L".") == 0 || kernelApi->lstrcmpW(findData.cFileName, L"..") == 0) {
 					continue;
@@ -29396,7 +29459,7 @@ fpl_internal bool fpl__Win32ApplyTimeZone(const FILETIME utcFileTime, SYSTEMTIME
 		}
 	}
 	FILETIME localFileTime = fpl__Win32FileTimeFromIntervals((uint64_t)localIntervals);
-	bool result = FileTimeToSystemTime(&localFileTime, outLocalTime) == TRUE;
+	bool result = FileTimeToSystemTime(&localFileTime, outLocalTime) != FALSE;
 	return(result);
 }
 
@@ -29879,7 +29942,7 @@ fpl_internal bool fpl__Win32Window_GetPosition(fplWindowHandle *window, fplWindo
 	bool result = false;
 	WINDOWPLACEMENT placement = fplZeroInit;
 	placement.length = sizeof(WINDOWPLACEMENT);
-	if (wapi->user.GetWindowPlacement(windowState->windowHandle, &placement) == TRUE) {
+	if (wapi->user.GetWindowPlacement(windowState->windowHandle, &placement) != FALSE) {
 		switch (placement.showCmd) {
 			case SW_MAXIMIZE:
 			{
@@ -30198,7 +30261,7 @@ fpl_internal bool fpl__Win32ProcessNextEvent(const fpl__Win32Api *wapi, fpl__Pla
 	if (windowState->windowHandle != 0) {
 		MSG msg;
 		// The messages of all windows of the thread, the additional windows have their own
-		if (wapi->user.PeekMessageW(&msg, fpl_null, 0, 0, PM_REMOVE) == TRUE) {
+		if (wapi->user.PeekMessageW(&msg, fpl_null, 0, 0, PM_REMOVE) != FALSE) {
 			fpl__Win32HandleMessage(wapi, appState, &msg);
 			result = true;
 		}
@@ -30704,7 +30767,7 @@ fpl_platform_api bool fplQueryCursorPosition(int32_t *outX, int32_t *outY) {
 	const fpl__Win32WindowState *windowState = &fpl__global__AppState->window.win32;
 	const fpl__Win32Api *wapi = &appState->winApi;
 	POINT p;
-	if (wapi->user.GetCursorPos(&p) == TRUE) {
+	if (wapi->user.GetCursorPos(&p) != FALSE) {
 		*outX = p.x;
 		*outY = p.y;
 		return(true);
@@ -45964,7 +46027,7 @@ fpl_internal FPL__FUNC_VIDEO_BACKEND_FINALIZEWINDOW(fpl__VideoBackend_Win32OpenG
 	bool pixelFormatSet = false;
 	if (nativeWindowState->pixelFormat != 0) {
 		wapi->gdi.DescribePixelFormat(deviceContext, nativeWindowState->pixelFormat, sizeof(pfd), &pfd);
-		pixelFormatSet = wapi->gdi.SetPixelFormat(deviceContext, nativeWindowState->pixelFormat, &pfd) == TRUE;
+		pixelFormatSet = wapi->gdi.SetPixelFormat(deviceContext, nativeWindowState->pixelFormat, &pfd) != FALSE;
 		if (!pixelFormatSet) {
 			FPL__ERROR(FPL__MODULE_VIDEO_OPENGL, "Failed setting Pixelformat '%d' from pre setup", nativeWindowState->pixelFormat);
 		}
