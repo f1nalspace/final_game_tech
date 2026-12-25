@@ -187,7 +187,7 @@ SOFTWARE.
 	- Exact refresh rates and the current mode of a display, under XWayland from DRM/KMS
 	- Move and resize by the window manager for windows with an own frame, resizing without black frames on X11 (_NET_WM_SYNC_REQUEST)
 	- Windows XP support
-	- Windows 98 support for console, files, threads, time, window, input, OpenGL, software video and DirectSound (experimental)
+	- Windows 98 support for console, files, threads, time, processes, network, window, input, OpenGL, software video and DirectSound (experimental)
 	- The number of threads is no longer limited by a fixed array
 	- Several bugfixes
 
@@ -232,7 +232,7 @@ SOFTWARE.
 	- Fixed: fplX86CPUCapabilities.hasEM64T read bit 29 of CPUID leaf 1 (thermal monitor) instead of the long mode bit of the extended leaf 0x80000001, so it was always false on AMD CPUs
 	- Fixed: fplCPUID(), fplCPUGetCapabilities() and fplSetDefaultGamepadSettings() crashed on a null pointer
 	- Changed: [Win32] Windows XP is the minimum now, functions of Windows Vista or higher are loaded at runtime
-	- New: [Win32] Console, files, threads, time, window, input, OpenGL, software video and DirectSound work on Windows 98 (experimental), it needs unicows.dll
+	- New: [Win32] Console, files, threads, time, processes, network (IPv4), window, input, OpenGL, software video and DirectSound work on Windows 98 (experimental), it needs unicows.dll
 	- Fixed: [DirectSound] A blank audio format, probed when every other format was rejected, ran into an assertion
 	- Fixed: [DirectSound] The sound buffer uses the actual format of the device instead of the requested one
 	- New: [Win32] fplMillisecondsQuery() handles the GetTickCount() wraparound on Windows XP
@@ -2232,7 +2232,7 @@ SOFTWARE.
 	- Windows XP SP3 or higher, functions of Windows Vista or higher are loaded at runtime
 		- Windows XP 32 bit: MinGW-w64 with the msvcrt runtime (-mcrtdll=msvcrt-os), or MSVC with the v141_xp toolset
 		- MSVC 19.28 or newer (required for C17) cannot build for Windows XP anymore
-	- Windows 98 SE (experimental): console, files, threads, time, window, input, OpenGL, software video and DirectSound only, needs MinGW-w64 with the msvcrt runtime and unicows.dll (Microsoft Layer for Unicode)
+	- Windows 98 SE (experimental): console, files, threads, time, processes, network (IPv4), window, input, OpenGL, software video and DirectSound only, needs MinGW-w64 with the msvcrt runtime and unicows.dll (Microsoft Layer for Unicode)
 	- Linux 2.6 or higher
 	- Unix/BSD
 	- Raspberry Pi (Partially)
@@ -8131,7 +8131,7 @@ typedef enum fplProcessInputMode {
 typedef enum fplProcessShellMode {
 	//! Execute the process directly, without any shell.
 	fplProcessShellMode_None = 0,
-	//! Execute the command line through the default system shell (the ComSpec of the environment or cmd.exe on Windows, /bin/sh on POSIX).
+	//! Execute the command line through the default system shell (the ComSpec of the environment or cmd.exe on Windows, /bin/sh on POSIX). COMMAND.COM of Windows 98 always returns the exit code zero.
 	fplProcessShellMode_Default,
 	//! Execute the command line through the shell or interpreter from @ref fplProcessContext.shellPath.
 	fplProcessShellMode_Custom,
@@ -22639,6 +22639,8 @@ typedef struct fpl__ProcessStreams {
 #if defined(FPL_PLATFORM_WINDOWS)
 	//! The write end of the standard-input pipe.
 	fpl__Win32Handle inputHandle;
+	//! The read end of the standard-input pipe, kept on Windows 95/98/ME only to see how full the pipe is.
+	fpl__Win32Handle inputFillHandle;
 #elif defined(FPL_SUBPLATFORM_POSIX)
 	//! The write end of the standard-input pipe.
 	int inputFd;
@@ -30920,6 +30922,9 @@ fpl_platform_api size_t fplGetInputLocale(const fplLocaleFormat targetFormat, ch
 #define FPL__WIN32_PROCESS_DEFAULT_SHELL_ARGUMENT "/s /c"
 // Argument a custom shell gets when the caller does not specify one
 #define FPL__WIN32_PROCESS_CUSTOM_SHELL_ARGUMENT "/c"
+// COMMAND.COM of Windows 95/98/ME rejects "/s" and takes the command line as it is, without the surrounding quotes
+#define FPL__WIN32_PROCESS_COMMAND_COM_ARGUMENT "/c"
+#define FPL__WIN32_PROCESS_COMMAND_COM_PATH "command.com"
 
 // Same layout as STARTUPINFOEXW of Windows Vista or higher, defined here so the headers of Windows XP are enough
 typedef struct fpl__Win32StartupInfoEx {
@@ -30949,6 +30954,8 @@ typedef struct fpl__Win32ProcessShell {
 	const char *path;
 	//! Argument that tells the shell to execute the command line.
 	const char *argument;
+	//! The shell is COMMAND.COM of Windows 95/98/ME.
+	bool isCommandCom;
 } fpl__Win32ProcessShell;
 
 // Appends a single argument to the command line, using the quoting rules the Microsoft C runtime expects.
@@ -31110,9 +31117,14 @@ fpl_internal size_t fpl__Win32AppendShellCommandLine(const fplProcessContext *co
 	offset = fpl__Win32AppendCommandLineText(shell->argument, targetBuffer, offset);
 	if (targetBuffer != fpl_null) {
 		targetBuffer[offset] = ' ';
-		targetBuffer[offset + 1] = quoteChar;
 	}
-	offset += 2;
+	++offset;
+	if (!shell->isCommandCom) {
+		if (targetBuffer != fpl_null) {
+			targetBuffer[offset] = quoteChar;
+		}
+		++offset;
+	}
 	offset = fpl__Win32AppendCommandLineText(context->name, targetBuffer, offset);
 	bool useArgumentArray = (context->arguments != fpl_null) && (context->argumentCount > 0);
 	if (useArgumentArray) {
@@ -31134,10 +31146,12 @@ fpl_internal size_t fpl__Win32AppendShellCommandLine(const fplProcessContext *co
 			offset = fpl__Win32AppendCommandLineText(context->argumentLine, targetBuffer, offset);
 		}
 	}
-	if (targetBuffer != fpl_null) {
-		targetBuffer[offset] = quoteChar;
+	if (!shell->isCommandCom) {
+		if (targetBuffer != fpl_null) {
+			targetBuffer[offset] = quoteChar;
+		}
+		++offset;
 	}
-	++offset;
 	return(offset);
 }
 
@@ -31169,7 +31183,8 @@ fpl_internal void fpl__Win32GetProcessShell(const fplProcessContext *context, fp
 		outShell->argument = (context->shellArgument != fpl_null) ? context->shellArgument : FPL__WIN32_PROCESS_CUSTOM_SHELL_ARGUMENT;
 		return;
 	}
-	outShell->path = FPL__WIN32_PROCESS_DEFAULT_SHELL_PATH;
+	outShell->isCommandCom = kernelApi->isWindows9x;
+	outShell->path = outShell->isCommandCom ? FPL__WIN32_PROCESS_COMMAND_COM_PATH : FPL__WIN32_PROCESS_DEFAULT_SHELL_PATH;
 	wchar_t shellPathWide[FPL_MAX_PATH_LENGTH];
 	DWORD shellPathWideLen = kernelApi->GetEnvironmentVariableW(FPL__WIN32_PROCESS_SHELL_ENVIRONMENT_NAME, shellPathWide, (DWORD)fplArrayCount(shellPathWide));
 	if ((shellPathWideLen > 0) && (shellPathWideLen < (DWORD)fplArrayCount(shellPathWide))) {
@@ -31178,7 +31193,8 @@ fpl_internal void fpl__Win32GetProcessShell(const fplProcessContext *context, fp
 			outShell->path = outShell->pathBuffer;
 		}
 	}
-	outShell->argument = (context->shellArgument != fpl_null) ? context->shellArgument : FPL__WIN32_PROCESS_DEFAULT_SHELL_ARGUMENT;
+	const char *defaultArgument = outShell->isCommandCom ? FPL__WIN32_PROCESS_COMMAND_COM_ARGUMENT : FPL__WIN32_PROCESS_DEFAULT_SHELL_ARGUMENT;
+	outShell->argument = (context->shellArgument != fpl_null) ? context->shellArgument : defaultArgument;
 }
 
 fpl_internal bool fpl__Win32CreateProcessStartArgs(const fplProcessContext *context, const fpl__Win32ProcessShell *shell, fpl__Win32ProcessStartArgs *outArgs) {
@@ -31301,6 +31317,10 @@ fpl_internal void fpl__Win32CloseProcessInput(fpl__ProcessStreams *streams) {
 		CloseHandle((HANDLE)streams->inputHandle);
 		streams->inputHandle = fpl_null;
 	}
+	if (streams->inputFillHandle != fpl_null) {
+		CloseHandle((HANDLE)streams->inputFillHandle);
+		streams->inputFillHandle = fpl_null;
+	}
 }
 
 fpl_internal void fpl__Win32ReleaseProcessStreams(fpl__ProcessStreams *streams) {
@@ -31318,6 +31338,16 @@ fpl_internal void fpl__Win32ReleaseProcessStreams(fpl__ProcessStreams *streams) 
 	fpl__ReleaseDynamicMemory(streams);
 }
 
+// Asks the system without changing the exit state of the handle
+fpl_internal bool fpl__Win32IsProcessGone(const fplProcessHandle *handle) {
+	if (handle->hasExited) {
+		return(true);
+	}
+	HANDLE processHandle = (HANDLE)handle->internalHandle.win32.processHandle;
+	DWORD waitResult = WaitForSingleObject(processHandle, 0);
+	return(waitResult == WAIT_OBJECT_0);
+}
+
 // Reads everything that is available right now. Returns false when the stream has reached its end.
 // Anonymous pipes cannot do overlapped IO, so the amount of readable bytes is asked for first,
 // otherwise ReadFile would block until the child writes something.
@@ -31325,10 +31355,13 @@ fpl_internal bool fpl__Win32PumpProcessStream(fplProcessHandle *handle, fpl__Pro
 	if (stream->isEOF || (stream->readHandle == fpl_null)) {
 		return(false);
 	}
+	const fpl__Win32KernelApi *kernelApi = fpl__Win32GetKernelApi();
 	HANDLE readHandle = (HANDLE)stream->readHandle;
 	// The extra byte is the null-terminator the output callback is documented to get
 	char chunk[FPL__PROCESS_READ_CHUNK_SIZE + 1];
 	for (;;) {
+		// PeekNamedPipe of Windows 95/98/ME reports an empty pipe instead of a broken one, there the stream ends with the process. Checked before the peek, so the last output is not lost.
+		bool endsWhenEmpty = kernelApi->isWindows9x && fpl__Win32IsProcessGone(handle);
 		DWORD availableBytes = 0;
 		if (!PeekNamedPipe(readHandle, fpl_null, 0, fpl_null, &availableBytes, fpl_null)) {
 			DWORD errorCode = GetLastError();
@@ -31340,6 +31373,9 @@ fpl_internal bool fpl__Win32PumpProcessStream(fplProcessHandle *handle, fpl__Pro
 		}
 		if (availableBytes == 0) {
 			// Nothing available right now, the stream stays open
+			if (endsWhenEmpty) {
+				fpl__MarkProcessStreamEndOfFile(handle, stream);
+			}
 			break;
 		}
 		DWORD bytesToRead = (availableBytes > (DWORD)FPL__PROCESS_READ_CHUNK_SIZE) ? (DWORD)FPL__PROCESS_READ_CHUNK_SIZE : availableBytes;
@@ -31401,11 +31437,43 @@ fpl_internal bool fpl__Win32CreateProcessInputPipe(HANDLE *outReadHandle, HANDLE
 	// An anonymous pipe cannot do overlapped IO, so a WriteFile into a full pipe would block until the child
 	// reads - and that deadlocks as soon as the child itself blocks on its full output pipe. PIPE_NOWAIT makes
 	// WriteFile return a short write instead. It is an old mode, so a failure here is only a warning.
+	// Windows 95/98/ME does not have it, see fpl__Win32WriteProcessInput
+	const fpl__Win32KernelApi *kernelApi = fpl__Win32GetKernelApi();
+	if (kernelApi->isWindows9x) {
+		return(true);
+	}
 	DWORD pipeMode = PIPE_NOWAIT;
 	if (!SetNamedPipeHandleState(*outWriteHandle, &pipeMode, fpl_null, fpl_null)) {
 		FPL__WARNING(FPL__MODULE_PROCESS, "Failed switching the standard-input pipe to non-blocking with code %lu, writing into it may block", GetLastError());
 	}
 	return(true);
+}
+
+// Writes as much of the text as the pipe takes right now, zero bytes when it is full. Returns false with the error code when the child does not read anymore.
+fpl_internal bool fpl__Win32WriteProcessInput(const fplProcessHandle *handle, const char *text, const DWORD textLen, DWORD *outWrittenBytes) {
+	const fpl__ProcessStreams *streams = handle->streams;
+	HANDLE inputHandle = (HANDLE)streams->inputHandle;
+	HANDLE fillHandle = (HANDLE)streams->inputFillHandle;
+	DWORD bytesToWrite = textLen;
+	*outWrittenBytes = 0;
+	if (fillHandle != fpl_null) {
+		// This process holds a read end itself, so the pipe never breaks
+		if (fpl__Win32IsProcessGone(handle)) {
+			SetLastError(ERROR_BROKEN_PIPE);
+			return(false);
+		}
+		DWORD pendingBytes = 0;
+		if (!PeekNamedPipe(fillHandle, fpl_null, 0, fpl_null, &pendingBytes, fpl_null)) {
+			return(false);
+		}
+		DWORD freeBytes = (pendingBytes < FPL__WIN32_PROCESS_INPUT_PIPE_SIZE) ? (FPL__WIN32_PROCESS_INPUT_PIPE_SIZE - pendingBytes) : 0;
+		bytesToWrite = fplMin(textLen, freeBytes);
+		if (bytesToWrite == 0) {
+			return(true);
+		}
+	}
+	bool result = WriteFile(inputHandle, text, bytesToWrite, outWrittenBytes, fpl_null) != FALSE;
+	return(result);
 }
 
 // Writes as much of the pending standard-input as the pipe takes right now.
@@ -31415,7 +31483,6 @@ fpl_internal bool fpl__Win32PumpProcessInput(fplProcessHandle *handle) {
 	if ((streams->inputHandle == fpl_null) || !fpl__IsProcessInputPumped(streams->inputMode)) {
 		return(false);
 	}
-	HANDLE inputHandle = (HANDLE)streams->inputHandle;
 	for (;;) {
 		size_t chunkLen = 0;
 		const char *chunk = fpl__GetProcessInputChunk(handle, &chunkLen);
@@ -31426,7 +31493,7 @@ fpl_internal bool fpl__Win32PumpProcessInput(fplProcessHandle *handle) {
 		}
 		DWORD bytesToWrite = (chunkLen > (size_t)FPL__PROCESS_WRITE_CHUNK_SIZE) ? (DWORD)FPL__PROCESS_WRITE_CHUNK_SIZE : (DWORD)chunkLen;
 		DWORD writtenBytes = 0;
-		if (!WriteFile(inputHandle, chunk, bytesToWrite, &writtenBytes, fpl_null)) {
+		if (!fpl__Win32WriteProcessInput(handle, chunk, bytesToWrite, &writtenBytes)) {
 			DWORD errorCode = GetLastError();
 			if ((errorCode != ERROR_BROKEN_PIPE) && (errorCode != ERROR_NO_DATA)) {
 				FPL__ERROR(FPL__MODULE_PROCESS, "Failed writing into the standard-input of process '%llu' with code %lu", (unsigned long long)handle->id, errorCode);
@@ -31821,7 +31888,13 @@ fpl_platform_api bool fplProcessStart(const fplProcessContext *context, fplProce
 		CloseHandle(errorWriteHandle);
 		errorWriteHandle = fpl_null;
 	}
-	// The read end of the standard-input belongs to the child alone, the parent keeps only the write end
+	// The read end of the standard-input belongs to the child alone, the parent keeps only the write end - except on Windows 95/98/ME
+	if (kernelApi->isWindows9x && createResult && (inputReadHandle != fpl_null)) {
+		if (fpl__Win32DisableHandleInheritance(&inputReadHandle)) {
+			streams->inputFillHandle = (fpl__Win32Handle)inputReadHandle;
+			inputReadHandle = fpl_null;
+		}
+	}
 	if (inputReadHandle != fpl_null) {
 		CloseHandle(inputReadHandle);
 		inputReadHandle = fpl_null;
@@ -31975,14 +32048,13 @@ fpl_platform_api size_t fplProcessWriteInput(fplProcessHandle *handle, const cha
 		FPL__ERROR(FPL__MODULE_PROCESS, "The standard-input of process '%llu' is fed by FPL itself, only fplProcessInputMode_Stream can be written to", (unsigned long long)handle->id);
 		return(0);
 	}
-	HANDLE inputHandle = (HANDLE)streams->inputHandle;
 	size_t writeLen = (textLen > 0) ? textLen : fplGetStringLength(text);
 	size_t writtenLen = 0;
 	while (writtenLen < writeLen) {
 		size_t remainingLen = writeLen - writtenLen;
 		DWORD bytesToWrite = (remainingLen > (size_t)FPL__PROCESS_WRITE_CHUNK_SIZE) ? (DWORD)FPL__PROCESS_WRITE_CHUNK_SIZE : (DWORD)remainingLen;
 		DWORD writtenBytes = 0;
-		if (!WriteFile(inputHandle, text + writtenLen, bytesToWrite, &writtenBytes, fpl_null)) {
+		if (!fpl__Win32WriteProcessInput(handle, text + writtenLen, bytesToWrite, &writtenBytes)) {
 			DWORD errorCode = GetLastError();
 			if ((errorCode != ERROR_BROKEN_PIPE) && (errorCode != ERROR_NO_DATA)) {
 				FPL__ERROR(FPL__MODULE_PROCESS, "Failed writing into the standard-input of process '%llu' with code %lu", (unsigned long long)handle->id, errorCode);
