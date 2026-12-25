@@ -187,7 +187,7 @@ SOFTWARE.
 	- Exact refresh rates and the current mode of a display, under XWayland from DRM/KMS
 	- Move and resize by the window manager for windows with an own frame, resizing without black frames on X11 (_NET_WM_SYNC_REQUEST)
 	- Windows XP support
-	- Windows 98 support for console, files, threads, time, window, input, OpenGL and software video (experimental)
+	- Windows 98 support for console, files, threads, time, window, input, OpenGL, software video and DirectSound (experimental)
 	- The number of threads is no longer limited by a fixed array
 	- Several bugfixes
 
@@ -232,7 +232,9 @@ SOFTWARE.
 	- Fixed: fplX86CPUCapabilities.hasEM64T read bit 29 of CPUID leaf 1 (thermal monitor) instead of the long mode bit of the extended leaf 0x80000001, so it was always false on AMD CPUs
 	- Fixed: fplCPUID(), fplCPUGetCapabilities() and fplSetDefaultGamepadSettings() crashed on a null pointer
 	- Changed: [Win32] Windows XP is the minimum now, functions of Windows Vista or higher are loaded at runtime
-	- New: [Win32] Console, files, threads, time, window, input, OpenGL and software video work on Windows 98 (experimental), it needs unicows.dll
+	- New: [Win32] Console, files, threads, time, window, input, OpenGL, software video and DirectSound work on Windows 98 (experimental), it needs unicows.dll
+	- Fixed: [DirectSound] A blank audio format, probed when every other format was rejected, ran into an assertion
+	- Fixed: [DirectSound] The sound buffer uses the actual format of the device instead of the requested one
 	- New: [Win32] fplMillisecondsQuery() handles the GetTickCount() wraparound on Windows XP
 	- New: [Win32] fplLocaleFormat_ISO639 works on Windows XP
 	- Fixed: [Win32] fplGetSystemLocale(), fplGetUserLocale() and fplGetInputLocale() read an uninitialized buffer on failure
@@ -2230,7 +2232,7 @@ SOFTWARE.
 	- Windows XP SP3 or higher, functions of Windows Vista or higher are loaded at runtime
 		- Windows XP 32 bit: MinGW-w64 with the msvcrt runtime (-mcrtdll=msvcrt-os), or MSVC with the v141_xp toolset
 		- MSVC 19.28 or newer (required for C17) cannot build for Windows XP anymore
-	- Windows 98 SE (experimental): console, files, threads, time, window, input, OpenGL and software video only, needs MinGW-w64 with the msvcrt runtime and unicows.dll (Microsoft Layer for Unicode)
+	- Windows 98 SE (experimental): console, files, threads, time, window, input, OpenGL, software video and DirectSound only, needs MinGW-w64 with the msvcrt runtime and unicows.dll (Microsoft Layer for Unicode)
 	- Linux 2.6 or higher
 	- Unix/BSD
 	- Raspberry Pi (Partially)
@@ -48840,6 +48842,8 @@ fpl_internal void fpl__Win32BuildWaveFormatExtensible(const fplAudioFormat *sour
 typedef FPL__FUNC_DSOUND_DirectSoundCreate(func_DirectSoundCreate);
 #define FPL__FUNC_DSOUND_DirectSoundEnumerateW(name) HRESULT WINAPI name(LPDSENUMCALLBACKW pDSEnumCallback, LPVOID pContext)
 typedef FPL__FUNC_DSOUND_DirectSoundEnumerateW(func_DirectSoundEnumerateW);
+#define FPL__FUNC_DSOUND_DirectSoundEnumerateA(name) HRESULT WINAPI name(LPDSENUMCALLBACKA pDSEnumCallback, LPVOID pContext)
+typedef FPL__FUNC_DSOUND_DirectSoundEnumerateA(func_DirectSoundEnumerateA);
 
 #define FPL__DIRECTSOUND_MAX_PERIODS 4
 
@@ -48857,6 +48861,8 @@ typedef struct {
 	HMODULE dsoundLibrary;
 	func_DirectSoundCreate *DirectSoundCreate;
 	func_DirectSoundEnumerateW *DirectSoundEnumerateW;
+	//! Only loaded on Windows 95/98/ME, where the Unicode variant is missing or not implemented.
+	func_DirectSoundEnumerateA *DirectSoundEnumerateA;
 } fpl__DirectSoundApi;
 
 fpl_internal void fpl__UnloadDirectSoundApi(fpl__DirectSoundApi *dsoundApi) {
@@ -48877,7 +48883,12 @@ fpl_internal bool fpl__LoadDirectSoundApi(fpl__DirectSoundApi *dsoundApi) {
 		FPL__WIN32_LOAD_LIBRARY(FPL__MODULE_AUDIO_DIRECTSOUND, dsoundLibrary, dsoundLibraryName);
 		dsoundApi->dsoundLibrary = dsoundLibrary;
 		FPL__WIN32_GET_FUNCTION_ADDRESS(FPL__MODULE_AUDIO_DIRECTSOUND, dsoundLibrary, dsoundLibraryName, dsoundApi, func_DirectSoundCreate, DirectSoundCreate);
-		FPL__WIN32_GET_FUNCTION_ADDRESS(FPL__MODULE_AUDIO_DIRECTSOUND, dsoundLibrary, dsoundLibraryName, dsoundApi, func_DirectSoundEnumerateW, DirectSoundEnumerateW);
+		const fpl__Win32KernelApi *kernelApi = fpl__Win32GetKernelApi();
+		if (kernelApi->isWindows9x) {
+			FPL__WIN32_GET_FUNCTION_ADDRESS(FPL__MODULE_AUDIO_DIRECTSOUND, dsoundLibrary, dsoundLibraryName, dsoundApi, func_DirectSoundEnumerateA, DirectSoundEnumerateA);
+		} else {
+			FPL__WIN32_GET_FUNCTION_ADDRESS(FPL__MODULE_AUDIO_DIRECTSOUND, dsoundLibrary, dsoundLibraryName, dsoundApi, func_DirectSoundEnumerateW, DirectSoundEnumerateW);
+		}
 		result = true;
 	} while (0);
 	if (!result) {
@@ -49033,6 +49044,28 @@ fpl_internal BOOL CALLBACK fpl__GetDeviceCallbackDirectSound(LPGUID lpGuid, LPCW
 	return TRUE;
 }
 
+fpl_internal BOOL CALLBACK fpl__GetDeviceCallbackDirectSoundAnsi(LPGUID lpGuid, LPCSTR lpcstrDescription, LPCSTR lpcstrModule, LPVOID lpContext) {
+	(void)lpcstrModule;
+	wchar_t wideDescription[FPL_MAX_NAME_LENGTH];
+	const int maxDescriptionLength = (int)fplArrayCount(wideDescription);
+	int descriptionLength = MultiByteToWideChar(CP_ACP, 0, lpcstrDescription, -1, wideDescription, maxDescriptionLength);
+	if (descriptionLength <= 0) {
+		wideDescription[0] = 0;
+	}
+	BOOL result = fpl__GetDeviceCallbackDirectSound(lpGuid, wideDescription, L"", lpContext);
+	return(result);
+}
+
+fpl_internal HRESULT fpl__EnumerateDirectSoundDevices(const fpl__DirectSoundApi *dsoundApi, fpl__DirectSoundDeviceInfos *infos) {
+	HRESULT result;
+	if (dsoundApi->DirectSoundEnumerateA != fpl_null) {
+		result = dsoundApi->DirectSoundEnumerateA(fpl__GetDeviceCallbackDirectSoundAnsi, infos);
+	} else {
+		result = dsoundApi->DirectSoundEnumerateW(fpl__GetDeviceCallbackDirectSound, infos);
+	}
+	return(result);
+}
+
 fpl_internal FPL_AUDIO_BACKEND_GET_AUDIO_DEVICES_FUNC(fpl__AudioBackendDirectSoundGetAudioDevices) {
 	fpl__AudioBackendDirectSound *impl = FPL_GET_AUDIO_BACKEND_IMPL(backend, fpl__AudioBackendDirectSound);
 	fplAssert(impl != fpl_null);
@@ -49049,7 +49082,7 @@ fpl_internal FPL_AUDIO_BACKEND_GET_AUDIO_DEVICES_FUNC(fpl__AudioBackendDirectSou
 	infos.deviceInfos = deviceInfos;
 	infos.capacityOverflow = 0;
 	infos.deviceInfoSize = deviceInfoSize;
-	dsoundApi->DirectSoundEnumerateW(fpl__GetDeviceCallbackDirectSound, &infos);
+	fpl__EnumerateDirectSoundDevices(dsoundApi, &infos);
 	// With an array the result is the number of written devices, without one the number of all devices
 	result = infos.foundDeviceCount - infos.capacityOverflow;
 	if (infos.capacityOverflow > 0) {
@@ -49078,7 +49111,8 @@ fpl_internal FPL_AUDIO_BACKEND_GET_AUDIO_DEVICE_INFO_FUNC(fpl__AudioBackendDirec
 	infos.isLookup = true;
 	fpl__Win32CopyGuid(&targetDevice->dshow, &infos.lookupID);
 
-	if (FAILED(dsoundApi->DirectSoundEnumerateW(fpl__GetDeviceCallbackDirectSound, &infos))) {
+	HRESULT enumerateResult = fpl__EnumerateDirectSoundDevices(dsoundApi, &infos);
+	if (FAILED(enumerateResult)) {
 		return fplAudioResultType_DeviceByIdNotFound;
 	}
 	if (infos.foundDeviceCount == 0) {
@@ -49181,6 +49215,11 @@ fpl_internal FPL_AUDIO_BACKEND_INITIALIZE_DEVICE_FUNC(fpl__AudioBackendDirectSou
 		FPL__DSOUND_INIT_ERROR(fplAudioResultType_ApiFailed, "API is not loaded!");
 	}
 
+	// The last probe has a blank format, but DirectSound has no format of its own to fall back to
+	if (targetFormat->channels == 0 || targetFormat->sampleRate == 0 || targetFormat->type == fplAudioFormatType_None) {
+		FPL__DSOUND_INIT_ERROR(fplAudioResultType_UnsuportedDeviceFormat, "A blank audio format is not supported!");
+	}
+
 	// Initialize channel map
 	fpl__Win32SetDefaultAudioChannelMap(targetFormat->channels, targetFormat->channelLayout, outputChannelMap);
 
@@ -49201,13 +49240,17 @@ fpl_internal FPL_AUDIO_BACKEND_INITIALIZE_DEVICE_FUNC(fpl__AudioBackendDirectSou
 	} else {
 		fpl__Win32CopyGuid(&FPL__WIN32_GUID_ZERO, &infos.lookupID);
 	}
-	if (FAILED(dsoundApi->DirectSoundEnumerateW(fpl__GetDeviceCallbackDirectSound, &infos))) {
+	HRESULT enumerateResult = fpl__EnumerateDirectSoundDevices(dsoundApi, &infos);
+	if (FAILED(enumerateResult)) {
 		return fplAudioResultType_DeviceByIdNotFound;
 	}
 
 	const fpl__Win32Guid *deviceId = &internalDevice.id.dshow;
 
-	if (FAILED(dsoundApi->DirectSoundCreate((const GUID *)deviceId, &impl->directSound, fpl_null))) {
+	// The default device is null for DirectSound, a zero GUID is not accepted by every version
+	bool isDefaultDevice = fpl__Win32IsEqualGuid(*deviceId, FPL__WIN32_GUID_ZERO);
+	const GUID *createDeviceId = isDefaultDevice ? fpl_null : (const GUID *)deviceId;
+	if (FAILED(dsoundApi->DirectSoundCreate(createDeviceId, &impl->directSound, fpl_null))) {
 		char idString[64];
 		fpl__Win32FormatGuidString(idString, fplArrayCount(idString), deviceId);
 		FPL__DSOUND_INIT_ERROR(fplAudioResultType_DeviceByIdNotFound, "Audio device by id '%s' could not be created!", idString);
@@ -49231,9 +49274,14 @@ fpl_internal FPL_AUDIO_BACKEND_INITIALIZE_DEVICE_FUNC(fpl__AudioBackendDirectSou
 		FPL__DSOUND_INIT_ERROR(fplAudioResultType_DeviceFailure, "Failed setting DirectSound Cooperative Level to '%s' mode!", (isExclusive ? "Exclusive" : "Priority"));
 	}
 
+	// DirectX 6 and older accept the buffer description without the 3D algorithm only
+	const fpl__Win32KernelApi *kernelApi = fpl__Win32GetKernelApi();
+	const DWORD oldBufferDescSize = (DWORD)(offsetof(DSBUFFERDESC, lpwfxFormat) + sizeof(LPWAVEFORMATEX));
+	const DWORD bufferDescSize = kernelApi->isWindows9x ? oldBufferDescSize : (DWORD)sizeof(DSBUFFERDESC);
+
 	// Create primary buffer
 	DSBUFFERDESC descDSPrimary = fplZeroInit;
-	descDSPrimary.dwSize = sizeof(DSBUFFERDESC);
+	descDSPrimary.dwSize = bufferDescSize;
 	descDSPrimary.dwFlags = DSBCAPS_PRIMARYBUFFER | DSBCAPS_CTRLVOLUME;
 	if (FAILED(IDirectSound_CreateSoundBuffer(impl->directSound, &descDSPrimary, &impl->primaryBuffer, fpl_null))) {
 		FPL__DSOUND_INIT_ERROR(fplAudioResultType_DeviceFailure, "Failed creating primary DirectSound sound buffer!");
@@ -49274,6 +49322,17 @@ fpl_internal FPL_AUDIO_BACKEND_INITIALIZE_DEVICE_FUNC(fpl__AudioBackendDirectSou
 		fplAssert(targetFormat->channelLayout >= fplAudioChannelLayout_First && targetFormat->channelLayout <= fplAudioChannelLayout_Last);
 	}
 
+	// Audio drivers for Windows 95/98/ME do not know the extensible format, mono and stereo PCM does not need it
+	bool isSimpleFormat = (targetFormat->type == fplAudioFormatType_U8 || targetFormat->type == fplAudioFormatType_S16) && (waveFormat.Format.nChannels <= 2);
+	if (kernelApi->isWindows9x && isSimpleFormat) {
+		waveFormat.Format.wFormatTag = WAVE_FORMAT_PCM;
+		waveFormat.Format.cbSize = 0;
+	}
+
+	// The number of channels may have changed
+	waveFormat.Format.nBlockAlign = (waveFormat.Format.nChannels * waveFormat.Format.wBitsPerSample) / 8;
+	waveFormat.Format.nAvgBytesPerSec = waveFormat.Format.nBlockAlign * waveFormat.Format.nSamplesPerSec;
+
 	// Set format
 	if (FAILED(IDirectSoundBuffer_SetFormat(impl->primaryBuffer, (WAVEFORMATEX *)&waveFormat))) {
 		char subformatString[64];
@@ -49287,15 +49346,28 @@ fpl_internal FPL_AUDIO_BACKEND_INITIALIZE_DEVICE_FUNC(fpl__AudioBackendDirectSou
 		FPL__DSOUND_INIT_ERROR(fplAudioResultType_UnsuportedDeviceFormat, "Failed getting format size for primary sound buffer!");
 	}
 
-	// Get actual format
-	char *actualFormatData = (char *)fplStackAllocate(requiredFormatSize);
+	// Get actual format, which is shorter than the extensible one for a simple format
+	const size_t actualFormatCapacity = fplMax((size_t)requiredFormatSize, sizeof(WAVEFORMATEXTENSIBLE));
+	char *actualFormatData = (char *)fplStackAllocate(actualFormatCapacity);
+	fplMemoryClear(actualFormatData, actualFormatCapacity);
 	WAVEFORMATEXTENSIBLE *actualFormat = (WAVEFORMATEXTENSIBLE *)actualFormatData;
 	if (FAILED(IDirectSoundBuffer_GetFormat(impl->primaryBuffer, (WAVEFORMATEX *)actualFormat, requiredFormatSize, fpl_null))) {
 		FPL__DSOUND_INIT_ERROR(fplAudioResultType_UnsuportedDeviceFormat, "Failed getting actual wave format from size '{%u}' for primary sound buffer!", requiredFormatSize);
 	}
 
+	// Audio drivers for Windows 95/98/ME accept a sample rate they do not support and use a much lower one, so the next format is probed instead
+	const DWORD sampleRateToleranceDivisor = 100;
+	DWORD requestedSampleRate = waveFormat.Format.nSamplesPerSec;
+	DWORD lowestSampleRate = requestedSampleRate - requestedSampleRate / sampleRateToleranceDivisor;
+	DWORD highestSampleRate = requestedSampleRate + requestedSampleRate / sampleRateToleranceDivisor;
+	DWORD actualSampleRate = actualFormat->Format.nSamplesPerSec;
+	if (kernelApi->isWindows9x && (actualSampleRate < lowestSampleRate || actualSampleRate > highestSampleRate)) {
+		FPL__DSOUND_INIT_ERROR(fplAudioResultType_UnsuportedDeviceFormat, "Sample rate of %lu Hz is not supported, the device uses %lu Hz!", requestedSampleRate, actualSampleRate);
+	}
+
 	// Set internal format
-	if (fpl__Win32IsEqualGuid(actualFormat->SubFormat, FPL__GUID_KSDATAFORMAT_SUBTYPE_IEEE_FLOAT)) {
+	bool isExtensibleFloat = (actualFormat->Format.wFormatTag == WAVE_FORMAT_EXTENSIBLE) && fpl__Win32IsEqualGuid(actualFormat->SubFormat, FPL__GUID_KSDATAFORMAT_SUBTYPE_IEEE_FLOAT);
+	if (isExtensibleFloat || actualFormat->Format.wFormatTag == WAVE_FORMAT_IEEE_FLOAT) {
 		if (actualFormat->Format.wBitsPerSample == 64) {
 			internalFormat.type = fplAudioFormatType_F64;
 		} else {
@@ -49337,10 +49409,11 @@ fpl_internal FPL_AUDIO_BACKEND_INITIALIZE_DEVICE_FUNC(fpl__AudioBackendDirectSou
 	// Create secondary buffer
 	//
 	DSBUFFERDESC descDS = fplZeroInit;
-	descDS.dwSize = sizeof(DSBUFFERDESC);
+	descDS.dwSize = bufferDescSize;
 	descDS.dwFlags = DSBCAPS_CTRLPOSITIONNOTIFY | DSBCAPS_GLOBALFOCUS | DSBCAPS_GETCURRENTPOSITION2;
 	descDS.dwBufferBytes = (DWORD)bufferSizeInBytes;
-	descDS.lpwfxFormat = (WAVEFORMATEX *)&waveFormat;
+	// The client writes in the internal format, so the buffer needs the actual one and not the requested one
+	descDS.lpwfxFormat = (WAVEFORMATEX *)actualFormat;
 	if (FAILED(IDirectSound_CreateSoundBuffer(impl->directSound, &descDS, &impl->secondaryBuffer, fpl_null))) {
 		FPL__DSOUND_INIT_ERROR(fplAudioResultType_DeviceFailure, "Failed creating secondary sound buffer with buffer size of '%u' bytes", bufferSizeInBytes);
 	}
