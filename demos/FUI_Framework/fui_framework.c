@@ -79,6 +79,9 @@ License:
 #define FINAL_UI_ADAPTER_IMPLEMENTATION
 #include <final_ui_adapter.h>
 
+#define FUI_THEME_FPL_IMPLEMENTATION
+#include <fui_theme_fpl.h>
+
 #include <stdarg.h>
 #include <string.h>
 
@@ -91,6 +94,7 @@ License:
 // line for line, which is the point of the demo.
 #define DEMO_HOST_LABEL "Final Framework"
 static const fuiColor g_demoAccentColor = FUI_COLOR(0.30f, 0.78f, 0.74f, 1.0f);
+static const fuiColor g_demoLightAccentColor = FUI_COLOR(0.02f, 0.46f, 0.43f, 1.0f);
 
 // Loaded once, above the largest text on screen, so every size drawn is a reduction of the atlas. The range
 // is the one FUI_Test bakes: printable ASCII, which is every character this demo puts on screen.
@@ -146,6 +150,8 @@ static const fuiColor g_demoAccentColor = FUI_COLOR(0.30f, 0.78f, 0.74f, 1.0f);
 // ----------------------------------------------------------------------------
 
 typedef struct DemoState {
+	//! Light or dark, by itself after the desktop or fixed in the View menu
+	fuiFplTheme theme;
 	bool isRunning;
 
 	// Panels the View menu opens and closes. A closable panel writes its own flag when its X is clicked.
@@ -449,6 +455,11 @@ static const fuiColor g_demoTreeFolderTint = FUI_COLOR(0.94f, 0.76f, 0.38f, 1.0f
 static const fuiColor g_demoTreeFileTint = FUI_COLOR(0.78f, 0.83f, 0.90f, 1.0f);
 static const fuiColor g_demoTreeLevelTint = FUI_COLOR(0.62f, 0.82f, 0.92f, 1.0f);
 
+// The same three on the light theme, dark enough for the white list behind them.
+static const fuiColor g_demoLightTreeFolderTint = FUI_COLOR(0.72f, 0.48f, 0.05f, 1.0f);
+static const fuiColor g_demoLightTreeFileTint = FUI_COLOR(0.36f, 0.42f, 0.52f, 1.0f);
+static const fuiColor g_demoLightTreeLevelTint = FUI_COLOR(0.08f, 0.42f, 0.60f, 1.0f);
+
 //! Every node's icon and its colour, worked out from what it IS and from whether it is folded open right now
 /*
 	Called every frame before the tree is built, which is cheap for a table this size and always right. It is
@@ -456,18 +467,21 @@ static const fuiColor g_demoTreeLevelTint = FUI_COLOR(0.62f, 0.82f, 0.92f, 1.0f)
 	shut folder and cell five an open one, it just draws the cell the row asks for in the colour the row asks for.
 */
 static void DemoRefreshTreeIcons(DemoState *demo) {
+	const bool isDark = demo->theme.isDark;
 	for(int32_t nodeIndex = 0; nodeIndex < demo->treeNodeCount; ++nodeIndex) {
 		int32_t leafIconCell = g_demoTreeEntries[nodeIndex].leafIconCell;
 		bool isFolder = (leafIconCell == DEMO_TREE_FOLDER);
 		if(isFolder) {
 			bool isOpen = demo->treeIsExpanded[nodeIndex];
 			demo->treeIconForNode[nodeIndex] = isOpen ? DEMO_ICON_CELL_FOLDER_OPEN : DEMO_ICON_CELL_FOLDER_SHUT;
-			demo->treeTintForNode[nodeIndex] = g_demoTreeFolderTint;
+			demo->treeTintForNode[nodeIndex] = isDark ? g_demoTreeFolderTint : g_demoLightTreeFolderTint;
 			continue;
 		}
 		demo->treeIconForNode[nodeIndex] = leafIconCell;
 		bool isALevel = (leafIconCell == DEMO_ICON_CELL_LEVEL);
-		demo->treeTintForNode[nodeIndex] = isALevel ? g_demoTreeLevelTint : g_demoTreeFileTint;
+		const fuiColor levelTint = isDark ? g_demoTreeLevelTint : g_demoLightTreeLevelTint;
+		const fuiColor fileTint = isDark ? g_demoTreeFileTint : g_demoLightTreeFileTint;
+		demo->treeTintForNode[nodeIndex] = isALevel ? levelTint : fileTint;
 	}
 }
 
@@ -681,6 +695,16 @@ static void BuildMenuBar(fuiContext *ui, DemoState *demo, const fuiRect barRect)
 		if(fuiMenuItemCheck(ui, "Hover tooltips", demo->showTooltips, true)) {
 			demo->showTooltips = !demo->showTooltips;
 		}
+		fuiMenuSeparator(ui);
+		if(fuiMenuItemCheck(ui, "Theme of the desktop", demo->theme.mode == fuiThemeMode_Auto, true)) {
+			demo->theme.mode = fuiThemeMode_Auto;
+		}
+		if(fuiMenuItemCheck(ui, "Light theme", demo->theme.mode == fuiThemeMode_Light, true)) {
+			demo->theme.mode = fuiThemeMode_Light;
+		}
+		if(fuiMenuItemCheck(ui, "Dark theme", demo->theme.mode == fuiThemeMode_Dark, true)) {
+			demo->theme.mode = fuiThemeMode_Dark;
+		}
 	}
 	fuiEndMenu(ui);
 
@@ -861,6 +885,9 @@ static void BuildTableTab(fuiContext *ui, DemoState *demo, const fuiRect listRec
 	icons.columns = (int32_t)DEMO_ICON_CELL_COUNT;
 	icons.rows = 1;
 	icons.cellForRow = demo->tableIconForRow;
+	// One channel of coverage has no color of its own, so it takes the one of the text beside it
+	const fuiTheme *theme = fuiGetTheme(ui);
+	icons.tint = theme->textColor;
 	icons.cellForRowCount = DEMO_TABLE_ROW_COUNT;
 	icons.rowScale = DEMO_ICON_ROW_SCALE;
 
@@ -1379,8 +1406,11 @@ static void WireQueuedTextures(GameState *state) {
 //! protect. Pushed as render commands in screen pixels, y-up, before the interface goes on top.
 static void RenderBackdrop(RenderState *renderState, const DemoState *demo, const int32_t windowWidth, const int32_t windowHeight) {
 	// Mixed toward the accent, so the world behind the panels reads as this demo's too and not only its chrome.
-	const Vec4f backdropColor = V4fInit(0.05f, 0.10f, 0.11f, 1.0f);
-	const float gridAlpha = 0.10f;
+	const Vec4f darkBackdropColor = V4fInit(0.05f, 0.10f, 0.11f, 1.0f);
+	const Vec4f lightBackdropColor = V4fInit(0.78f, 0.86f, 0.86f, 1.0f);
+	const Vec4f backdropColor = demo->theme.isDark ? darkBackdropColor : lightBackdropColor;
+	// The tint is weaker on the light backdrop
+	const float gridAlpha = demo->theme.isDark ? 0.10f : 0.30f;
 	const float minimumGridSpacing = 4.0f;
 	const float gridLineWidth = 1.0f;
 
@@ -1417,8 +1447,6 @@ static void RenderBackdrop(RenderState *renderState, const DemoState *demo, cons
 // ----------------------------------------------------------------------------
 
 extern bool GameInit(GameMemory *gameMemory, const int argumentCount, char **arguments) {
-	(void)argumentCount;
-	(void)arguments;
 	if(gameMemory == fpl_null) {
 		return(false);
 	}
@@ -1462,12 +1490,13 @@ extern bool GameInit(GameMemory *gameMemory, const int argumentCount, char **arg
 	fuiPlatformFromFPL(&platform);
 	fuiSetPlatform(&state->ui, &platform);
 
-	// The one deliberate deviation from FUI_Test's look. fuiGetTheme hands back the LIVE theme, so a single
-	// field is all it takes to restain every highlight the interface draws.
-	fuiTheme *theme = fuiGetTheme(&state->ui);
-	theme->accentColor = g_demoAccentColor;
-
 	DemoInit(&state->demo);
+
+	fuiThemeMode themeMode = fuiThemeMode_Auto;
+	for(int argumentIndex = 1; argumentIndex < argumentCount; ++argumentIndex) {
+		(void)fuiFplThemeParseArgument(arguments[argumentIndex], &themeMode);
+	}
+	fuiFplThemeInit(&state->demo.theme, themeMode);
 
 	// The only asset in the demo that is not a font: eight icon cells the demo draws itself. The coverage is
 	// scratch, the expanded texels are not - the upload reads them after this function has returned.
@@ -1528,6 +1557,13 @@ extern void GameRender(GameMemory *gameMemory, const Input *input, const float a
 	WireQueuedTextures(state);
 
 	state->demo.framesPerSecond = input->framesPerSeconds;
+
+	// The one deliberate deviation from FUI_Test's look. fuiGetTheme hands back the LIVE theme, so a single
+	// field is all it takes to restain every highlight the interface draws.
+	if(fuiFplThemeApply(&state->demo.theme, &state->ui, input->isActive)) {
+		fuiTheme *theme = fuiGetTheme(&state->ui);
+		theme->accentColor = state->demo.theme.isDark ? g_demoAccentColor : g_demoLightAccentColor;
+	}
 
 	RenderBackdrop(renderState, &state->demo, input->windowSize.x, input->windowSize.y);
 

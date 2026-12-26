@@ -43,6 +43,7 @@ Build (from the repository root):
 	./fui_test --gl46
 	./fui_test --nine-slice --gl3
 	./fui_test --scale=1.5 --gl46
+	./fui_test --theme=light
 
 	Or with cmake:  cmake -S demos/FUI_Test -B build/fui_test && cmake --build build/fui_test
 
@@ -80,6 +81,9 @@ License:
 
 #define FUI_INPUT_FPL_IMPLEMENTATION
 #include <fui_input_fpl.h>
+
+#define FUI_THEME_FPL_IMPLEMENTATION
+#include <fui_theme_fpl.h>
 
 #include <stdio.h>
 #include <stdlib.h> // strtof
@@ -174,6 +178,8 @@ License:
 // ----------------------------------------------------------------------------
 
 typedef struct DemoState {
+	//! Light or dark, by itself after the desktop or fixed in the View menu
+	fuiFplTheme theme;
 	bool isRunning;
 
 	// Panels the View menu opens and closes. A closable panel writes its own flag when its X is clicked.
@@ -895,6 +901,16 @@ static void BuildMenuBar(fuiContext *ui, DemoState *demo, const fuiRect barRect)
 		if(fuiMenuItemCheck(ui, "Hover tooltips", demo->showTooltips, true)) {
 			demo->showTooltips = !demo->showTooltips;
 		}
+		fuiMenuSeparator(ui);
+		if(fuiMenuItemCheck(ui, "Theme of the desktop", demo->theme.mode == fuiThemeMode_Auto, true)) {
+			demo->theme.mode = fuiThemeMode_Auto;
+		}
+		if(fuiMenuItemCheck(ui, "Light theme", demo->theme.mode == fuiThemeMode_Light, true)) {
+			demo->theme.mode = fuiThemeMode_Light;
+		}
+		if(fuiMenuItemCheck(ui, "Dark theme", demo->theme.mode == fuiThemeMode_Dark, true)) {
+			demo->theme.mode = fuiThemeMode_Dark;
+		}
 	}
 	fuiEndMenu(ui);
 
@@ -1182,6 +1198,11 @@ static void BuildTableTab(fuiContext *ui, DemoState *demo, const fuiRect content
 	icons.cellForRowCount = DEMO_TABLE_ROW_COUNT;
 	icons.rowScale = DEMO_ICON_ROW_SCALE;
 	icons.tintForRow = demo->tableIconTintForRow;
+	if(!colorSheetIsUsable) {
+		// One channel of coverage has no color of its own, so it takes the one of the text beside it
+		const fuiTheme *theme = fuiGetTheme(ui);
+		icons.tint = theme->textColor;
+	}
 	icons.column = demo->tableIconsOnKindColumn ? kindColumn : nameColumn;
 	icons.iconOnly = demo->tableIconsOnly;
 	icons.cellForColumn = demo->tableShowsHeaderIcons ? g_demoTableHeaderIcons : fpl_null;
@@ -2080,7 +2101,10 @@ static void RenderBackdropGridCore(const DemoRenderer *renderer, const fuiColor 
 //! can protect. Drawn with the same OpenGL the backend uses, before the interface goes on top.
 static void RenderBackdrop(const DemoRenderer *renderer, const DemoState *demo, const int32_t windowWidth, const int32_t windowHeight) {
 	glViewport(0, 0, (GLsizei)windowWidth, (GLsizei)windowHeight);
-	glClearColor(0.07f, 0.08f, 0.10f, 1.0f);
+	const fuiColor darkBackdropColor = fuiColorRGBA(0.07f, 0.08f, 0.10f, 1.0f);
+	const fuiColor lightBackdropColor = fuiColorRGBA(0.80f, 0.83f, 0.87f, 1.0f);
+	const fuiColor backdropColor = demo->theme.isDark ? darkBackdropColor : lightBackdropColor;
+	glClearColor(backdropColor.r, backdropColor.g, backdropColor.b, backdropColor.a);
 	glClear(GL_COLOR_BUFFER_BIT);
 	// A minimized window has no size to build a projection from
 	bool hasArea = windowWidth > 0 && windowHeight > 0;
@@ -2096,7 +2120,9 @@ static void RenderBackdrop(const DemoRenderer *renderer, const DemoState *demo, 
 	if(spacing < 4.0f) {
 		spacing = 4.0f;
 	}
-	fuiColor lineColor = fuiColorRGBA(demo->tint.r, demo->tint.g, demo->tint.b, 0.10f);
+	// The tint is weaker on the light backdrop
+	const float gridAlpha = demo->theme.isDark ? 0.10f : 0.30f;
+	fuiColor lineColor = fuiColorRGBA(demo->tint.r, demo->tint.g, demo->tint.b, gridAlpha);
 	if(renderer->isCoreProfile) {
 		RenderBackdropGridCore(renderer, lineColor, spacing, windowWidth, windowHeight);
 		return;
@@ -2128,6 +2154,7 @@ int main(int argc, char **argv) {
 	// The last backend switch on the command line wins
 	DemoBackendKind backendKind = DemoBackendKind_GL1;
 	bool showsNineSliceOnly = false;
+	fuiThemeMode themeMode = fuiThemeMode_Auto;
 	float uiScale = DEMO_DEFAULT_UI_SCALE;
 	size_t scalePrefixLength = fplGetStringLength(DEMO_SCALE_ARGUMENT_PREFIX);
 	for(int argumentIndex = 1; argumentIndex < argc; ++argumentIndex) {
@@ -2140,6 +2167,8 @@ int main(int argc, char **argv) {
 			backendKind = DemoBackendKind_GL46;
 		} else if(fplIsStringEqual(argument, DEMO_NINE_SLICE_ARGUMENT)) {
 			showsNineSliceOnly = true;
+		} else if(fuiFplThemeParseArgument(argument, &themeMode)) {
+			continue;
 		} else if(isScaleArgument) {
 			float requestedScale = strtof(argument + scalePrefixLength, fpl_null);
 			uiScale = fplMax(DEMO_MIN_UI_SCALE, fplMin(requestedScale, DEMO_MAX_UI_SCALE));
@@ -2241,6 +2270,7 @@ int main(int argc, char **argv) {
 
 	DemoState demo;
 	DemoInit(&demo);
+	fuiFplThemeInit(&demo.theme, themeMode);
 	demo.hostLabel = hostLabel;
 	if(showsNineSliceOnly) {
 		demo.showWidgetsPanel = false;
@@ -2304,6 +2334,8 @@ int main(int argc, char **argv) {
 			smoothedFrameTime = smoothedFrameTime * 0.9f + frameTime * 0.1f;
 		}
 		demo.framesPerSecond = (smoothedFrameTime > 0.0f) ? (1.0f / smoothedFrameTime) : 0.0f;
+
+		(void)fuiFplThemeApply(&demo.theme, &ui, bridge.windowHasFocus);
 
 		// One pass: build the whole interface between begin and end, and let the library work out what
 		// was clicked. That is the entire contract.

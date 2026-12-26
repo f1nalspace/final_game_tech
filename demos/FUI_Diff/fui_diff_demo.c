@@ -74,6 +74,9 @@ License:
 #define FUI_INPUT_FPL_IMPLEMENTATION
 #include <fui_input_fpl.h>
 
+#define FUI_THEME_FPL_IMPLEMENTATION
+#include <fui_theme_fpl.h>
+
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -1015,8 +1018,19 @@ typedef struct DiffPalette {
 } DiffPalette;
 
 //! Red for what went and green for what came, which is what a unified diff has looked like since diff(1)
-static DiffPalette DiffUnifiedPalette(void) {
+static DiffPalette DiffUnifiedPalette(const bool isDark) {
 	DiffPalette palette;
+	if(!isDark) {
+		palette.removedBackground = fuiColorRGBA(0.98f, 0.55f, 0.57f, 0.30f);
+		palette.addedBackground = fuiColorRGBA(0.45f, 0.85f, 0.52f, 0.30f);
+		palette.removedInsideBackground = fuiColorRGBA(0.95f, 0.36f, 0.40f, 0.40f);
+		palette.addedInsideBackground = fuiColorRGBA(0.25f, 0.76f, 0.36f, 0.40f);
+		palette.fillerBackground = fuiColorRGBA(0.46f, 0.49f, 0.58f, 0.14f);
+		palette.skippedBackground = fuiColorRGBA(0.50f, 0.60f, 0.82f, 0.30f);
+		palette.removedGutterMarker = fuiColorRGBA(0.80f, 0.22f, 0.27f, 0.90f);
+		palette.addedGutterMarker = fuiColorRGBA(0.16f, 0.60f, 0.26f, 0.90f);
+		return(palette);
+	}
 	palette.removedBackground = fuiColorRGBA(0.55f, 0.16f, 0.19f, 0.30f);
 	palette.addedBackground = fuiColorRGBA(0.16f, 0.48f, 0.24f, 0.30f);
 	palette.removedInsideBackground = fuiColorRGBA(0.78f, 0.20f, 0.24f, 0.38f);
@@ -1030,8 +1044,14 @@ static DiffPalette DiffUnifiedPalette(void) {
 
 //! Blue on the left for what was there and green on the right for what is there now, which is the side by
 //! side reading: the two panes are two VERSIONS rather than two halves of one change
-static DiffPalette DiffSidePalette(void) {
-	DiffPalette palette = DiffUnifiedPalette();
+static DiffPalette DiffSidePalette(const bool isDark) {
+	DiffPalette palette = DiffUnifiedPalette(isDark);
+	if(!isDark) {
+		palette.removedBackground = fuiColorRGBA(0.45f, 0.68f, 0.98f, 0.30f);
+		palette.removedInsideBackground = fuiColorRGBA(0.30f, 0.56f, 0.96f, 0.40f);
+		palette.removedGutterMarker = fuiColorRGBA(0.18f, 0.42f, 0.82f, 0.90f);
+		return(palette);
+	}
 	palette.removedBackground = fuiColorRGBA(0.18f, 0.34f, 0.62f, 0.30f);
 	palette.removedInsideBackground = fuiColorRGBA(0.26f, 0.50f, 0.90f, 0.40f);
 	palette.removedGutterMarker = fuiColorRGBA(0.30f, 0.52f, 0.86f, 0.90f);
@@ -2123,6 +2143,8 @@ typedef struct DiffDemoState {
 	const fuiFont *monoFont;
 	//! Whether the window is still open
 	bool isRunning;
+	//! Light or dark after the desktop, or fixed with --theme
+	fuiFplTheme theme;
 } DiffDemoState;
 
 static fuiEditorConfig DemoMakePaneConfig(const DiffDemoState *demo) {
@@ -2178,8 +2200,9 @@ static void DemoRebuildViews(DiffDemoState *demo) {
 		return;
 	}
 
-	DiffPalette unifiedPalette = DiffUnifiedPalette();
-	DiffPalette sidePalette = demo->usesRedAndGreenOnBothSides ? DiffUnifiedPalette() : DiffSidePalette();
+	const bool isDark = demo->theme.isDark;
+	DiffPalette unifiedPalette = DiffUnifiedPalette(isDark);
+	DiffPalette sidePalette = demo->usesRedAndGreenOnBothSides ? DiffUnifiedPalette(isDark) : DiffSidePalette(isDark);
 
 	DiffViewRows unifiedRows;
 	if(DiffBuildUnifiedRows(&demo->script, &demo->oldText, &demo->newText, &unifiedRows)) {
@@ -2692,8 +2715,12 @@ int main(int argc, char **argv) {
 	const char *oldFilePath = fpl_null;
 	const char *newFilePath = fpl_null;
 	bool startsSideBySide = false;
+	fuiThemeMode themeMode = fuiThemeMode_Auto;
 	for(int argumentIndex = 1; argumentIndex < argc; ++argumentIndex) {
 		const char *argument = argv[argumentIndex];
+		if(fuiFplThemeParseArgument(argument, &themeMode)) {
+			continue;
+		}
 		if(strcmp(argument, "--side-by-side") == 0) {
 			startsSideBySide = true;
 			continue;
@@ -2793,6 +2820,10 @@ int main(int argc, char **argv) {
 		fplPlatformRelease();
 		return 1;
 	}
+	// Resolved before the first text is loaded, so its rows are colored once
+	fuiFplThemeInit(&demo.theme, themeMode);
+	const bool hasFocusAtTheStart = true;
+	(void)fuiFplThemeApply(&demo.theme, &ui, hasFocusAtTheStart);
 	demo.uiFont = &fonts[DEMO_FACE_UI];
 	demo.monoFont = &fonts[DEMO_FACE_MONO];
 	if(startsSideBySide) {
@@ -2819,11 +2850,18 @@ int main(int argc, char **argv) {
 		fuiFplInputPumpEvents(&bridge);
 		fuiFplInputBuild(&bridge);
 
+		if(fuiFplThemeApply(&demo.theme, &ui, bridge.windowHasFocus)) {
+			DemoRebuildViews(&demo);
+		}
+
 		fuiBeginFrame(&ui, &bridge.input, fuiPass_Both);
 		BuildUserInterface(&ui, &demo);
 		fuiEndFrame(&ui);
 
-		glClearColor(0.09f, 0.09f, 0.11f, 1.0f);
+		const fuiColor darkClearColor = fuiColorRGBA(0.09f, 0.09f, 0.11f, 1.0f);
+		const fuiColor lightClearColor = fuiColorRGBA(0.80f, 0.83f, 0.87f, 1.0f);
+		const fuiColor clearColor = demo.theme.isDark ? darkClearColor : lightClearColor;
+		glClearColor(clearColor.r, clearColor.g, clearColor.b, clearColor.a);
 		glClear(GL_COLOR_BUFFER_BIT);
 		fuiGL1Render(fuiGetDrawData(&ui));
 

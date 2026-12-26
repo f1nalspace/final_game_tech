@@ -80,6 +80,9 @@ License:
 #define FUI_INPUT_FPL_IMPLEMENTATION
 #include <fui_input_fpl.h>
 
+#define FUI_THEME_FPL_IMPLEMENTATION
+#include <fui_theme_fpl.h>
+
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -363,6 +366,10 @@ static const fuiColumn g_perfTableColumns[PERF_TABLE_COLUMN_COUNT] = {
 // from the next - because what these cases measure is the second draw command every icon row costs, not
 // the artwork. 64 by 16 is a power of two in both axes, which the OpenGL 1.x backend wants.
 // ----------------------------------------------------------------------------
+
+// The sheet is one channel of coverage, so the tint is the whole color of an icon
+#define PERF_DARK_ICON_TINT fuiColorRGBA(1.0f, 1.0f, 1.0f, 1.0f)
+#define PERF_LIGHT_ICON_TINT fuiColorRGBA(0.24f, 0.32f, 0.44f, 1.0f)
 
 #define PERF_ICON_CELL_SIDE 16u
 #define PERF_ICON_CELL_COUNT 4u
@@ -1105,6 +1112,8 @@ static void PerfMetricsPush(PerfMetrics *metrics, const double buildMilliseconds
 static const char *const g_perfTabNames[] = { "List view", "List box", "Text box", "Tree view", "All at once" };
 
 typedef struct PerfState {
+	//! Whether the dark theme is the current one
+	bool isDark;
 	PerfDataSet data;
 	PerfMetrics metrics;
 
@@ -1430,7 +1439,8 @@ static void PerfDrawFrameGraph(fuiContext *ui, const PerfMetrics *metrics, const
 		float lineY = rect.y + rect.h - budgetFraction * rect.h;
 		fuiVec2 lineStart = fuiV2(rect.x, lineY);
 		fuiVec2 lineEnd = fuiV2(rect.x + rect.w, lineY);
-		fuiColor budgetLineColor = fuiColorRGBA(0.95f, 0.85f, 0.35f, 0.7f);
+		// The accent of either theme stands out from its graph
+		fuiColor budgetLineColor = fuiColorWithAlpha(theme->accentColor, 0.7f);
 		fuiDrawLine(ui, lineStart, lineEnd, budgetLineColor, 1.0f);
 	}
 }
@@ -1594,6 +1604,7 @@ static void PerfFillListIcons(const PerfState *state, const int32_t rowCount, fu
 		return;
 	}
 	outIcons->sheet = state->iconSheet;
+	outIcons->tint = state->isDark ? PERF_DARK_ICON_TINT : PERF_LIGHT_ICON_TINT;
 	outIcons->sheetSize = state->iconSheetSize;
 	outIcons->columns = (int32_t)PERF_ICON_CELL_COUNT;
 	outIcons->rows = 1;
@@ -1710,11 +1721,11 @@ static int32_t PerfLexEditorLine(fuiEditorLexRequest *request) {
 
 static fuiEditorStyleDef g_perfEditorStyleTable[PerfEditorStyle_Count];
 
-static void PerfBuildEditorStyleTable(void) {
+static void PerfBuildEditorStyleTable(const bool isDark) {
 	g_perfEditorStyleTable[PerfEditorStyle_Default].color = fuiColorRGBA(0.0f, 0.0f, 0.0f, 0.0f);
-	g_perfEditorStyleTable[PerfEditorStyle_Number].color = fuiColorRGBA(0.70f, 0.78f, 0.56f, 1.0f);
-	g_perfEditorStyleTable[PerfEditorStyle_Word].color = fuiColorRGBA(0.42f, 0.72f, 0.80f, 1.0f);
-	g_perfEditorStyleTable[PerfEditorStyle_Separator].color = fuiColorRGBA(0.62f, 0.68f, 0.76f, 1.0f);
+	g_perfEditorStyleTable[PerfEditorStyle_Number].color = isDark ? fuiColorRGBA(0.70f, 0.78f, 0.56f, 1.0f) : fuiColorRGBA(0.33f, 0.42f, 0.04f, 1.0f);
+	g_perfEditorStyleTable[PerfEditorStyle_Word].color = isDark ? fuiColorRGBA(0.42f, 0.72f, 0.80f, 1.0f) : fuiColorRGBA(0.02f, 0.40f, 0.52f, 1.0f);
+	g_perfEditorStyleTable[PerfEditorStyle_Separator].color = isDark ? fuiColorRGBA(0.62f, 0.68f, 0.76f, 1.0f) : fuiColorRGBA(0.28f, 0.34f, 0.44f, 1.0f);
 }
 
 //! Puts the generated lines into the editor's document, and only when they are not the ones already in it
@@ -1755,7 +1766,7 @@ static void PerfConfigureEditor(PerfState *state, const bool wantsTheLexer, cons
 
 	if(!lexerIsAlreadyRight) {
 		if(wantsTheLexer) {
-			PerfBuildEditorStyleTable();
+			PerfBuildEditorStyleTable(state->isDark);
 			fuiEditorLexer lexer = fplZeroInit;
 			lexer.lexLine = PerfLexEditorLine;
 			lexer.styles = g_perfEditorStyleTable;
@@ -1823,6 +1834,7 @@ static void PerfFillTreeIcons(const PerfState *state, const int32_t nodeCount, c
 		return;
 	}
 	outIcons->sheet = state->iconSheet;
+	outIcons->tint = state->isDark ? PERF_DARK_ICON_TINT : PERF_LIGHT_ICON_TINT;
 	outIcons->sheetSize = state->iconSheetSize;
 	outIcons->columns = (int32_t)PERF_ICON_CELL_COUNT;
 	outIcons->rows = 1;
@@ -2583,7 +2595,9 @@ static int PerfRunBenchmark(void) {
 // ----------------------------------------------------------------------------
 
 int main(int argc, char **argv) {
+	fuiThemeMode themeMode = fuiThemeMode_Auto;
 	for(int argumentIndex = 1; argumentIndex < argc; ++argumentIndex) {
+		(void)fuiFplThemeParseArgument(argv[argumentIndex], &themeMode);
 		bool isTheBenchmarkFlag = (strcmp(argv[argumentIndex], "--benchmark") == 0);
 		if(isTheBenchmarkFlag) {
 			int benchmarkResult = PerfRunBenchmark();
@@ -2669,11 +2683,19 @@ int main(int argc, char **argv) {
 	fuiFplInput bridge;
 	fuiFplInputInit(&bridge);
 
+	fuiFplTheme theme;
+	fuiFplThemeInit(&theme, themeMode);
+
 	while(state.isRunning && fplWindowUpdate()) {
 		fplTimestamp frameStart = fplTimestampQuery();
 
 		fuiFplInputPumpEvents(&bridge);
 		fuiFplInputBuild(&bridge);
+
+		if(fuiFplThemeApply(&theme, &ui, bridge.windowHasFocus)) {
+			state.isDark = theme.isDark;
+			PerfBuildEditorStyleTable(theme.isDark);
+		}
 
 		// Escape quits, but only when no dialog and no text field wants it first.
 		bool keyboardIsTaken = fuiWantsKeyboard(&ui);
@@ -2696,7 +2718,10 @@ int main(int argc, char **argv) {
 		const fuiDrawData *drawData = fuiGetDrawData(&ui);
 
 		glViewport(0, 0, bridge.input.windowSize.x, bridge.input.windowSize.y);
-		glClearColor(0.10f, 0.11f, 0.13f, 1.0f);
+		const fuiColor darkClearColor = fuiColorRGBA(0.10f, 0.11f, 0.13f, 1.0f);
+		const fuiColor lightClearColor = fuiColorRGBA(0.80f, 0.83f, 0.87f, 1.0f);
+		const fuiColor clearColor = theme.isDark ? darkClearColor : lightClearColor;
+		glClearColor(clearColor.r, clearColor.g, clearColor.b, clearColor.a);
 		glClear(GL_COLOR_BUFFER_BIT);
 
 		// What is timed here is SUBMISSION - the backend walking the commands and handing the driver a

@@ -71,6 +71,9 @@ License:
 #define FUI_INPUT_FPL_IMPLEMENTATION
 #include <fui_input_fpl.h>
 
+#define FUI_THEME_FPL_IMPLEMENTATION
+#include <fui_theme_fpl.h>
+
 // stb_image's implementation, for the png the ribbon's icon sheet is embedded as. Every decoder, since STBI_ONLY_PNG leaves helpers unused and warns about them.
 #define STB_IMAGE_IMPLEMENTATION
 #include <stb/stb_image.h>
@@ -450,15 +453,25 @@ static int32_t DemoLexCLine(fuiEditorLexRequest *request) {
 //! What each of those styles is drawn in
 static fuiEditorStyleDef g_demoCStyleTable[DemoCStyle_Count];
 
-static void DemoBuildCStyleTable(void) {
+static void DemoBuildCStyleTable(const bool isDark) {
 	g_demoCStyleTable[DemoCStyle_Default].color = fuiColorRGBA(0.0f, 0.0f, 0.0f, 0.0f);
-	g_demoCStyleTable[DemoCStyle_Comment].color = fuiColorRGBA(0.44f, 0.58f, 0.42f, 1.0f);
-	g_demoCStyleTable[DemoCStyle_String].color = fuiColorRGBA(0.82f, 0.62f, 0.44f, 1.0f);
-	g_demoCStyleTable[DemoCStyle_Number].color = fuiColorRGBA(0.70f, 0.78f, 0.56f, 1.0f);
-	g_demoCStyleTable[DemoCStyle_Keyword].color = fuiColorRGBA(0.78f, 0.55f, 0.78f, 1.0f);
-	g_demoCStyleTable[DemoCStyle_Type].color = fuiColorRGBA(0.42f, 0.72f, 0.80f, 1.0f);
-	g_demoCStyleTable[DemoCStyle_Preprocessor].color = fuiColorRGBA(0.72f, 0.72f, 0.48f, 1.0f);
-	g_demoCStyleTable[DemoCStyle_Operator].color = fuiColorRGBA(0.62f, 0.68f, 0.76f, 1.0f);
+	if(isDark) {
+		g_demoCStyleTable[DemoCStyle_Comment].color = fuiColorRGBA(0.44f, 0.58f, 0.42f, 1.0f);
+		g_demoCStyleTable[DemoCStyle_String].color = fuiColorRGBA(0.82f, 0.62f, 0.44f, 1.0f);
+		g_demoCStyleTable[DemoCStyle_Number].color = fuiColorRGBA(0.70f, 0.78f, 0.56f, 1.0f);
+		g_demoCStyleTable[DemoCStyle_Keyword].color = fuiColorRGBA(0.78f, 0.55f, 0.78f, 1.0f);
+		g_demoCStyleTable[DemoCStyle_Type].color = fuiColorRGBA(0.42f, 0.72f, 0.80f, 1.0f);
+		g_demoCStyleTable[DemoCStyle_Preprocessor].color = fuiColorRGBA(0.72f, 0.72f, 0.48f, 1.0f);
+		g_demoCStyleTable[DemoCStyle_Operator].color = fuiColorRGBA(0.62f, 0.68f, 0.76f, 1.0f);
+	} else {
+		g_demoCStyleTable[DemoCStyle_Comment].color = fuiColorRGBA(0.22f, 0.45f, 0.20f, 1.0f);
+		g_demoCStyleTable[DemoCStyle_String].color = fuiColorRGBA(0.64f, 0.28f, 0.06f, 1.0f);
+		g_demoCStyleTable[DemoCStyle_Number].color = fuiColorRGBA(0.33f, 0.42f, 0.04f, 1.0f);
+		g_demoCStyleTable[DemoCStyle_Keyword].color = fuiColorRGBA(0.52f, 0.16f, 0.58f, 1.0f);
+		g_demoCStyleTable[DemoCStyle_Type].color = fuiColorRGBA(0.02f, 0.40f, 0.52f, 1.0f);
+		g_demoCStyleTable[DemoCStyle_Preprocessor].color = fuiColorRGBA(0.46f, 0.40f, 0.02f, 1.0f);
+		g_demoCStyleTable[DemoCStyle_Operator].color = fuiColorRGBA(0.28f, 0.34f, 0.44f, 1.0f);
+	}
 }
 
 static void SelfTestEmptyDocument(void) {
@@ -3258,7 +3271,7 @@ static void SelfTestIncrementalColouring(void) {
 	fuiEditorInit(&editor, fpl_null);
 	fuiEditorSetText(&editor, documentText, documentLength);
 
-	DemoBuildCStyleTable();
+	DemoBuildCStyleTable(true);
 	fuiEditorLexer lexer = fplZeroInit;
 	lexer.lexLine = CountingLexLine;
 	lexer.styles = g_demoCStyleTable;
@@ -6610,6 +6623,8 @@ typedef struct EditorDemoState {
 	int32_t decoratedVersion;
 	//! Whether the loop keeps going
 	bool isRunning;
+	//! Light or dark after the desktop, or fixed with --theme
+	fuiFplTheme theme;
 } EditorDemoState;
 
 //! Writes what the status bar says
@@ -6638,6 +6653,7 @@ static void DemoSay(EditorDemoState *demo, const char *format, ...) {
 
 //! Fill of a line that no longer matches the file it was read from
 #define DEMO_CHANGED_LINE_BACKGROUND fuiColorRGBA(0.55f, 0.42f, 0.20f, 0.28f)
+#define DEMO_LIGHT_CHANGED_LINE_BACKGROUND fuiColorRGBA(0.98f, 0.78f, 0.30f, 0.35f)
 
 //! And of its marker in the gutter
 #define DEMO_CHANGED_LINE_MARKER fuiColorRGBA(0.85f, 0.65f, 0.25f, 1.0f)
@@ -6768,7 +6784,7 @@ static void DemoRebuildChangedLines(EditorDemoState *demo) {
 
 		fuiEditorLineDecoration *decoration = &demo->changedLines[demo->changedLineCount];
 		decoration->line = lineIndex;
-		decoration->background = DEMO_CHANGED_LINE_BACKGROUND;
+		decoration->background = demo->theme.isDark ? DEMO_CHANGED_LINE_BACKGROUND : DEMO_LIGHT_CHANGED_LINE_BACKGROUND;
 		decoration->gutterMarker = DEMO_CHANGED_LINE_MARKER;
 		demo->changedLineCount += 1;
 	}
@@ -6886,7 +6902,7 @@ static void DemoInit(EditorDemoState *demo) {
 		demo->eolNames[choiceIndex] = fuiEditorEolGetName(DemoEolChoices[choiceIndex]);
 	}
 
-	DemoBuildCStyleTable();
+	DemoBuildCStyleTable(true);
 	demo->useLexer = true;
 	demo->decoratedVersion = -1;
 	demo->activeRibbonTab = DemoRibbonTab_File;
@@ -8934,9 +8950,11 @@ static void DemoReleaseFaces(fuiStbttFont *bakedFonts, uint32_t *atlasTextures, 
 int main(int argc, char **argv) {
 	// The first argument that is no flag is a file to open instead of the sample.
 	const char *startFilePath = fpl_null;
+	fuiThemeMode themeMode = fuiThemeMode_Auto;
 	for(int argumentIndex = 1; argumentIndex < argc; ++argumentIndex) {
 		const char *argument = argv[argumentIndex];
 		bool isAFlag = (argument[0] == '-');
+		(void)fuiFplThemeParseArgument(argument, &themeMode);
 		if(!isAFlag && startFilePath == fpl_null) {
 			startFilePath = argument;
 		}
@@ -9045,6 +9063,7 @@ int main(int argc, char **argv) {
 
 	EditorDemoState demo;
 	DemoInit(&demo);
+	fuiFplThemeInit(&demo.theme, themeMode);
 	demo.ui = &ui;
 	demo.iconTexture = (fuiTextureId)iconTexture;
 	demo.uiFont = &fonts[DEMO_FACE_UI];
@@ -9073,11 +9092,20 @@ int main(int argc, char **argv) {
 		fuiFplInputPumpEvents(&bridge);
 		fuiFplInputBuild(&bridge);
 
+		if(fuiFplThemeApply(&demo.theme, &ui, bridge.windowHasFocus)) {
+			DemoBuildCStyleTable(demo.theme.isDark);
+			DemoRebuildChangedLines(&demo);
+			DemoApplyDecorations(&demo);
+		}
+
 		fuiBeginFrame(&ui, &bridge.input, fuiPass_Both);
 		BuildUserInterface(&ui, &demo);
 		fuiEndFrame(&ui);
 
-		glClearColor(0.09f, 0.09f, 0.11f, 1.0f);
+		const fuiColor darkClearColor = fuiColorRGBA(0.09f, 0.09f, 0.11f, 1.0f);
+		const fuiColor lightClearColor = fuiColorRGBA(0.80f, 0.83f, 0.87f, 1.0f);
+		const fuiColor clearColor = demo.theme.isDark ? darkClearColor : lightClearColor;
+		glClearColor(clearColor.r, clearColor.g, clearColor.b, clearColor.a);
 		glClear(GL_COLOR_BUFFER_BIT);
 		fuiGL1Render(fuiGetDrawData(&ui));
 

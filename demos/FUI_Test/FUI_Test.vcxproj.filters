@@ -10,6 +10,7 @@
     <ClInclude Include="..\additions\fui_backend_gl3.h" />
     <ClInclude Include="..\additions\fui_backend_gl46.h" />
     <ClInclude Include="..\additions\fui_input_fpl.h" />
+    <ClInclude Include="..\additions\fui_theme_fpl.h" />
   </ItemGroup>
   <ItemGroup>
     <ClCompile Include="fui_test.c" />

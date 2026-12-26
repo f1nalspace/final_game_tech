@@ -29,6 +29,7 @@ set(MY_HEADER_FILES
 	"../../final_memory.h"
 	"../../final_ui.h"
 	"../additions/final_ui_adapter.h"
+	"../additions/fui_theme_fpl.h"
 	"../additions/final_game.h"
 	"../additions/final_gameplatform.h"
 	"../additions/final_render.h"

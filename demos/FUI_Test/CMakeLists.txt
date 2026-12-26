@@ -33,6 +33,7 @@ set(MY_HEADER_FILES
 	"../additions/fui_backend_gl3.h"
 	"../additions/fui_backend_gl46.h"
 	"../additions/fui_input_fpl.h"
+	"../additions/fui_theme_fpl.h"
 	)
 
 set(MY_TRANSLATION_UNITS

@@ -32,6 +32,7 @@ set(MY_HEADER_FILES
 	"../additions/final_fonts.h"
 	"../additions/fui_backend_gl1.h"
 	"../additions/fui_input_fpl.h"
+	"../additions/fui_theme_fpl.h"
 	)
 
 set(MY_TRANSLATION_UNITS

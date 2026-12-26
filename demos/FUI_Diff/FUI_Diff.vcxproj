@@ -168,6 +168,7 @@
     <ClInclude Include="..\additions\final_fonts.h" />
     <ClInclude Include="..\additions\fui_backend_gl1.h" />
     <ClInclude Include="..\additions\fui_input_fpl.h" />
+    <ClInclude Include="..\additions\fui_theme_fpl.h" />
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
   <ImportGroup Label="ExtensionTargets">
