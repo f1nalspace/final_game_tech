@@ -186,7 +186,7 @@ SOFTWARE.
 
 /*!
 	@file final_ui.h
-	@version v0.9.8
+	@version v0.9.9
 	@author Torsten Spaete
 	@brief Final UI (FUI) - A pure C99 single file header immediate mode user interface library.
 */
@@ -200,6 +200,12 @@ SOFTWARE.
 /*!
 	@page page_changelog Changelog
 	@tableofcontents
+
+	# v0.9.9:
+	- New: fuiLightTheme, a light look beside the dark one of fuiDefaultTheme
+	- New: fuiThemeMode with automatic, light and dark, for the application to resolve (demos/additions/fui_theme_fpl.h does it with FPL)
+	- New: fuiCopyThemeColors, changes the colors of a theme and keeps its sizes
+	- Fixed: The label of a lit tool strip toggle was hard to read on the accent color
 
 	# v0.9.8:
 	- New: fuiIconButton and fuiIconToggle, buttons with an icon above their label, and fuiIcon, one picture out of a texture they draw tinted in the theme's text color
@@ -732,7 +738,7 @@ SOFTWARE.
 //! Version of this library, so an application can report which build it was compiled against
 #define FUI_VERSION_MAJOR 0
 #define FUI_VERSION_MINOR 9
-#define FUI_VERSION_PATCH 8
+#define FUI_VERSION_PATCH 9
 
 // Two expansion steps are required here, because the argument of the # operator is not macro-expanded, so the outer macro expands the version constant to its number first
 #define FUI__STRINGIFY_EXPANDED(value) #value
@@ -2088,6 +2094,32 @@ typedef struct fuiTheme {
 * @note @ref fuiInit copies this onto the context; change the copy to restyle one context.
 */
 fui_api fuiTheme fuiDefaultTheme(void);
+
+/**
+* @brief Returns the light look, the sizes are the same as in @ref fuiDefaultTheme.
+* @return Returns the light theme.
+*/
+fui_api fuiTheme fuiLightTheme(void);
+
+/**
+* @enum fuiThemeMode
+* @brief Which look the user wants. The library never asks the system, so the application resolves the automatic mode to one of the two themes.
+*/
+typedef enum fuiThemeMode {
+	//! Follow the theme of the desktop
+	fuiThemeMode_Auto = 0,
+	//! Always @ref fuiLightTheme
+	fuiThemeMode_Light,
+	//! Always @ref fuiDefaultTheme
+	fuiThemeMode_Dark,
+} fuiThemeMode;
+
+/**
+* @brief Copies every color of a theme into another one, the sizes of the target stay as they are.
+* @param[in,out] target Reference to the theme @ref fuiTheme that gets the colors.
+* @param[in] source Reference to the theme @ref fuiTheme the colors come from.
+*/
+fui_api void fuiCopyThemeColors(fuiTheme *target, const fuiTheme *source);
 
 // ****************************************************************************
 //
@@ -6305,6 +6337,65 @@ fui_api fuiTheme fuiDefaultTheme(void) {
 	return(result);
 }
 
+fui_api fuiTheme fuiLightTheme(void) {
+	fuiTheme result = fuiDefaultTheme();
+
+	result.panelBackgroundColor = fuiColorRGBA(0.93f, 0.94f, 0.96f, 0.96f);
+	result.panelBorderColor = fuiColorRGBA(0.52f, 0.61f, 0.75f, 0.95f);
+	result.textColor = fuiColorRGBA(0.10f, 0.12f, 0.16f, 1.0f);
+	result.textMutedColor = fuiColorRGBA(0.40f, 0.44f, 0.50f, 1.0f);
+	result.accentColor = fuiColorRGBA(0.76f, 0.38f, 0.02f, 1.0f);
+	result.widgetColor = fuiColorRGBA(0.82f, 0.85f, 0.89f, 1.0f);
+	result.widgetHoveredColor = fuiColorRGBA(0.74f, 0.81f, 0.91f, 1.0f);
+	result.widgetActiveColor = fuiColorRGBA(0.62f, 0.73f, 0.89f, 1.0f);
+	// Recessed fields are the paper, so they are brighter than the panel around them instead of darker
+	result.widgetTrackColor = fuiColorRGBA(1.0f, 1.0f, 1.0f, 1.0f);
+	result.scrollTrackColor = fuiColorRGBA(0.88f, 0.90f, 0.92f, 1.0f);
+	result.widgetBevelLightColor = fuiColorRGBA(1.0f, 1.0f, 1.0f, 0.70f);
+	result.widgetBevelShadowColor = fuiColorRGBA(0.0f, 0.0f, 0.0f, 0.18f);
+	result.textSelectionColor = fuiColorRGBA(0.50f, 0.70f, 0.98f, 0.50f);
+	// A slider draws its caption over the knob and a checkbox its mark on the white track, so the knob is light enough for the one and dark enough for the other
+	result.knobColor = fuiColorRGBA(0.45f, 0.58f, 0.78f, 1.0f);
+	result.progressFillColor = fuiColorRGBA(0.48f, 0.78f, 0.57f, 1.0f);
+	result.menuHighlightColor = fuiColorRGBA(0.70f, 0.82f, 0.98f, 1.0f);
+	result.treeGuideColor = fuiColorRGBA(0.40f, 0.48f, 0.60f, 0.55f);
+	result.modalBackdropColor = fuiColorRGBA(0.0f, 0.0f, 0.0f, 0.35f);
+	result.tooltipBackgroundColor = fuiColorRGBA(1.0f, 1.0f, 0.97f, 0.98f);
+	result.tooltipBorderColor = fuiColorRGBA(0.55f, 0.62f, 0.72f, 0.95f);
+	result.tooltipTextColor = fuiColorRGBA(0.10f, 0.12f, 0.16f, 1.0f);
+
+	return(result);
+}
+
+fui_api void fuiCopyThemeColors(fuiTheme *target, const fuiTheme *source) {
+	FUI_ASSERT(target != fui_null);
+	FUI_ASSERT(source != fui_null);
+	if(target == fui_null || source == fui_null) {
+		return;
+	}
+	target->panelBackgroundColor = source->panelBackgroundColor;
+	target->panelBorderColor = source->panelBorderColor;
+	target->textColor = source->textColor;
+	target->textMutedColor = source->textMutedColor;
+	target->accentColor = source->accentColor;
+	target->widgetColor = source->widgetColor;
+	target->widgetHoveredColor = source->widgetHoveredColor;
+	target->widgetActiveColor = source->widgetActiveColor;
+	target->widgetTrackColor = source->widgetTrackColor;
+	target->scrollTrackColor = source->scrollTrackColor;
+	target->widgetBevelLightColor = source->widgetBevelLightColor;
+	target->widgetBevelShadowColor = source->widgetBevelShadowColor;
+	target->textSelectionColor = source->textSelectionColor;
+	target->knobColor = source->knobColor;
+	target->progressFillColor = source->progressFillColor;
+	target->menuHighlightColor = source->menuHighlightColor;
+	target->treeGuideColor = source->treeGuideColor;
+	target->modalBackdropColor = source->modalBackdropColor;
+	target->tooltipBackgroundColor = source->tooltipBackgroundColor;
+	target->tooltipBorderColor = source->tooltipBorderColor;
+	target->tooltipTextColor = source->tooltipTextColor;
+}
+
 // ----------------------------------------------------------------------------
 // > Context
 // ----------------------------------------------------------------------------
@@ -8928,6 +9019,27 @@ fui_inline fuiColor fui__WidgetFillColor(const fuiContext *context, const fuiInt
 		return(context->theme.widgetHoveredColor);
 	}
 	return(context->theme.widgetColor);
+}
+
+//! How bright a color looks, from 0 for black to 1 for white
+fui_inline float fui__ColorBrightness(const fuiColor color) {
+	const float redWeight = 0.2126f;
+	const float greenWeight = 0.7152f;
+	const float blueWeight = 0.0722f;
+	float result = color.r * redWeight + color.g * greenWeight + color.b * blueWeight;
+	return(result);
+}
+
+//! The color of a label on a face filled with the accent: the text color or the panel color, whichever stands out more
+fui_inline fuiColor fui__LabelColorOnAccent(const fuiTheme *theme) {
+	fuiColor panelColor = fuiColorWithAlpha(theme->panelBackgroundColor, 1.0f);
+	float accentBrightness = fui__ColorBrightness(theme->accentColor);
+	float textBrightness = fui__ColorBrightness(theme->textColor);
+	float panelBrightness = fui__ColorBrightness(panelColor);
+	float textContrast = fuiMaxF(textBrightness - accentBrightness, accentBrightness - textBrightness);
+	float panelContrast = fuiMaxF(panelBrightness - accentBrightness, accentBrightness - panelBrightness);
+	fuiColor result = (panelContrast > textContrast) ? panelColor : theme->textColor;
+	return(result);
 }
 
 //! Draws the lit and the shaded edge INSIDE a box: two strips along the top and the left, two along the bottom
@@ -13753,6 +13865,9 @@ fui_inline void fui__DrawStripToggle(fuiContext *context, const fuiRect slot, co
 		fill = fui__WidgetFillColor(context, interaction);
 	}
 	fuiColor labelColor = enabled ? theme->textColor : theme->textMutedColor;
+	if(enabled && isActive) {
+		labelColor = fui__LabelColorOnAccent(theme);
+	}
 	// A lit toggle stays pushed IN for as long as it is on, which is what tells a toggle apart from a button
 	// that happens to be under the cursor. Being disabled is NOT a reason to sink, so a disabled toggle that
 	// is off stands exactly as an enabled one does, only darker.

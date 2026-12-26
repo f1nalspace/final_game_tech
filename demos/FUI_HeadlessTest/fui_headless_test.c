@@ -28,6 +28,7 @@ License:
 
 #include <stdarg.h>
 #include <stdio.h>
+#include <math.h>
 #include <string.h>
 
 // ----------------------------------------------------------------------------
@@ -1238,7 +1239,78 @@ static void TestClickThatActivatesTwoPasses(TestResult *result) {
 	TestClickThatActivatesPressesTheButton(result, TestPasses_Two);
 }
 
+static double TestLinearChannel(const float channel) {
+	const double value = (double)channel;
+	const double linearLimit = 0.04045;
+	double result = (value <= linearLimit) ? (value / 12.92) : pow((value + 0.055) / 1.055, 2.4);
+	return(result);
+}
+
+static double TestLuminance(const fuiColor color) {
+	double red = TestLinearChannel(color.r);
+	double green = TestLinearChannel(color.g);
+	double blue = TestLinearChannel(color.b);
+	double result = red * 0.2126 + green * 0.7152 + blue * 0.0722;
+	return(result);
+}
+
+//! Checks the WCAG contrast of two opaque colors, from 1 for the same color to 21 for black on white
+static void TestExpectContrast(TestResult *result, const char *name, const fuiColor foreground, const fuiColor background, const double minContrast) {
+	const double ambient = 0.05;
+	double foregroundLuminance = TestLuminance(foreground) + ambient;
+	double backgroundLuminance = TestLuminance(background) + ambient;
+	bool isForegroundBrighter = foregroundLuminance > backgroundLuminance;
+	double contrast = isForegroundBrighter ? (foregroundLuminance / backgroundLuminance) : (backgroundLuminance / foregroundLuminance);
+	TestExpect(result, contrast >= minContrast, "expected a contrast of %.1f for %s, it is %.2f", minContrast, name, contrast);
+}
+
+static void TestThemeIsReadable(TestResult *result, const fuiTheme *theme) {
+	const double textContrast = 4.5;
+	const double heldContrast = 4.0;
+	const double mutedContrast = 3.0;
+	const double markContrast = 3.0;
+	TestExpectContrast(result, "text on a panel", theme->textColor, theme->panelBackgroundColor, textContrast);
+	TestExpectContrast(result, "text in a field", theme->textColor, theme->widgetTrackColor, textContrast);
+	TestExpectContrast(result, "text on a button", theme->textColor, theme->widgetColor, textContrast);
+	TestExpectContrast(result, "text on a hovered button", theme->textColor, theme->widgetHoveredColor, textContrast);
+	TestExpectContrast(result, "text on a held button", theme->textColor, theme->widgetActiveColor, heldContrast);
+	TestExpectContrast(result, "text on a menu highlight", theme->textColor, theme->menuHighlightColor, textContrast);
+	TestExpectContrast(result, "text in a tooltip", theme->tooltipTextColor, theme->tooltipBackgroundColor, textContrast);
+	TestExpectContrast(result, "muted text on a panel", theme->textMutedColor, theme->panelBackgroundColor, mutedContrast);
+	TestExpectContrast(result, "the accent on a panel", theme->accentColor, theme->panelBackgroundColor, markContrast);
+	TestExpectContrast(result, "a mark in a field", theme->accentColor, theme->widgetTrackColor, markContrast);
+	TestExpectContrast(result, "a knob in its track", theme->knobColor, theme->widgetTrackColor, markContrast);
+	fuiColor litLabelColor = fui__LabelColorOnAccent(theme);
+	TestExpectContrast(result, "a label on the accent", litLabelColor, theme->accentColor, markContrast);
+}
+
+static void TestDarkThemeIsReadable(TestResult *result) {
+	fuiTheme theme = fuiDefaultTheme();
+	TestThemeIsReadable(result, &theme);
+}
+
+static void TestLightThemeIsReadable(TestResult *result) {
+	fuiTheme theme = fuiLightTheme();
+	TestThemeIsReadable(result, &theme);
+}
+
+//! The colors come from the source and the sizes stay
+static void TestCopyThemeColorsKeepsTheSizes(TestResult *result) {
+	const float ownFontHeight = 31.0f;
+	fuiTheme expected = fuiLightTheme();
+	expected.fontHeight = ownFontHeight;
+	fuiTheme theme = fuiDefaultTheme();
+	theme.fontHeight = ownFontHeight;
+	fuiTheme lightTheme = fuiLightTheme();
+	fuiCopyThemeColors(&theme, &lightTheme);
+	bool isTheSame = memcmp(&theme, &expected, sizeof(theme)) == 0;
+	TestExpect(result, isTheSame, "expected every color of the light theme and the own font height");
+}
+
 static const TestEntry testEntries[] = {
+	{ "theme/dark-is-readable", TestDarkThemeIsReadable },
+	{ "theme/light-is-readable", TestLightThemeIsReadable },
+	{ "theme/copy-colors-keeps-the-sizes", TestCopyThemeColorsKeepsTheSizes },
 	{ "numeric/tab-moves-on-from-a-typed-number", TestTabMovesOnFromATypedNumber },
 	{ "numeric/click-into-a-later-field-keeps-the-number", TestClickIntoALaterFieldOnePass },
 	{ "numeric/click-into-a-later-field-keeps-the-number-two-passes", TestClickIntoALaterFieldTwoPasses },
