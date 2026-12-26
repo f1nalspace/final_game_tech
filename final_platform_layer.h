@@ -11463,6 +11463,7 @@ fpl_common_api bool fplIsWindowRelativeMouse(void);
 * @note Like the mouse grab it is only active while the window has the focus, is shown and is not minimized.
 * @note Some key combinations can never be grabbed, for example Ctrl+Alt+Del on Win32 or the virtual terminal switch on X11.
 * @note Alt+F4 does not close the window while the keyboard is grabbed, the application gets the keys and needs its own way to end the grab.
+* @note [Win32] Windows 98 has no low level keyboard hook, there the request is stored but the grab never gets active.
 * @see @ref section_category_window_style_keyboard_grab
 * @see @ref section_category_window_style_input_capture
 */
@@ -14358,6 +14359,10 @@ fpl_globalvar volatile int32_t fpl__global__Win32KernelApiState = fpl__Win32Kern
 #define FPL__WIN32_GET_KERNEL_FUNCTION_ADDRESS(libHandle, target, type, name) \
 	(target)->name = (type *)(void *)GetProcAddress(libHandle, #name)
 
+// Deprecated in newer Windows headers, so it is looked up at runtime
+#define FPL__FUNC_KERNEL32_GetVersion(name) DWORD WINAPI name(void)
+typedef FPL__FUNC_KERNEL32_GetVersion(fpl__func_kernel32_GetVersion);
+
 // The highest bit of GetVersion() is set on Windows 95/98/ME only
 #define FPL__WIN32_VERSION_WINDOWS_9X_FLAG 0x80000000
 #define FPL__WIN32_UNICODE_LAYER_LIBRARY_NAME "unicows.dll"
@@ -14386,7 +14391,8 @@ fpl_internal void fpl__Win32ResolveKernelApi(fpl__Win32KernelApi *kernelApi) {
 	if (kernelLibrary == fpl_null) {
 		return;
 	}
-	DWORD windowsVersion = GetVersion();
+	fpl__func_kernel32_GetVersion *getVersionProc = (fpl__func_kernel32_GetVersion *)(void *)GetProcAddress(kernelLibrary, "GetVersion");
+	DWORD windowsVersion = (getVersionProc != fpl_null) ? getVersionProc() : 0;
 	kernelApi->isWindows9x = (windowsVersion & FPL__WIN32_VERSION_WINDOWS_9X_FLAG) == FPL__WIN32_VERSION_WINDOWS_9X_FLAG;
 	if (kernelApi->isWindows9x) {
 		kernelApi->unicodeLayerLibrary = LoadLibraryA(FPL__WIN32_UNICODE_LAYER_LIBRARY_NAME);
@@ -27741,8 +27747,6 @@ fpl_internal const char *fpl__Win32GetVersionName(DWORD major, DWORD minor) {
 
 #define FPL__FUNC_NTDLL_RtlGetVersion(name) DWORD WINAPI name(PRTL_OSVERSIONINFOW lpVersionInformation)
 typedef FPL__FUNC_NTDLL_RtlGetVersion(fpl__func_ntdll_RtlGetVersionProc);
-#define FPL__FUNC_KERNEL32_GetVersion(name) DWORD WINAPI name(void)
-typedef FPL__FUNC_KERNEL32_GetVersion(fpl__func_kernel32_GetVersion);
 #define FPL__FUNC_KERNEL32_GetVersionExW(name) BOOL WINAPI name(LPOSVERSIONINFOEXW lpVersionInfo)
 typedef FPL__FUNC_KERNEL32_GetVersionExW(fpl__func_kernel32_GetVersionExW);
 fpl_platform_api bool fplOSGetVersionInfos(fplOSVersionInfos *outInfos) {
