@@ -492,6 +492,7 @@ Rendering:
 User Interface:
 - **final_ui_adapter.h**: Bridges final_ui.h into the Final Framework (input, font, clipboard, allocator, render backend)
 - **fui_font_stbtt.h**: Bakes a TrueType face with stb_truetype into a fuiFont, for a caller without the framework
+- **fui_theme_fpl.h**: Picks the light or dark theme of final_ui.h from the theme of the desktop, asked through FPL
 
 Game Framework:
 - **final_game.h**: Game framework API
