@@ -185,6 +185,7 @@ SOFTWARE.
 	- Keyboard grab, mouse grab, cursor warp and a relative mouse mode with raw deltas, for games and virtual machine displays
 	- Physical key codes (scan codes), the horizontal mouse wheel, the side mouse buttons on X11 and mouse enter/leave events
 	- Exact refresh rates and the current mode of a display, under XWayland from DRM/KMS
+	- Light or dark theme of the desktop (fplWindowGetTheme)
 	- Move and resize by the window manager for windows with an own frame, resizing without black frames on X11 (_NET_WM_SYNC_REQUEST)
 	- Windows XP support
 	- Windows 98 support for console, files, threads, time, processes, network, window, input, OpenGL, software video and DirectSound (experimental)
@@ -436,6 +437,7 @@ SOFTWARE.
 	- Changed: [Win32] The focus events come from WM_SETFOCUS/WM_KILLFOCUS of each window instead of WM_ACTIVATEAPP
 	- Changed: [Win32] fplPollEvent() dispatches the messages of all windows of the thread
 	- Changed: [X11] The input context follows the window focus
+	- New: Added function fplWindowGetTheme() and enum fplWindowThemeType, whether the desktop uses a light or a dark theme
 	- New: Added fplWindowGetClientPositionMulti() and fplWindowSetClientPositionMulti(), the position of the client area in screen coordinates
 	- Fixed: [X11] fplGetWindowPosition() and fplWindowEventType_PositionChanged gave the position relative to the frame of the window manager, both give the position of the frame on the screen now like on Win32
 	- Fixed: [X11] A position set before the window is shown is kept, the window manager placed the window itself
@@ -7322,6 +7324,19 @@ typedef enum fplWindowVisibilityState {
 } fplWindowVisibilityState;
 
 /**
+* @enum fplWindowThemeType
+* @brief An enumeration of the theme types of the desktop, see @ref fplWindowGetTheme().
+*/
+typedef enum fplWindowThemeType {
+	//! Unknown theme.
+	fplWindowThemeType_Unknown = 0,
+	//! Light theme, dark text on a light background.
+	fplWindowThemeType_Light,
+	//! Dark theme, light text on a dark background.
+	fplWindowThemeType_Dark,
+} fplWindowThemeType;
+
+/**
 * @enum fplWindowEdge
 * @brief An enumeration of the edges and corners of a window, a resize started with @ref fplWindowBeginResizeDrag() moves them.
 */
@@ -11393,6 +11408,18 @@ fpl_common_api fplWindowVisibilityState fplGetWindowVisibility(void);
 fpl_common_api bool fplSetWindowVisibility(const fplWindowVisibilityState newVisibility);
 
 /**
+* @brief Gets whether the desktop currently uses a light or a dark theme for applications.
+* @param[out] outType Reference to the @ref fplWindowThemeType, @ref fplWindowThemeType_Light or @ref fplWindowThemeType_Dark. Unchanged when the function returns false.
+* @return Returns true when the theme was detected, false when the system does not support it.
+* @note Works without @ref fplInitFlags_Window too.
+* @note Asks the system on every call and may block for a moment, so do not call it every frame.
+* @note [Win32] Needs Windows 10 or newer, it is the setting for the mode of the applications (AppsUseLightTheme).
+* @note [X11] Asks the desktop portal (org.freedesktop.appearance color-scheme, libdbus loaded at runtime) and then the name of the GTK theme (XSETTINGS). A desktop without any preference counts as light.
+* @see @ref section_category_window_style_theme
+*/
+fpl_platform_api bool fplWindowGetTheme(fplWindowThemeType *outType);
+
+/**
 * @brief Enables or disables the input events for the window entirely.
 * @param[in] enabled If set to true, the input events are processed; if false, no input events are handled.
 * @note The text input event is always handled, regardless of this setting.
@@ -13714,6 +13741,7 @@ fpl_common_api const char *fplGetVersion(void) {
 #define FPL__MODULE_XINPUT2 "XInput2"
 #define FPL__MODULE_XSYNC "XSync"
 #define FPL__MODULE_DRM "DRM"
+#define FPL__MODULE_DBUS "DBus"
 #define FPL__MODULE_GLX "GLX"
 
 //
@@ -17239,6 +17267,112 @@ fpl_internal bool fpl__LoadDrmApi(fpl__DrmApi *drmApi) {
 }
 #endif // !FPL_NO_X11_DRM
 
+// D-Bus Api (optional, libdbus), only for the theme of the desktop. It is always loaded at runtime by the first query, also with FPL_NO_RUNTIME_LINKING, so no build needs to link it.
+typedef struct fpl__DBusConnection fpl__DBusConnection;
+typedef struct fpl__DBusMessage fpl__DBusMessage;
+
+// DBusMessageIter is allocated by the caller, its fields are private and take 72 bytes on 64-bit, this is larger on purpose
+#define FPL__DBUS_MESSAGE_ITER_POINTER_COUNT 32
+typedef struct fpl__DBusMessageIter {
+	void *opaque[FPL__DBUS_MESSAGE_ITER_POINTER_COUNT];
+} fpl__DBusMessageIter;
+
+#define FPL__DBUS_TYPE_INVALID 0
+#define FPL__DBUS_TYPE_STRING ((int)'s')
+#define FPL__DBUS_TYPE_UINT32 ((int)'u')
+#define FPL__DBUS_TYPE_VARIANT ((int)'v')
+
+#define FPL__FUNC_DBUS_dbus_connection_open_private(name) fpl__DBusConnection *name(const char *address, void *error)
+typedef FPL__FUNC_DBUS_dbus_connection_open_private(fpl__func_dbus_dbus_connection_open_private);
+#define FPL__FUNC_DBUS_dbus_connection_set_change_sigpipe(name) void name(uint32_t will_modify_sigpipe)
+typedef FPL__FUNC_DBUS_dbus_connection_set_change_sigpipe(fpl__func_dbus_dbus_connection_set_change_sigpipe);
+#define FPL__FUNC_DBUS_dbus_bus_register(name) uint32_t name(fpl__DBusConnection *connection, void *error)
+typedef FPL__FUNC_DBUS_dbus_bus_register(fpl__func_dbus_dbus_bus_register);
+#define FPL__FUNC_DBUS_dbus_connection_send_with_reply_and_block(name) fpl__DBusMessage *name(fpl__DBusConnection *connection, fpl__DBusMessage *message, int timeout_milliseconds, void *error)
+typedef FPL__FUNC_DBUS_dbus_connection_send_with_reply_and_block(fpl__func_dbus_dbus_connection_send_with_reply_and_block);
+#define FPL__FUNC_DBUS_dbus_connection_close(name) void name(fpl__DBusConnection *connection)
+typedef FPL__FUNC_DBUS_dbus_connection_close(fpl__func_dbus_dbus_connection_close);
+#define FPL__FUNC_DBUS_dbus_connection_unref(name) void name(fpl__DBusConnection *connection)
+typedef FPL__FUNC_DBUS_dbus_connection_unref(fpl__func_dbus_dbus_connection_unref);
+#define FPL__FUNC_DBUS_dbus_message_new_method_call(name) fpl__DBusMessage *name(const char *bus_name, const char *path, const char *iface, const char *method)
+typedef FPL__FUNC_DBUS_dbus_message_new_method_call(fpl__func_dbus_dbus_message_new_method_call);
+#define FPL__FUNC_DBUS_dbus_message_append_args(name) uint32_t name(fpl__DBusMessage *message, int first_arg_type, ...)
+typedef FPL__FUNC_DBUS_dbus_message_append_args(fpl__func_dbus_dbus_message_append_args);
+#define FPL__FUNC_DBUS_dbus_message_unref(name) void name(fpl__DBusMessage *message)
+typedef FPL__FUNC_DBUS_dbus_message_unref(fpl__func_dbus_dbus_message_unref);
+#define FPL__FUNC_DBUS_dbus_message_iter_init(name) uint32_t name(fpl__DBusMessage *message, fpl__DBusMessageIter *iter)
+typedef FPL__FUNC_DBUS_dbus_message_iter_init(fpl__func_dbus_dbus_message_iter_init);
+#define FPL__FUNC_DBUS_dbus_message_iter_get_arg_type(name) int name(fpl__DBusMessageIter *iter)
+typedef FPL__FUNC_DBUS_dbus_message_iter_get_arg_type(fpl__func_dbus_dbus_message_iter_get_arg_type);
+#define FPL__FUNC_DBUS_dbus_message_iter_recurse(name) void name(fpl__DBusMessageIter *iter, fpl__DBusMessageIter *sub)
+typedef FPL__FUNC_DBUS_dbus_message_iter_recurse(fpl__func_dbus_dbus_message_iter_recurse);
+#define FPL__FUNC_DBUS_dbus_message_iter_get_basic(name) void name(fpl__DBusMessageIter *iter, void *value)
+typedef FPL__FUNC_DBUS_dbus_message_iter_get_basic(fpl__func_dbus_dbus_message_iter_get_basic);
+
+typedef struct fpl__DBusApi {
+	void *libHandle;
+	fpl__func_dbus_dbus_connection_open_private *dbus_connection_open_private;
+	fpl__func_dbus_dbus_connection_set_change_sigpipe *dbus_connection_set_change_sigpipe;
+	fpl__func_dbus_dbus_bus_register *dbus_bus_register;
+	fpl__func_dbus_dbus_connection_send_with_reply_and_block *dbus_connection_send_with_reply_and_block;
+	fpl__func_dbus_dbus_connection_close *dbus_connection_close;
+	fpl__func_dbus_dbus_connection_unref *dbus_connection_unref;
+	fpl__func_dbus_dbus_message_new_method_call *dbus_message_new_method_call;
+	fpl__func_dbus_dbus_message_append_args *dbus_message_append_args;
+	fpl__func_dbus_dbus_message_unref *dbus_message_unref;
+	fpl__func_dbus_dbus_message_iter_init *dbus_message_iter_init;
+	fpl__func_dbus_dbus_message_iter_get_arg_type *dbus_message_iter_get_arg_type;
+	fpl__func_dbus_dbus_message_iter_recurse *dbus_message_iter_recurse;
+	fpl__func_dbus_dbus_message_iter_get_basic *dbus_message_iter_get_basic;
+	bool isLoaded;
+	// The library is searched once only
+	bool isLoadAttempted;
+} fpl__DBusApi;
+
+fpl_internal void fpl__UnloadDBusApi(fpl__DBusApi *dbusApi) {
+	fplAssert(dbusApi != fpl_null);
+	if (dbusApi->libHandle != fpl_null) {
+		dlclose(dbusApi->libHandle);
+	}
+	fplClearStruct(dbusApi);
+}
+
+fpl_internal bool fpl__LoadDBusApi(fpl__DBusApi *dbusApi) {
+	fplAssert(dbusApi != fpl_null);
+	const char *libFileNames[] = {
+		"libdbus-1.so.3",
+		"libdbus-1.so",
+	};
+	bool result = false;
+	for (uint32_t index = 0; index < fplArrayCount(libFileNames); ++index) {
+		const char *libName = libFileNames[index];
+		fplClearStruct(dbusApi);
+		do {
+			FPL__POSIX_LOAD_LIBRARY_BREAK(FPL__MODULE_DBUS, dbusApi->libHandle, libName);
+			FPL__POSIX_GET_FUNCTION_ADDRESS_BREAK(FPL__MODULE_DBUS, dbusApi->libHandle, libName, dbusApi, fpl__func_dbus_dbus_connection_open_private, dbus_connection_open_private);
+			FPL__POSIX_GET_FUNCTION_ADDRESS_BREAK(FPL__MODULE_DBUS, dbusApi->libHandle, libName, dbusApi, fpl__func_dbus_dbus_connection_set_change_sigpipe, dbus_connection_set_change_sigpipe);
+			FPL__POSIX_GET_FUNCTION_ADDRESS_BREAK(FPL__MODULE_DBUS, dbusApi->libHandle, libName, dbusApi, fpl__func_dbus_dbus_bus_register, dbus_bus_register);
+			FPL__POSIX_GET_FUNCTION_ADDRESS_BREAK(FPL__MODULE_DBUS, dbusApi->libHandle, libName, dbusApi, fpl__func_dbus_dbus_connection_send_with_reply_and_block, dbus_connection_send_with_reply_and_block);
+			FPL__POSIX_GET_FUNCTION_ADDRESS_BREAK(FPL__MODULE_DBUS, dbusApi->libHandle, libName, dbusApi, fpl__func_dbus_dbus_connection_close, dbus_connection_close);
+			FPL__POSIX_GET_FUNCTION_ADDRESS_BREAK(FPL__MODULE_DBUS, dbusApi->libHandle, libName, dbusApi, fpl__func_dbus_dbus_connection_unref, dbus_connection_unref);
+			FPL__POSIX_GET_FUNCTION_ADDRESS_BREAK(FPL__MODULE_DBUS, dbusApi->libHandle, libName, dbusApi, fpl__func_dbus_dbus_message_new_method_call, dbus_message_new_method_call);
+			FPL__POSIX_GET_FUNCTION_ADDRESS_BREAK(FPL__MODULE_DBUS, dbusApi->libHandle, libName, dbusApi, fpl__func_dbus_dbus_message_append_args, dbus_message_append_args);
+			FPL__POSIX_GET_FUNCTION_ADDRESS_BREAK(FPL__MODULE_DBUS, dbusApi->libHandle, libName, dbusApi, fpl__func_dbus_dbus_message_unref, dbus_message_unref);
+			FPL__POSIX_GET_FUNCTION_ADDRESS_BREAK(FPL__MODULE_DBUS, dbusApi->libHandle, libName, dbusApi, fpl__func_dbus_dbus_message_iter_init, dbus_message_iter_init);
+			FPL__POSIX_GET_FUNCTION_ADDRESS_BREAK(FPL__MODULE_DBUS, dbusApi->libHandle, libName, dbusApi, fpl__func_dbus_dbus_message_iter_get_arg_type, dbus_message_iter_get_arg_type);
+			FPL__POSIX_GET_FUNCTION_ADDRESS_BREAK(FPL__MODULE_DBUS, dbusApi->libHandle, libName, dbusApi, fpl__func_dbus_dbus_message_iter_recurse, dbus_message_iter_recurse);
+			FPL__POSIX_GET_FUNCTION_ADDRESS_BREAK(FPL__MODULE_DBUS, dbusApi->libHandle, libName, dbusApi, fpl__func_dbus_dbus_message_iter_get_basic, dbus_message_iter_get_basic);
+			dbusApi->isLoaded = true;
+			result = true;
+		} while (0);
+		if (result) {
+			break;
+		}
+		fpl__UnloadDBusApi(dbusApi);
+	}
+	return(result);
+}
+
 // Display connection for the display and cursor queries, see fpl__X11GetDisplayConnection()
 typedef struct fpl__X11DisplayConnection {
 	fpl__X11_Display *display;
@@ -17256,6 +17390,8 @@ typedef struct fpl__X11SubplatformState {
 #if !defined(FPL_NO_X11_DRM)
 	fpl__DrmApi drm;
 #endif
+	// Loaded by the first theme query
+	fpl__DBusApi dbus;
 #if !defined(FPL_NO_X11_XSYNC)
 	fpl__XSyncApi xsync;
 	// The display of the main window has the SYNC extension, every window gets a counter for _NET_WM_SYNC_REQUEST then
@@ -30867,6 +31003,56 @@ fpl_platform_api bool fplQueryCursorPosition(int32_t *outX, int32_t *outY) {
 	}
 	return(false);
 }
+
+#define FPL__FUNC_ADV32_RegOpenKeyExA(name) LONG WINAPI name(HKEY hKey, LPCSTR lpSubKey, DWORD ulOptions, REGSAM samDesired, PHKEY phkResult)
+typedef FPL__FUNC_ADV32_RegOpenKeyExA(fpl__func_adv32_RegOpenKeyExA);
+#define FPL__FUNC_ADV32_RegQueryValueExA(name) LONG WINAPI name(HKEY hKey, LPCSTR lpValueName, LPDWORD lpReserved, LPDWORD lpType, LPBYTE lpData, LPDWORD lpcbData)
+typedef FPL__FUNC_ADV32_RegQueryValueExA(fpl__func_adv32_RegQueryValueExA);
+#define FPL__FUNC_ADV32_RegCloseKey(name) LONG WINAPI name(HKEY hKey)
+typedef FPL__FUNC_ADV32_RegCloseKey(fpl__func_adv32_RegCloseKey);
+
+// Reads a DWORD below HKEY_CURRENT_USER, false when the key or the value does not exist
+fpl_internal bool fpl__Win32ReadUserRegistryDWord(const char *keyPath, const char *valueName, DWORD *outValue) {
+	const char *libName = "advapi32.dll";
+	HMODULE adv32Lib = LoadLibraryA(libName);
+	if (adv32Lib == fpl_null) {
+		FPL__WARNING(FPL__MODULE_WIN32, "Failed loading library '%s'", libName);
+		return(false);
+	}
+	fpl__func_adv32_RegOpenKeyExA *regOpenKeyProc = (fpl__func_adv32_RegOpenKeyExA *)(void *)fpl__Win32GetFunctionAddress(adv32Lib, "RegOpenKeyExA");
+	fpl__func_adv32_RegQueryValueExA *regQueryValueProc = (fpl__func_adv32_RegQueryValueExA *)(void *)fpl__Win32GetFunctionAddress(adv32Lib, "RegQueryValueExA");
+	fpl__func_adv32_RegCloseKey *regCloseKeyProc = (fpl__func_adv32_RegCloseKey *)(void *)fpl__Win32GetFunctionAddress(adv32Lib, "RegCloseKey");
+	bool result = false;
+	if (regOpenKeyProc != fpl_null && regQueryValueProc != fpl_null && regCloseKeyProc != fpl_null) {
+		HKEY key = fpl_null;
+		LONG openStatus = regOpenKeyProc(HKEY_CURRENT_USER, keyPath, 0, KEY_QUERY_VALUE, &key);
+		if (openStatus == ERROR_SUCCESS) {
+			DWORD value = 0;
+			DWORD valueSize = sizeof(value);
+			DWORD valueType = REG_NONE;
+			LONG queryStatus = regQueryValueProc(key, valueName, fpl_null, &valueType, (LPBYTE)&value, &valueSize);
+			if (queryStatus == ERROR_SUCCESS && valueType == REG_DWORD && valueSize == sizeof(value)) {
+				*outValue = value;
+				result = true;
+			}
+			regCloseKeyProc(key);
+		}
+	}
+	FreeLibrary(adv32Lib);
+	return(result);
+}
+
+fpl_platform_api bool fplWindowGetTheme(fplWindowThemeType *outType) {
+	FPL__CheckArgumentNull(outType, false);
+	FPL__CheckPlatform(false);
+	// Windows before 10 does not have the value
+	DWORD appsUseLightTheme = 0;
+	if (!fpl__Win32ReadUserRegistryDWord("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize", "AppsUseLightTheme", &appsUseLightTheme)) {
+		return(false);
+	}
+	*outType = appsUseLightTheme != 0 ? fplWindowThemeType_Light : fplWindowThemeType_Dark;
+	return(true);
+}
 #endif // FPL__ENABLE_WINDOW
 
 // Gets the locale in the given format as a wide string, returns its length without the terminator or zero on failure
@@ -38855,6 +39041,8 @@ fpl_internal void fpl__X11ReleaseSubplatform(fpl__X11SubplatformState *subplatfo
 	fpl__UnloadXSyncApi(&subplatform->xsync);
 	subplatform->isXSyncAvailable = false;
 #endif
+	// libdbus stays loaded, unloading it would leak its global state and dbus_shutdown() would break another user of it in the process
+	fplClearStruct(&subplatform->dbus);
 #if !defined(FPL_NO_X11_DRM)
 	fpl__UnloadDrmApi(&subplatform->drm);
 #endif
@@ -44376,6 +44564,265 @@ fpl_platform_api bool fplQueryCursorPosition(int32_t *outX, int32_t *outY) {
 	if (x11Api->XQueryPointer(connection.display, connection.root, &rootRet, &childRet, &rootX, &rootY, &winX, &winY, &mask)) {
 		*outX = rootX;
 		*outY = rootY;
+		return(true);
+	}
+	return(false);
+}
+
+// The color-scheme setting of the desktop portal
+#define FPL__PORTAL_COLOR_SCHEME_NO_PREFERENCE 0
+#define FPL__PORTAL_COLOR_SCHEME_DARK 1
+#define FPL__PORTAL_COLOR_SCHEME_LIGHT 2
+
+// Limits how long a portal that does not answer blocks the caller
+#define FPL__PORTAL_TIMEOUT_MILLISECONDS 1000
+
+fpl_internal bool fpl__DBusQueryPortalColorScheme(const fpl__DBusApi *dbus, fpl__DBusConnection *connection, uint32_t *outColorScheme) {
+	// Read instead of ReadOne, because every version of the portal has it
+	fpl__DBusMessage *request = dbus->dbus_message_new_method_call("org.freedesktop.portal.Desktop", "/org/freedesktop/portal/desktop", "org.freedesktop.portal.Settings", "Read");
+	if (request == fpl_null) {
+		return(false);
+	}
+	bool result = false;
+	const char *settingNamespace = "org.freedesktop.appearance";
+	const char *settingKey = "color-scheme";
+	uint32_t hasArguments = dbus->dbus_message_append_args(request, FPL__DBUS_TYPE_STRING, &settingNamespace, FPL__DBUS_TYPE_STRING, &settingKey, FPL__DBUS_TYPE_INVALID);
+	if (hasArguments) {
+		fpl__DBusMessage *reply = dbus->dbus_connection_send_with_reply_and_block(connection, request, FPL__PORTAL_TIMEOUT_MILLISECONDS, fpl_null);
+		if (reply != fpl_null) {
+			fpl__DBusMessageIter iter = fplZeroInit;
+			if (dbus->dbus_message_iter_init(reply, &iter)) {
+				// The value is a variant inside a variant
+				int argumentType = dbus->dbus_message_iter_get_arg_type(&iter);
+				while (argumentType == FPL__DBUS_TYPE_VARIANT) {
+					fpl__DBusMessageIter variantIter = fplZeroInit;
+					dbus->dbus_message_iter_recurse(&iter, &variantIter);
+					iter = variantIter;
+					argumentType = dbus->dbus_message_iter_get_arg_type(&iter);
+				}
+				if (argumentType == FPL__DBUS_TYPE_UINT32) {
+					dbus->dbus_message_iter_get_basic(&iter, outColorScheme);
+					result = true;
+				}
+			}
+			dbus->dbus_message_unref(reply);
+		}
+	}
+	dbus->dbus_message_unref(request);
+	return(result);
+}
+
+fpl_internal bool fpl__X11GetPortalColorScheme(fpl__DBusApi *dbus, uint32_t *outColorScheme) {
+	if (!dbus->isLoadAttempted) {
+		if (!fpl__LoadDBusApi(dbus)) {
+			FPL_LOG_INFO(FPL__MODULE_DBUS, "libdbus not available, the theme comes from XSETTINGS only");
+		}
+		dbus->isLoadAttempted = true;
+	}
+	if (!dbus->isLoaded) {
+		return(false);
+	}
+
+	// The address is resolved here, because dbus_bus_get() would start a new bus when there is none
+	char runtimeBusAddress[FPL_MAX_PATH_LENGTH];
+	const char *busAddress = getenv("DBUS_SESSION_BUS_ADDRESS");
+	if (busAddress == fpl_null || busAddress[0] == 0) {
+		const char *runtimePath = getenv("XDG_RUNTIME_DIR");
+		if (runtimePath == fpl_null || runtimePath[0] == 0) {
+			return(false);
+		}
+		size_t addressLength = fplStringFormat(runtimeBusAddress, fplArrayCount(runtimeBusAddress), "unix:path=%s/bus", runtimePath);
+		if (addressLength == 0) {
+			return(false);
+		}
+		busAddress = runtimeBusAddress;
+	}
+
+	// libdbus would ignore SIGPIPE for the whole process otherwise
+	dbus->dbus_connection_set_change_sigpipe(0);
+
+	// A private connection, a shared one could belong to another user of libdbus in the process
+	fpl__DBusConnection *connection = dbus->dbus_connection_open_private(busAddress, fpl_null);
+	if (connection == fpl_null) {
+		return(false);
+	}
+	bool result = false;
+	if (dbus->dbus_bus_register(connection, fpl_null)) {
+		result = fpl__DBusQueryPortalColorScheme(dbus, connection, outColorScheme);
+	}
+	dbus->dbus_connection_close(connection);
+	dbus->dbus_connection_unref(connection);
+	return(result);
+}
+
+// The layout of the _XSETTINGS_SETTINGS property: byte order, serial and count, followed by the settings. Every setting is type, name, serial and value, names and strings are padded to 4 bytes.
+#define FPL__XSETTINGS_HEADER_SIZE 12
+#define FPL__XSETTINGS_COUNT_OFFSET 8
+#define FPL__XSETTINGS_NAME_LENGTH_OFFSET 2
+#define FPL__XSETTINGS_NAME_OFFSET 4
+#define FPL__XSETTINGS_SERIAL_SIZE 4
+#define FPL__XSETTINGS_INTEGER_SIZE 4
+#define FPL__XSETTINGS_STRING_LENGTH_SIZE 4
+#define FPL__XSETTINGS_COLOR_SIZE 8
+#define FPL__XSETTINGS_TYPE_INTEGER 0
+#define FPL__XSETTINGS_TYPE_STRING 1
+#define FPL__XSETTINGS_TYPE_COLOR 2
+#define FPL__XSETTINGS_BYTE_ORDER_MSB_FIRST 1
+
+fpl_internal uint32_t fpl__XSettingsReadUInt(const uint8_t *data, const uint32_t byteCount, const bool isMSBFirst) {
+	uint32_t result = 0;
+	for (uint32_t index = 0; index < byteCount; ++index) {
+		uint32_t byteIndex = isMSBFirst ? index : byteCount - 1 - index;
+		result = (result << 8) | data[byteIndex];
+	}
+	return(result);
+}
+
+fpl_internal size_t fpl__XSettingsPad(const size_t length) {
+	size_t result = (length + 3) & ~(size_t)3;
+	return(result);
+}
+
+// Finds a string setting, the result points into the data and is not null-terminated
+fpl_internal const char *fpl__XSettingsFindString(const uint8_t *data, const size_t dataSize, const char *name, size_t *outLength) {
+	if (dataSize < FPL__XSETTINGS_HEADER_SIZE) {
+		return(fpl_null);
+	}
+	const bool isMSBFirst = data[0] == FPL__XSETTINGS_BYTE_ORDER_MSB_FIRST;
+	const size_t searchNameLength = fplGetStringLength(name);
+	const uint32_t settingCount = fpl__XSettingsReadUInt(data + FPL__XSETTINGS_COUNT_OFFSET, 4, isMSBFirst);
+	size_t offset = FPL__XSETTINGS_HEADER_SIZE;
+	for (uint32_t settingIndex = 0; settingIndex < settingCount; ++settingIndex) {
+		if (dataSize - offset < FPL__XSETTINGS_NAME_OFFSET) {
+			break;
+		}
+		const uint8_t type = data[offset];
+		const size_t nameLength = fpl__XSettingsReadUInt(data + offset + FPL__XSETTINGS_NAME_LENGTH_OFFSET, 2, isMSBFirst);
+		offset += FPL__XSETTINGS_NAME_OFFSET;
+
+		const size_t nameSize = fpl__XSettingsPad(nameLength) + FPL__XSETTINGS_SERIAL_SIZE;
+		if (dataSize - offset < nameSize) {
+			break;
+		}
+		const char *settingName = (const char *)(data + offset);
+		offset += nameSize;
+
+		size_t valueSize = 0;
+		if (type == FPL__XSETTINGS_TYPE_STRING) {
+			if (dataSize - offset < FPL__XSETTINGS_STRING_LENGTH_SIZE) {
+				break;
+			}
+			const size_t stringLength = fpl__XSettingsReadUInt(data + offset, FPL__XSETTINGS_STRING_LENGTH_SIZE, isMSBFirst);
+			offset += FPL__XSETTINGS_STRING_LENGTH_SIZE;
+			if (dataSize - offset < stringLength) {
+				break;
+			}
+			if (fplIsStringEqualLen(settingName, nameLength, name, searchNameLength)) {
+				*outLength = stringLength;
+				return((const char *)(data + offset));
+			}
+			valueSize = fpl__XSettingsPad(stringLength);
+		} else if (type == FPL__XSETTINGS_TYPE_INTEGER) {
+			valueSize = FPL__XSETTINGS_INTEGER_SIZE;
+		} else if (type == FPL__XSETTINGS_TYPE_COLOR) {
+			valueSize = FPL__XSETTINGS_COLOR_SIZE;
+		} else {
+			break;
+		}
+		if (dataSize - offset < valueSize) {
+			break;
+		}
+		offset += valueSize;
+	}
+	return(fpl_null);
+}
+
+// Dark GTK themes have it in their name only, e.g. Adwaita-dark, Breeze-Dark or Mint-Y-Dark-Aqua
+fpl_internal bool fpl__IsDarkThemeName(const char *name, const size_t nameLength) {
+	const char *darkText = "dark";
+	const size_t darkLength = fplGetStringLength(darkText);
+	for (size_t start = 0; start + darkLength <= nameLength; ++start) {
+		size_t matchLength = 0;
+		while (matchLength < darkLength) {
+			char character = name[start + matchLength];
+			if (character >= 'A' && character <= 'Z') {
+				character = (char)(character - 'A' + 'a');
+			}
+			if (character != darkText[matchLength]) {
+				break;
+			}
+			++matchLength;
+		}
+		if (matchLength == darkLength) {
+			return(true);
+		}
+	}
+	return(false);
+}
+
+// The type of the GTK theme, the settings daemon of the desktop publishes its name on a window of its own
+fpl_internal bool fpl__X11GetXSettingsTheme(fpl__PlatformAppState *appState, fplWindowThemeType *outType) {
+	fpl__X11DisplayConnection connection = fplZeroInit;
+	if (!fpl__X11GetDisplayConnection(appState, &connection)) {
+		return(false);
+	}
+	const fpl__X11Api *x11Api = &appState->x11.api;
+	char selectionName[32];
+	fplStringFormat(selectionName, fplArrayCount(selectionName), "_XSETTINGS_S%d", connection.screen);
+	fpl__X11_Atom selectionAtom = x11Api->XInternAtom(connection.display, selectionName, FPL__X11_False);
+	fpl__X11_Atom settingsAtom = x11Api->XInternAtom(connection.display, "_XSETTINGS_SETTINGS", FPL__X11_False);
+	fpl__X11_Window owner = x11Api->XGetSelectionOwner(connection.display, selectionAtom);
+	if (owner == FPL__X11_None) {
+		return(false);
+	}
+
+	fpl__X11_Atom actualType = FPL__X11_None;
+	int actualFormat = 0;
+	unsigned long itemCount = 0;
+	unsigned long bytesAfter = 0;
+	unsigned char *data = fpl_null;
+	// The settings daemon may quit at any time
+	fpl__X11BeginForeignWindowGuard(x11Api);
+	int status = x11Api->XGetWindowProperty(connection.display, owner, settingsAtom, 0L, LONG_MAX, FPL__X11_False, settingsAtom, &actualType, &actualFormat, &itemCount, &bytesAfter, &data);
+	bool isOwnerAlive = fpl__X11EndForeignWindowGuard(x11Api, connection.display);
+
+	const int byteFormat = 8;
+	bool result = false;
+	if (status == FPL__X11_Success && isOwnerAlive && data != fpl_null && actualType == settingsAtom && actualFormat == byteFormat) {
+		size_t themeNameLength = 0;
+		const char *themeName = fpl__XSettingsFindString(data, (size_t)itemCount, "Net/ThemeName", &themeNameLength);
+		if (themeName != fpl_null && themeNameLength > 0) {
+			bool isDark = fpl__IsDarkThemeName(themeName, themeNameLength);
+			*outType = isDark ? fplWindowThemeType_Dark : fplWindowThemeType_Light;
+			result = true;
+		}
+	}
+	if (data != fpl_null) {
+		x11Api->XFree(data);
+	}
+	return(result);
+}
+
+fpl_platform_api bool fplWindowGetTheme(fplWindowThemeType *outType) {
+	FPL__CheckArgumentNull(outType, false);
+	FPL__CheckPlatform(false);
+	fpl__PlatformAppState *appState = fpl__global__AppState;
+	uint32_t colorScheme = FPL__PORTAL_COLOR_SCHEME_NO_PREFERENCE;
+	bool hasColorScheme = fpl__X11GetPortalColorScheme(&appState->x11.dbus, &colorScheme);
+	if (hasColorScheme && colorScheme == FPL__PORTAL_COLOR_SCHEME_DARK) {
+		*outType = fplWindowThemeType_Dark;
+		return(true);
+	}
+	if (hasColorScheme && colorScheme == FPL__PORTAL_COLOR_SCHEME_LIGHT) {
+		*outType = fplWindowThemeType_Light;
+		return(true);
+	}
+	if (fpl__X11GetXSettingsTheme(appState, outType)) {
+		return(true);
+	}
+	// No preference is what GNOME reports for its light style
+	if (hasColorScheme) {
+		*outType = fplWindowThemeType_Light;
 		return(true);
 	}
 	return(false);

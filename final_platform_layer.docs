@@ -1704,6 +1704,24 @@
 	@note When the window is in fullscreen mode, @ref fplWindowState_Fullscreen is returned from @ref fplGetWindowState() always.
 	@warning The window state @ref fplWindowState_Fullscreen can never be set.
 
+	@section section_category_window_style_theme Light or dark theme of the desktop
+
+	- Use @ref fplWindowGetTheme() to detect whether the desktop uses a light or a dark theme, for example to select the matching colors of a user interface.
+
+	<b>Example:</b>
+	@code{.c}
+	bool useDarkColors = true;
+	fplWindowThemeType themeType;
+	if (fplWindowGetTheme(&themeType)) {
+		useDarkColors = themeType == fplWindowThemeType_Dark;
+	}
+	@endcode
+
+	@note The function returns false when the system does not support it, choose a default then.
+	@note The system is asked on every call and that may block for a moment, so call it at the start or when the window gets the focus, but not every frame.
+	@note [Win32] Needs Windows 10 or newer.
+	@note [X11] The desktop portal is asked first (libdbus, always loaded at runtime), then the name of the GTK theme (XSETTINGS). A desktop without any preference counts as light.
+
 	@section section_category_window_style_clipboard Reading/Writing the clipboard
 
 	FPL can read and write the system clipboard text.<br>
