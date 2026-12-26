@@ -62,7 +62,8 @@ extern void UIFontRelease(UIFont *font);
 // Theme
 //
 
-extern void UIApplyDarkTheme(fuiContext *ui, const float fontHeight, const float lineHeight);
+extern void UIApplyThemeSizes(fuiContext *ui, const float fontHeight, const float lineHeight);
+extern void UIApplyThemeColors(fuiContext *ui, const bool isDark);
 
 //
 // Platform services (clipboard and mouse cursor)
@@ -92,6 +93,10 @@ extern void UIInputAddText(fuiInput *input, const uint32_t codePoint);
 //
 
 extern fuiColor UIColorFrom4f(const Color4f color);
+
+// A bright signal color for text, darkened on the light theme so it stays readable
+extern fuiColor UIStatusColor(fuiContext *ui, const fuiColor color);
+extern fuiColor UIStatusColorFrom4f(fuiContext *ui, const Color4f color);
 
 extern void UIPanel(fuiContext *ui, const fuiRect rect, const bool isSunken);
 

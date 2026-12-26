@@ -94,11 +94,19 @@ static fuiColor UIColorFromBytes(const uint8_t r, const uint8_t g, const uint8_t
 	return result;
 }
 
-void UIApplyDarkTheme(fuiContext *ui, const float fontHeight, const float lineHeight) {
+void UIApplyThemeSizes(fuiContext *ui, const float fontHeight, const float lineHeight) {
 	fuiTheme *theme = fuiGetTheme(ui);
 	if (theme == fpl_null) {
 		return;
 	}
+	theme->fontHeight = fontHeight;
+	theme->menuItemHeight = lineHeight;
+	theme->menuItemFontHeight = fontHeight;
+}
+
+static void UISetDarkColors(fuiTheme *theme) {
+	const fuiTheme darkTheme = fuiDefaultTheme();
+	fuiCopyThemeColors(theme, &darkTheme);
 
 	// The palette the hand rolled UI used, so the port does not change how the debugger looks
 	theme->panelBackgroundColor = UIColorFromBytes(31, 31, 31, 1.0f);
@@ -121,10 +129,37 @@ void UIApplyDarkTheme(fuiContext *ui, const float fontHeight, const float lineHe
 	theme->tooltipBackgroundColor = UIColorFromBytes(37, 37, 38, 0.97f);
 	theme->tooltipBorderColor = UIColorFromBytes(102, 102, 102, 1.0f);
 	theme->tooltipTextColor = UIColorFromBytes(220, 220, 204, 1.0f);
+}
 
-	theme->fontHeight = fontHeight;
-	theme->menuItemHeight = lineHeight;
-	theme->menuItemFontHeight = fontHeight;
+static void UISetLightColors(fuiTheme *theme) {
+	// The same greys the other way round, with the blue of the dark palette
+	const fuiTheme lightTheme = fuiLightTheme();
+	fuiCopyThemeColors(theme, &lightTheme);
+	theme->panelBackgroundColor = UIColorFromBytes(240, 240, 240, 1.0f);
+	theme->panelBorderColor = UIColorFromBytes(150, 150, 150, 1.0f);
+	theme->textColor = UIColorFromBytes(28, 28, 36, 1.0f);
+	theme->textMutedColor = UIColorFromBytes(105, 105, 115, 1.0f);
+	theme->accentColor = UIColorFromBytes(40, 60, 190, 1.0f);
+
+	theme->widgetColor = UIColorFromBytes(218, 218, 218, 1.0f);
+	theme->widgetHoveredColor = UIColorFromBytes(202, 202, 202, 1.0f);
+	theme->widgetActiveColor = UIColorFromBytes(182, 182, 182, 1.0f);
+	theme->widgetTrackColor = UIColorFromBytes(252, 252, 252, 1.0f);
+	theme->textSelectionColor = fuiColorRGBA(0.55f, 0.62f, 1.0f, 0.60f);
+	theme->knobColor = UIColorFromBytes(150, 150, 150, 1.0f);
+	theme->menuHighlightColor = fuiColorRGBA(0.72f, 0.78f, 1.0f, 1.0f);
+}
+
+void UIApplyThemeColors(fuiContext *ui, const bool isDark) {
+	fuiTheme *theme = fuiGetTheme(ui);
+	if (theme == fpl_null) {
+		return;
+	}
+	if (isDark) {
+		UISetDarkColors(theme);
+	} else {
+		UISetLightColors(theme);
+	}
 }
 
 //
@@ -264,6 +299,21 @@ static const float UIWatermarkLightness = 0.35f;
 
 fuiColor UIColorFrom4f(const Color4f color) {
 	fuiColor result = fuiColorRGBA(color.r, color.g, color.b, color.a);
+	return result;
+}
+
+fuiColor UIStatusColor(fuiContext *ui, const fuiColor color) {
+	const float lightBackgroundThreshold = 0.5f;
+	const float darkeningStrength = 0.55f;
+	const fuiTheme *theme = fuiGetTheme(ui);
+	const bool isLight = theme->panelBackgroundColor.g > lightBackgroundThreshold;
+	fuiColor result = isLight ? fuiColorLerp(color, theme->textColor, darkeningStrength) : color;
+	return result;
+}
+
+fuiColor UIStatusColorFrom4f(fuiContext *ui, const Color4f color) {
+	const fuiColor brightColor = UIColorFrom4f(color);
+	fuiColor result = UIStatusColor(ui, brightColor);
 	return result;
 }
 

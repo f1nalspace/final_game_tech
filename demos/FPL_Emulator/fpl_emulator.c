@@ -169,6 +169,9 @@ License:
 #define FUI_STBTT_IMPLEMENTATION
 #include <fui_font_stbtt.h>
 
+#define FUI_THEME_FPL_IMPLEMENTATION
+#include <fui_theme_fpl.h>
+
 // Local
 #include "fontdata.h"
 #include "imagedata.h"
@@ -688,6 +691,7 @@ typedef struct {
 	const char *romFilePath;
 	const char *inputScriptFilePath;
 	bool isTraceEnabled;
+	fuiThemeMode themeMode;
 } EmulatorParameters;
 
 typedef struct {
@@ -712,6 +716,9 @@ typedef enum {
 typedef struct {
 	fuiContext ui;
 	fuiInput uiInput;
+	// Light or dark after the desktop, or fixed with --theme
+	fuiFplTheme theme;
+	bool windowHasFocus;
 	UIFont uiFont;
 
 	char romsPath[1024];
@@ -1042,7 +1049,9 @@ static Application *CreateApplication(fmemMemoryBlock *mem, const EmulatorParame
 	}
 	const float uiFontHeight = 20.0f;
 	const float uiLineScale = 1.15f;
-	UIApplyDarkTheme(&app->ui, uiFontHeight, uiFontHeight * uiLineScale);
+	UIApplyThemeSizes(&app->ui, uiFontHeight, uiFontHeight * uiLineScale);
+	fuiFplThemeInit(&app->theme, parameters->themeMode);
+	app->windowHasFocus = true;
 	UIInstallPlatform(&app->ui);
 	app->uiInput = fuiZeroInput();
 
@@ -1207,9 +1216,9 @@ static void DrawDisplayState(Application *app, const fgbPPU *ppu, const fuiRect 
 	fplStringFormat(TextBuffer, fplArrayCount(TextBuffer), "%s", text);
 	textSize = UITextSize(ui, TextBuffer, 0);
 	if (ppu->lcd.lcdc.lcdEnabled)
-		bitColor = UIColorFrom4f(ColorGreen);
+		bitColor = UIStatusColorFrom4f(ui, ColorGreen);
 	else
-		bitColor = UIColorFrom4f(ColorRed);
+		bitColor = UIStatusColorFrom4f(ui, ColorRed);
 	UIText(ui, textX, textY, bitColor, TextBuffer, 0);
 	textX += textSize.x;
 
@@ -1386,7 +1395,7 @@ static void DrawSoundVoice(fuiContext *ui, fgbSystem *system, const bool isActiv
 
 
 	fplStringFormat(TextBuffer, fplArrayCount(TextBuffer), "%s", voiceStateLabelMap[voiceState]);
-	UIText(ui, textX, textY, UIColorFrom4f(voiceStateColorMap[voiceState]), TextBuffer, 0);
+	UIText(ui, textX, textY, UIStatusColorFrom4f(ui, voiceStateColorMap[voiceState]), TextBuffer, 0);
 	textX += stateSize.x;
 
 	fplStringFormat(TextBuffer, fplArrayCount(TextBuffer), ", Vol: %u", voiceVolume);
@@ -1430,10 +1439,10 @@ static void DrawSoundState(Application *app, fgbSystem *system, const fuiRect ar
 	// A mute the user asked for outranks whatever the emulated APU is doing, because that is the state they
 	// are looking for an explanation of. The hardware's own power state comes back the moment they unmute
 	const char *soundStateText = isAudioPoweredByTheGame ? "On " : "Off";
-	fuiColor soundStateColor = isAudioPoweredByTheGame ? UIColorFrom4f(ColorGreen) : UIColorFrom4f(ColorRed);
+	fuiColor soundStateColor = isAudioPoweredByTheGame ? UIStatusColorFrom4f(ui, ColorGreen) : UIStatusColorFrom4f(ui, ColorRed);
 	if (!isSoundEnabled) {
 		soundStateText = "Mute";
-		soundStateColor = SoundStateMutedTextColor;
+		soundStateColor = UIStatusColor(ui, SoundStateMutedTextColor);
 	}
 
 	fplStringFormat(TextBuffer, fplArrayCount(TextBuffer), "%s", soundStateText);
@@ -1576,9 +1585,9 @@ static void DrawCPUState(Application *app, fgbSystem *system, const fuiRect area
 	fplStringFormat(TextBuffer, fplArrayCount(TextBuffer), "Z ");
 	textSize = UITextSize(ui, TextBuffer, 0);
 	if (!r->f.zeroFlag)
-		flagColor = UIColorFrom4f(ColorRed);
+		flagColor = UIStatusColorFrom4f(ui, ColorRed);
 	else
-		flagColor = UIColorFrom4f(ColorGreen);
+		flagColor = UIStatusColorFrom4f(ui, ColorGreen);
 	UIText(ui, tmpX, textY, flagColor, TextBuffer, 0);
 	tmpX += textSize.x;
 
@@ -1586,9 +1595,9 @@ static void DrawCPUState(Application *app, fgbSystem *system, const fuiRect area
 	fplStringFormat(TextBuffer, fplArrayCount(TextBuffer), "N ");
 	textSize = UITextSize(ui, TextBuffer, 0);
 	if (!r->f.negativeFlag)
-		flagColor = UIColorFrom4f(ColorRed);
+		flagColor = UIStatusColorFrom4f(ui, ColorRed);
 	else
-		flagColor = UIColorFrom4f(ColorGreen);
+		flagColor = UIStatusColorFrom4f(ui, ColorGreen);
 	UIText(ui, tmpX, textY, flagColor, TextBuffer, 0);
 	tmpX += textSize.x;
 
@@ -1596,9 +1605,9 @@ static void DrawCPUState(Application *app, fgbSystem *system, const fuiRect area
 	fplStringFormat(TextBuffer, fplArrayCount(TextBuffer), "H ");
 	textSize = UITextSize(ui, TextBuffer, 0);
 	if (!r->f.halfCarryFlag)
-		flagColor = UIColorFrom4f(ColorRed);
+		flagColor = UIStatusColorFrom4f(ui, ColorRed);
 	else
-		flagColor = UIColorFrom4f(ColorGreen);
+		flagColor = UIStatusColorFrom4f(ui, ColorGreen);
 	UIText(ui, tmpX, textY, flagColor, TextBuffer, 0);
 	tmpX += textSize.x;
 
@@ -1606,9 +1615,9 @@ static void DrawCPUState(Application *app, fgbSystem *system, const fuiRect area
 	fplStringFormat(TextBuffer, fplArrayCount(TextBuffer), "C");
 	textSize = UITextSize(ui, TextBuffer, 0);
 	if (!r->f.fullCarryFlag)
-		flagColor = UIColorFrom4f(ColorRed);
+		flagColor = UIStatusColorFrom4f(ui, ColorRed);
 	else
-		flagColor = UIColorFrom4f(ColorGreen);
+		flagColor = UIStatusColorFrom4f(ui, ColorGreen);
 	UIText(ui, tmpX, textY, flagColor, TextBuffer, 0);
 
 	textY += lineHeight;
@@ -3579,6 +3588,14 @@ static void ProcessEvents(Application *app, const InputState *oldInput, InputSta
 			case fplEventType_Window:
 			{
 				switch (ev.window.type) {
+					case fplWindowEventType_GotFocus:
+						app->windowHasFocus = true;
+						break;
+
+					case fplWindowEventType_LostFocus:
+						app->windowHasFocus = false;
+						break;
+
 					case fplWindowEventType_DroppedFiles:
 					{
 						if (ev.window.dropFiles.fileCount != 1) {
@@ -4295,6 +4312,10 @@ static void PrepareInputUI(Application *app, const InputState *newInput, const f
 	uiInput->windowSize = fuiV2i(app->windowSize.w, app->windowSize.h);
 	uiInput->deltaTime = deltaTime;
 	uiInput->isActive = true;
+
+	if (fuiFplThemeUpdate(&app->theme, app->windowHasFocus)) {
+		UIApplyThemeColors(&app->ui, app->theme.isDark);
+	}
 }
 
 static void HandleDefaultInput(Application *app, const InputState *newInput) {
@@ -4476,7 +4497,9 @@ static EmulatorParameters ParseEmulatorParameters(const int argc, char **argv) {
 					} else if (c == '-' && CharIsAlpha(arg[2])) {
 						// Long key argument
 						const char *key = arg + 2;
-						if (StringCompareIgnoreCase("trace", key) == 0) {
+						if (fuiFplThemeParseArgument(arg, &result.themeMode)) {
+							// The mode is already stored
+						} else if (StringCompareIgnoreCase("trace", key) == 0) {
 							result.isTraceEnabled = true;
 						} else if (StringCompareIgnoreCase("input", key) == 0 && (argIndex + 1) < argc) {
 							result.inputScriptFilePath = argv[argIndex + 1];

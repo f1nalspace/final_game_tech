@@ -243,6 +243,7 @@ static const char *HowToUsePageText =
 "\n"
 "    -t, --trace       Switch CPU instruction tracing on at startup\n"
 "    --input <file>    Replay a scripted joypad input file, for automated testing\n"
+"    --theme=<mode>    auto (default, like the desktop), light or dark\n"
 "\n"
 "    The input script format is documented in docs/INPUT_SIMULATOR.md. While a script\n"
 "    still has events left to play it owns the joypad and the keyboard is ignored.\n";
