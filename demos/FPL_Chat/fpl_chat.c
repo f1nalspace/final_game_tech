@@ -67,6 +67,9 @@ License:
 #define FUI_INPUT_FPL_IMPLEMENTATION
 #include <fui_input_fpl.h>
 
+#define FUI_THEME_FPL_IMPLEMENTATION
+#include <fui_theme_fpl.h>
+
 #include <stdarg.h> // va_list
 
 // Window and font
@@ -197,6 +200,8 @@ typedef struct ChatState {
 	double quitAfterSeconds;
 	bool startRequested;
 	bool isRunning;
+	// Light or dark after the desktop, or fixed with --theme
+	fuiFplTheme theme;
 } ChatState;
 
 //
@@ -833,7 +838,7 @@ static void ChatSendText(ChatState *state, const char *text) {
 // User interface
 //
 
-static fuiColor ChatGetLogColor(const fuiTheme *theme, const ChatLogKind kind) {
+static fuiColor ChatGetLogColor(const fuiTheme *theme, const ChatLogKind kind, const bool isDark) {
 	switch (kind) {
 		case ChatLogKind_Notice:
 			return(theme->textMutedColor);
@@ -841,8 +846,9 @@ static fuiColor ChatGetLogColor(const fuiTheme *theme, const ChatLogKind kind) {
 			return(theme->accentColor);
 		case ChatLogKind_Error:
 		{
-			const fuiColor errorColor = fuiColorRGBA(1.0f, 0.45f, 0.40f, 1.0f);
-			return(errorColor);
+			const fuiColor darkErrorColor = fuiColorRGBA(1.0f, 0.45f, 0.40f, 1.0f);
+			const fuiColor lightErrorColor = fuiColorRGBA(0.75f, 0.10f, 0.08f, 1.0f);
+			return(isDark ? darkErrorColor : lightErrorColor);
 		}
 		default:
 			return(theme->textColor);
@@ -932,7 +938,7 @@ static void ChatBuildMessageView(fuiContext *ui, ChatState *state) {
 		}
 		uint32_t lineIndex = (state->logCount - 1 - lineOffset) % CHAT_LOG_LINE_COUNT;
 		const ChatLogLine *line = &state->logLines[lineIndex];
-		fuiColor color = ChatGetLogColor(theme, line->kind);
+		fuiColor color = ChatGetLogColor(theme, line->kind, state->theme.isDark);
 		size_t textLength = fplGetStringLength(line->text);
 		fuiVec2 position = fuiV2(viewRect.x, lineTop);
 		fuiDrawText(ui, line->text, textLength, position, theme->fontHeight, color);
@@ -986,6 +992,7 @@ static void ChatPrintUsage(void) {
 	fplConsoleOut("  --start               Start right away instead of waiting for the Start button\n");
 	fplConsoleOut("  --send <text>         Send the text once the chat has started\n");
 	fplConsoleOut("  --quit-after <s>      Close the window after that many seconds\n");
+	fplConsoleOut("  --theme=<mode>        auto (default, like the desktop), light or dark\n");
 	fplConsoleOut("  --help                Print this help\n");
 }
 
@@ -995,7 +1002,9 @@ static bool ChatParseArguments(ChatState *state, const int argc, char **argv, bo
 		const char *arg = argv[argIndex];
 		bool hasValue = (argIndex + 1) < argc;
 		const char *value = hasValue ? argv[argIndex + 1] : fpl_null;
-		if (fplIsStringEqual(arg, "--help")) {
+		if (fuiFplThemeParseArgument(arg, &state->theme.mode)) {
+			continue;
+		} else if (fplIsStringEqual(arg, "--help")) {
 			*outShowHelp = true;
 		} else if (fplIsStringEqual(arg, "--host")) {
 			state->role = ChatRole_Host;
@@ -1058,6 +1067,7 @@ int main(int argc, char **argv) {
 	state.port = CHAT_DEFAULT_PORT;
 	state.selectedUser = -1;
 	state.isRunning = true;
+	fuiFplThemeInit(&state.theme, fuiThemeMode_Auto);
 	state.lastResult = fplNetworkResult_Success;
 	fplCopyString(CHAT_DEFAULT_ADDRESS, state.addressText, sizeof(state.addressText));
 	fplCopyString("user", state.name, sizeof(state.name));
@@ -1129,10 +1139,8 @@ int main(int argc, char **argv) {
 	fuiFplInput bridge;
 	fuiFplInputInit(&bridge);
 	state.startTime = fplTimestampQuery();
-	const float clearRed = 0.07f;
-	const float clearGreen = 0.08f;
-	const float clearBlue = 0.10f;
-	const float clearAlpha = 1.0f;
+	const fuiColor darkClearColor = fuiColorRGBA(0.07f, 0.08f, 0.10f, 1.0f);
+	const fuiColor lightClearColor = fuiColorRGBA(0.80f, 0.83f, 0.87f, 1.0f);
 	while (state.isRunning && fplWindowUpdate()) {
 		fuiFplInputPumpEvents(&bridge);
 		fuiFplInputBuild(&bridge);
@@ -1141,6 +1149,7 @@ int main(int argc, char **argv) {
 		ChatUpdateNetwork(&state);
 		ChatUpdateAutomation(&state);
 
+		(void)fuiFplThemeApply(&state.theme, &ui, bridge.windowHasFocus);
 		fuiBeginFrame(&ui, &bridge.input, fuiPass_Both);
 		ChatBuildInterface(&ui, &state);
 		fuiEndFrame(&ui);
@@ -1148,7 +1157,8 @@ int main(int argc, char **argv) {
 		int32_t windowWidth = (int32_t)bridge.input.windowSize.x;
 		int32_t windowHeight = (int32_t)bridge.input.windowSize.y;
 		glViewport(0, 0, (GLsizei)windowWidth, (GLsizei)windowHeight);
-		glClearColor(clearRed, clearGreen, clearBlue, clearAlpha);
+		const fuiColor clearColor = state.theme.isDark ? darkClearColor : lightClearColor;
+		glClearColor(clearColor.r, clearColor.g, clearColor.b, clearColor.a);
 		glClear(GL_COLOR_BUFFER_BIT);
 		const fuiDrawData *drawData = fuiGetDrawData(&ui);
 		fuiGL3Render(&backend, drawData);
