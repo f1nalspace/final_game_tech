@@ -305,6 +305,7 @@ SOFTWARE.
 	- Fixed: [POSIX] fplThreadSleep returned early when a signal interrupted the sleep, the time that is left is slept again now
 	- Improved: All thread waits now spin briefly and then sleep in 1 ms slices - [POSIX] fplThreadWaitForAll/Any slept 10 ms per thread and per round instead of 10 ms per round, [Win32] they busy spun on YieldProcessor for the whole wait without ever sleeping
 	- Fixed: [Win32] A successful system call that returns another value than TRUE counted as a failure (Windows 98)
+	- Fixed: [Win32] Fullscreen with a higher resolution was limited to the size of the old screen, and the window could move when it ended
 	- New: [Win32] Condition variable fallback for Windows XP
 	- Fixed: [POSIX] ThreadSanitizer and other interposers see the pthread calls
 	- Fixed: A new thread could end and hand its slot to the next thread before its creator had stored the handle and the identifier
@@ -24121,6 +24122,8 @@ fpl_internal void fpl__Win32SaveWindowState(const fpl__Win32Api *wapi, fpl__Win3
 	target->isMinimized = !!wapi->user.IsIconic(windowHandle);
 	target->style = fpl__win32_GetWindowLong(windowHandle, GWL_STYLE);
 	target->exStyle = fpl__win32_GetWindowLong(windowHandle, GWL_EXSTYLE);
+	// Windows 95/98/ME fails without the length
+	target->placement.length = sizeof(target->placement);
 	wapi->user.GetWindowPlacement(windowHandle, &target->placement);
 }
 
@@ -24152,7 +24155,7 @@ fpl_internal bool fpl__Win32LeaveFullscreen(fplWindowHandle *window) {
 	fpl__Win32LastWindowInfo *fullscreenInfo = &win32Window->lastFullscreenInfo;
 	HWND windowHandle = win32Window->windowHandle;
 	bool isShownWithoutActivation = win32Window->isShownWithoutActivation != 0;
-	fpl__Win32RestoreWindowState(wapi, fullscreenInfo, windowHandle, isShownWithoutActivation);
+	// The resolution goes back first, otherwise the restored window is limited to the smaller screen or moved by the change
 	bool result;
 	if (fullscreenInfo->wasResolutionChanged) {
 		result = (wapi->user.ChangeDisplaySettingsW(fpl_null, CDS_RESET) == DISP_CHANGE_SUCCESSFUL);
@@ -24160,6 +24163,7 @@ fpl_internal bool fpl__Win32LeaveFullscreen(fplWindowHandle *window) {
 	} else {
 		result = true;
 	}
+	fpl__Win32RestoreWindowState(wapi, fullscreenInfo, windowHandle, isShownWithoutActivation);
 	return(result);
 }
 
@@ -24202,7 +24206,10 @@ fpl_internal bool fpl__Win32EnterFullscreen(fplWindowHandle *window, const int32
 
 		DWORD useColourBits = colorBits;
 		if (!useColourBits) {
-			useColourBits = wapi->gdi.GetDeviceCaps(deviceContext, BITSPIXEL);
+			// The 16 color modes have one bit per pixel in each of their four planes
+			int bitsPerPlane = wapi->gdi.GetDeviceCaps(deviceContext, BITSPIXEL);
+			int planeCount = wapi->gdi.GetDeviceCaps(deviceContext, PLANES);
+			useColourBits = (DWORD)(bitsPerPlane * planeCount);
 		}
 
 		RECT windowRect;
@@ -24232,11 +24239,18 @@ fpl_internal bool fpl__Win32EnterFullscreen(fplWindowHandle *window, const int32
 		fullscreenSettings.dmPelsHeight = useFullscreenHeight;
 		fullscreenSettings.dmBitsPerPel = useColourBits;
 		fullscreenSettings.dmDisplayFrequency = useRefreshRate;
-		fullscreenSettings.dmFields = DM_PELSWIDTH | DM_PELSHEIGHT | DM_BITSPERPEL | DM_DISPLAYFREQUENCY;
+		fullscreenSettings.dmFields = DM_PELSWIDTH | DM_PELSHEIGHT | DM_BITSPERPEL;
+		// Zero and one stand for the default of the hardware, Windows 98 rejects the mode when they are set as a frequency
+		const DWORD hardwareDefaultFrequency = 1;
+		if (useRefreshRate > hardwareDefaultFrequency) {
+			fullscreenSettings.dmFields |= DM_DISPLAYFREQUENCY;
+		}
 		result = (wapi->user.ChangeDisplaySettingsW(&fullscreenSettings, CDS_FULLSCREEN) == DISP_CHANGE_SUCCESSFUL);
 		// A failed change keeps the resolution as it was, so the flag only follows a successful one
 		if (result) {
 			fullscreenInfo->wasResolutionChanged = true;
+			// Until now the size was limited to the screen of the old resolution
+			wapi->user.SetWindowPos(windowHandle, fpl_null, windowRect.left, windowRect.top, useFullscreenWidth, useFullscreenHeight, SWP_NOZORDER | SWP_NOACTIVATE);
 		}
 	} else {
 		RECT windowRect = fplZeroInit;
