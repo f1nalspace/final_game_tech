@@ -29066,8 +29066,23 @@ fpl_platform_api bool fplFileCopy(const char *sourceFilePath, const char *target
 // Windows 95/98/ME cannot replace a file with a move, so the target steps aside under another name until the source took its place and comes back when that fails
 fpl_internal bool fpl__Win32MoveFileWithBackup(const wchar_t *sourceFilePath, const wchar_t *targetFilePath) {
 	const fpl__Win32KernelApi *kernelApi = fpl__Win32GetKernelApi();
-	const wchar_t backupExtension[] = L".fplbak";
+	// Newer Windows does not replace a directory or a read-only file either
+	WIN32_FIND_DATAW targetData;
+	HANDLE searchHandle = kernelApi->FindFirstFileW(targetFilePath, &targetData);
+	if (searchHandle == INVALID_HANDLE_VALUE) {
+		return(false);
+	}
+	FindClose(searchHandle);
+	const DWORD protectedAttributes = FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_READONLY;
+	if ((targetData.dwFileAttributes & protectedAttributes) != 0) {
+		SetLastError(ERROR_ACCESS_DENIED);
+		return(false);
+	}
+
+	// The last character is a number, so a backup that was left behind does not block the next move
+	const wchar_t backupExtension[] = L".fplbak0";
 	const size_t backupExtensionLength = fplArrayCount(backupExtension) - 1;
+	const int maxBackupCount = 10;
 	size_t targetLength = (size_t)lstrlenW(targetFilePath);
 	wchar_t backupFilePath[FPL_MAX_PATH_LENGTH];
 	if (targetLength + backupExtensionLength >= fplArrayCount(backupFilePath)) {
@@ -29075,7 +29090,16 @@ fpl_internal bool fpl__Win32MoveFileWithBackup(const wchar_t *sourceFilePath, co
 	}
 	fplMemoryCopy(targetFilePath, targetLength * sizeof(wchar_t), backupFilePath);
 	fplMemoryCopy(backupExtension, sizeof(backupExtension), backupFilePath + targetLength);
-	if (!kernelApi->MoveFileW(targetFilePath, backupFilePath)) {
+	wchar_t *backupNumber = backupFilePath + targetLength + backupExtensionLength - 1;
+	bool isBackedUp = false;
+	for (int backupIndex = 0; backupIndex < maxBackupCount && !isBackedUp; ++backupIndex) {
+		*backupNumber = (wchar_t)(L'0' + backupIndex);
+		isBackedUp = kernelApi->MoveFileW(targetFilePath, backupFilePath) != FALSE;
+		if (!isBackedUp && (GetLastError() != ERROR_ALREADY_EXISTS)) {
+			break;
+		}
+	}
+	if (!isBackedUp) {
 		return(false);
 	}
 	bool result = kernelApi->MoveFileW(sourceFilePath, targetFilePath) != FALSE;
